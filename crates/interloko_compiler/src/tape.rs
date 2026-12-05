@@ -2016,6 +2016,10 @@ impl<'a> FunctionEmitter<'a> {
                     lower::Num32UnaryOp::F32Trunc => self.asm.f32_trunc(dst, src),
                     lower::Num32UnaryOp::F32Nearest => self.asm.f32_nearest(dst, src),
                     lower::Num32UnaryOp::F32Sqrt => self.asm.f32_sqrt(dst, src),
+                    lower::Num32UnaryOp::F32Exp => self.asm.f32_exp(dst, src),
+                    lower::Num32UnaryOp::F32Ln => self.asm.f32_ln(dst, src),
+                    lower::Num32UnaryOp::F32Sin => self.asm.f32_sin(dst, src),
+                    lower::Num32UnaryOp::F32Cos => self.asm.f32_cos(dst, src),
                     lower::Num32UnaryOp::I32ToI64 => self.asm.i32_to_i64(dst, src),
                     lower::Num32UnaryOp::U32ToI64 => self.asm.u32_to_i64(dst, src),
                     lower::Num32UnaryOp::I64ToI32Wrap => self.asm.i64_to_i32_wrap(dst, src),
@@ -2075,6 +2079,8 @@ impl<'a> FunctionEmitter<'a> {
                     lower::Num32BinaryOp::F32Rem => self.asm.f32_rem(dst, a, b),
                     lower::Num32BinaryOp::F32Min => self.asm.f32_min(dst, a, b),
                     lower::Num32BinaryOp::F32Max => self.asm.f32_max(dst, a, b),
+                    lower::Num32BinaryOp::F32Pow => self.asm.f32_pow(dst, a, b),
+                    lower::Num32BinaryOp::F32Atan2 => self.asm.f32_atan2(dst, a, b),
                     lower::Num32BinaryOp::F32Eq => self.asm.f32_eq(dst, a, b),
                     lower::Num32BinaryOp::F32Ne => self.asm.f32_ne(dst, a, b),
                     lower::Num32BinaryOp::F32Lt => self.asm.f32_lt(dst, a, b),
@@ -2437,6 +2443,8 @@ impl<'a> FunctionEmitter<'a> {
                     lower::F64BinaryOp::Rem => self.asm.f64_rem(dst, a, b),
                     lower::F64BinaryOp::Min => self.asm.f64_min(dst, a, b),
                     lower::F64BinaryOp::Max => self.asm.f64_max(dst, a, b),
+                    lower::F64BinaryOp::Pow => self.asm.f64_pow(dst, a, b),
+                    lower::F64BinaryOp::Atan2 => self.asm.f64_atan2(dst, a, b),
                 };
             }
             lower::Instr::I64Bitwise {
@@ -2464,6 +2472,10 @@ impl<'a> FunctionEmitter<'a> {
                     lower::F64UnaryOp::Trunc => self.asm.f64_trunc(*dst, *src),
                     lower::F64UnaryOp::Nearest => self.asm.f64_nearest(*dst, *src),
                     lower::F64UnaryOp::Sqrt => self.asm.f64_sqrt(*dst, *src),
+                    lower::F64UnaryOp::Exp => self.asm.f64_exp(*dst, *src),
+                    lower::F64UnaryOp::Ln => self.asm.f64_ln(*dst, *src),
+                    lower::F64UnaryOp::Sin => self.asm.f64_sin(*dst, *src),
+                    lower::F64UnaryOp::Cos => self.asm.f64_cos(*dst, *src),
                 };
             }
             lower::Instr::FloatCall {

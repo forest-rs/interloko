@@ -1,11 +1,15 @@
-// expect: run 0.47942555f32
+// expect: run 1.025728f32
 // expect: diagnostics 0
+// expect: dump lowered contains f32.sin
+// expect: dump tape contains f32.sin
 // expect: dump lowered contains f32.to_f64
-// expect: dump lowered contains float.call interloko.float.sin
+// expect: dump lowered contains float.call interloko.float.tan
 // expect: dump lowered contains f64.to_f32
 
-// Library functions without a tape instruction compute in binary64: the
-// single-float argument widens exactly and the result rounds once back.
+// Math intrinsics with a tape instruction (`sin`, `cos`, `exp`, `log`, `pow`,
+// `atan2`) run natively in binary32. Library functions without a tape
+// instruction (`tan`) compute in binary64: the single-float argument widens
+// exactly and the result rounds once back.
 define function main() => <single-float>
-  sin(0.5f32)
+  sin(0.5f32) + tan(0.5f32)
 end;

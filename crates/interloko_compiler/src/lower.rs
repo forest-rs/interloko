@@ -879,6 +879,10 @@ pub enum F64BinaryOp {
     Min,
     /// NaN-propagating maximum.
     Max,
+    /// `f64.pow`: Power (`libm::pow`).
+    Pow,
+    /// `f64.atan2`: Two-argument arctangent (`libm::atan2`).
+    Atan2,
 }
 
 impl F64BinaryOp {
@@ -893,6 +897,8 @@ impl F64BinaryOp {
             Self::Rem => "f64.rem",
             Self::Min => "f64.min",
             Self::Max => "f64.max",
+            Self::Pow => "f64.pow",
+            Self::Atan2 => "f64.atan2",
         }
     }
 }
@@ -914,6 +920,14 @@ pub enum F64UnaryOp {
     Nearest,
     /// Correctly rounded square root.
     Sqrt,
+    /// `f64.exp`: Exponential (`libm::exp`).
+    Exp,
+    /// `f64.ln`: Natural logarithm (`libm::log`).
+    Ln,
+    /// `f64.sin`: Sine in radians (`libm::sin`).
+    Sin,
+    /// `f64.cos`: Cosine in radians (`libm::cos`).
+    Cos,
 }
 
 impl F64UnaryOp {
@@ -928,6 +942,10 @@ impl F64UnaryOp {
             Self::Trunc => "f64.trunc",
             Self::Nearest => "f64.nearest",
             Self::Sqrt => "f64.sqrt",
+            Self::Exp => "f64.exp",
+            Self::Ln => "f64.ln",
+            Self::Sin => "f64.sin",
+            Self::Cos => "f64.cos",
         }
     }
 }
@@ -950,6 +968,14 @@ pub enum Num32UnaryOp {
     F32Nearest,
     /// `f32.sqrt`: Correctly rounded square root.
     F32Sqrt,
+    /// `f32.exp`: Exponential (`libm::expf`).
+    F32Exp,
+    /// `f32.ln`: Natural logarithm (`libm::logf`).
+    F32Ln,
+    /// `f32.sin`: Sine in radians (`libm::sinf`).
+    F32Sin,
+    /// `f32.cos`: Cosine in radians (`libm::cosf`).
+    F32Cos,
     /// `i32.to_i64`: Sign extension; exact.
     I32ToI64,
     /// `u32.to_i64`: Zero extension; exact.
@@ -995,6 +1021,10 @@ impl Num32UnaryOp {
             Self::F32Trunc => "f32.trunc",
             Self::F32Nearest => "f32.nearest",
             Self::F32Sqrt => "f32.sqrt",
+            Self::F32Exp => "f32.exp",
+            Self::F32Ln => "f32.ln",
+            Self::F32Sin => "f32.sin",
+            Self::F32Cos => "f32.cos",
             Self::I32ToI64 => "i32.to_i64",
             Self::U32ToI64 => "u32.to_i64",
             Self::I64ToI32Wrap => "i64.to_i32_wrap",
@@ -1083,6 +1113,10 @@ pub enum Num32BinaryOp {
     F32Min,
     /// `f32.max`: NaN-propagating maximum.
     F32Max,
+    /// `f32.pow`: Power (`libm::powf`).
+    F32Pow,
+    /// `f32.atan2`: Two-argument arctangent (`libm::atan2f`).
+    F32Atan2,
     /// `f32.eq`: Equality; false for NaN.
     F32Eq,
     /// `f32.ne`: Inequality; true for NaN.
@@ -1135,6 +1169,8 @@ impl Num32BinaryOp {
             Self::F32Rem => "f32.rem",
             Self::F32Min => "f32.min",
             Self::F32Max => "f32.max",
+            Self::F32Pow => "f32.pow",
+            Self::F32Atan2 => "f32.atan2",
             Self::F32Eq => "f32.eq",
             Self::F32Ne => "f32.ne",
             Self::F32Lt => "f32.lt",
@@ -12815,6 +12851,10 @@ impl<'module> BodyLowering<'module> {
             sem::FloatBuiltin::Round => Some(F64UnaryOp::Nearest),
             sem::FloatBuiltin::Truncate => Some(F64UnaryOp::Trunc),
             sem::FloatBuiltin::Sqrt => Some(F64UnaryOp::Sqrt),
+            sem::FloatBuiltin::Library(sem::FloatFunction::Exp) => Some(F64UnaryOp::Exp),
+            sem::FloatBuiltin::Library(sem::FloatFunction::Log) => Some(F64UnaryOp::Ln),
+            sem::FloatBuiltin::Library(sem::FloatFunction::Sin) => Some(F64UnaryOp::Sin),
+            sem::FloatBuiltin::Library(sem::FloatFunction::Cos) => Some(F64UnaryOp::Cos),
             _ => None,
         };
         if let Some(op) = unary {
@@ -12833,7 +12873,13 @@ impl<'module> BodyLowering<'module> {
             | sem::FloatBuiltin::Ceiling
             | sem::FloatBuiltin::Round
             | sem::FloatBuiltin::Truncate
-            | sem::FloatBuiltin::Sqrt => {
+            | sem::FloatBuiltin::Sqrt
+            | sem::FloatBuiltin::Library(
+                sem::FloatFunction::Exp
+                | sem::FloatFunction::Log
+                | sem::FloatFunction::Sin
+                | sem::FloatFunction::Cos,
+            ) => {
                 return Err(invalid_semantic(
                     "unary float builtin was not lowered inline",
                 ));
@@ -12841,6 +12887,8 @@ impl<'module> BodyLowering<'module> {
             sem::FloatBuiltin::Min => binary(F64BinaryOp::Min)?,
             sem::FloatBuiltin::Max => binary(F64BinaryOp::Max)?,
             sem::FloatBuiltin::Remainder => binary(F64BinaryOp::Rem)?,
+            sem::FloatBuiltin::Library(sem::FloatFunction::Pow) => binary(F64BinaryOp::Pow)?,
+            sem::FloatBuiltin::Library(sem::FloatFunction::Atan2) => binary(F64BinaryOp::Atan2)?,
             sem::FloatBuiltin::IsNan => {
                 // NaN is the only value unequal to itself.
                 let x = operand(0)?;
@@ -12952,6 +13000,22 @@ impl<'module> BodyLowering<'module> {
                     ValueKind::Bool,
                     span,
                 ))
+            }
+            sem::FloatBuiltin::Library(sem::FloatFunction::Exp) => {
+                unary(self, Num32UnaryOp::F32Exp)
+            }
+            sem::FloatBuiltin::Library(sem::FloatFunction::Log) => unary(self, Num32UnaryOp::F32Ln),
+            sem::FloatBuiltin::Library(sem::FloatFunction::Sin) => {
+                unary(self, Num32UnaryOp::F32Sin)
+            }
+            sem::FloatBuiltin::Library(sem::FloatFunction::Cos) => {
+                unary(self, Num32UnaryOp::F32Cos)
+            }
+            sem::FloatBuiltin::Library(sem::FloatFunction::Pow) => {
+                binary(self, Num32BinaryOp::F32Pow)
+            }
+            sem::FloatBuiltin::Library(sem::FloatFunction::Atan2) => {
+                binary(self, Num32BinaryOp::F32Atan2)
             }
             sem::FloatBuiltin::Library(function) => {
                 let wide = args
@@ -13197,10 +13261,11 @@ impl<'module> BodyLowering<'module> {
         match kind {
             sem::NumericKind::Float => {
                 let result = self.alloc(ValueKind::F64);
-                self.instructions.push(Instr::FloatCall {
+                self.instructions.push(Instr::F64Binary {
                     dst: result.reg,
-                    function: sem::FloatFunction::Pow,
-                    args: vec![base.reg, exponent.reg],
+                    op: F64BinaryOp::Pow,
+                    lhs: base.reg,
+                    rhs: exponent.reg,
                     span,
                 });
                 return Ok(result);
