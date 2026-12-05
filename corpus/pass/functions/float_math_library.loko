@@ -2,7 +2,7 @@
 // expect: diagnostics 0
 // expect: dump sem contains float-call hypot
 // expect: dump lowered contains float.call interloko.float.hypot
-// expect: dump tape contains interloko.float.pow
+// expect: dump tape contains f64.pow
 // expect: dump tape contains f64.nearest
 // expect: dump lowered contains f64.floor
 

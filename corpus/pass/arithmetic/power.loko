@@ -1,7 +1,7 @@
 // expect: run 9
 // expect: diagnostics 0
 // expect: dump lowered contains integer.power
-// expect: dump lowered contains float.call interloko.float.pow
+// expect: dump lowered contains f64.pow
 
 // `^` is Dylan's exponentiation: right-associative, tighter than `*`, and
 // looser than a unary operator, so `-2 ^ 2` is `(-2) ^ 2`. Integer powers
