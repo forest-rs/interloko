@@ -1,0 +1,1748 @@
+//! Packrat-memoized recursive-descent matcher, left recursion, and recovery.
+//!
+//! This module owns the internal match arena, per-position packrat memo tables,
+//! expression evaluation, direct left-recursion seed-and-grow matching,
+//! top-level repetition recovery, and the public interpretation entry points.
+
+use alloc::vec;
+use alloc::vec::Vec;
+use core::ops::Range;
+
+use crate::Span;
+use crate::error::{ExpectedFragment, ParseError};
+use crate::expr::RuleExpression;
+use crate::grammar::{CompiledGrammar, RuleLookup, SourceAuthoredRule, TriviaMode};
+use crate::tree::{Parse, ParseMetrics, ParseReport, RecoveryReport, RuleNode, RuleNodeKind};
+
+/// Successful expression match.
+///
+/// The match's children are not stored here: they are the links that
+/// [`interpret_expression`] left on [`MatchArena::pending`] above the
+/// pending length the caller observed before the call.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ExpressionMatch {
+    end: usize,
+    /// Set when a [`RuleExpression::Cut`] inside this match has committed.
+    /// Propagates up through Sequence / Optional / repetition; cleared by
+    /// [`RuleExpression::Choice`] on success.
+    committed: bool,
+}
+
+/// Memoized result of a parametric application: the match plus its
+/// children, stored as a run of [`MatchArena::links`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ApplyMatch {
+    matched: ExpressionMatch,
+    children: Range<usize>,
+}
+
+/// Index of a node in [`MatchArena::nodes`].
+type NodeId = usize;
+
+/// One node matched during a parse, before materialization as a
+/// [`RuleNode`].
+struct MatchNode<'g> {
+    kind: RuleNodeKind<'g>,
+    /// Region-relative matched byte range.
+    start: usize,
+    end: usize,
+    /// This node's children as a run of [`MatchArena::links`].
+    children: Range<usize>,
+}
+
+/// Reference from a parent to a child node, carrying the `name:expr`
+/// binding the parent attached. Bindings live on the link rather than
+/// on the node so one memoized node can be shared by parents that bind
+/// it differently.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ChildLink<'g> {
+    node: NodeId,
+    binding: Option<&'g str>,
+}
+
+/// Per-parse storage for matched nodes.
+///
+/// Matching records nodes here and refers to them by [`NodeId`], so a
+/// memo hit hands back an id instead of copying a subtree. Nodes are
+/// immutable once recorded; nodes from abandoned alternatives stay
+/// unreferenced until the arena is dropped with the parse. The public
+/// [`RuleNode`] tree is materialized once, from the final root.
+struct MatchArena<'g> {
+    nodes: Vec<MatchNode<'g>>,
+    /// Children of finished nodes and memoized parametric applications.
+    links: Vec<ChildLink<'g>>,
+    /// Children of in-progress matches, innermost last. A successful
+    /// [`interpret_expression`] leaves its children on top; a failed one
+    /// leaves the stack as it found it.
+    pending: Vec<ChildLink<'g>>,
+}
+
+impl<'g> MatchArena<'g> {
+    const fn new() -> Self {
+        Self {
+            nodes: Vec::new(),
+            links: Vec::new(),
+            pending: Vec::new(),
+        }
+    }
+
+    /// Records a childless node and pushes it as a pending child.
+    fn push_leaf(&mut self, kind: RuleNodeKind<'g>, start: usize, end: usize) {
+        let node = self.record(kind, start, end, 0..0);
+        self.push_child(node);
+    }
+
+    fn push_child(&mut self, node: NodeId) {
+        self.pending.push(ChildLink {
+            node,
+            binding: None,
+        });
+    }
+
+    /// Records a node whose children are the pending links above
+    /// `children_from`, removing them from the pending stack.
+    fn finish(
+        &mut self,
+        kind: RuleNodeKind<'g>,
+        start: usize,
+        end: usize,
+        children_from: usize,
+    ) -> NodeId {
+        let children = self.store_links(children_from);
+        self.pending.truncate(children_from);
+        self.record(kind, start, end, children)
+    }
+
+    /// Pushes a stored run of [`Self::links`] back as pending children.
+    fn push_stored_links(&mut self, links: Range<usize>) {
+        self.pending.extend_from_slice(&self.links[links]);
+    }
+
+    /// Copies the pending links above `from` into [`Self::links`].
+    fn store_links(&mut self, from: usize) -> Range<usize> {
+        let start = self.links.len();
+        self.links.extend_from_slice(&self.pending[from..]);
+        start..self.links.len()
+    }
+
+    fn record(
+        &mut self,
+        kind: RuleNodeKind<'g>,
+        start: usize,
+        end: usize,
+        children: Range<usize>,
+    ) -> NodeId {
+        let id = self.nodes.len();
+        self.nodes.push(MatchNode {
+            kind,
+            start,
+            end,
+            children,
+        });
+        id
+    }
+
+    fn materialize<'s>(
+        &self,
+        link: ChildLink<'g>,
+        source: &'s str,
+        source_offset: usize,
+    ) -> RuleNode<'g, 's> {
+        let node = &self.nodes[link.node];
+        RuleNode {
+            kind: node.kind,
+            span: Span::new(source_offset + node.start, source_offset + node.end),
+            text: &source[node.start..node.end],
+            children: self.links[node.children.clone()]
+                .iter()
+                .map(|child| self.materialize(*child, source, source_offset))
+                .collect(),
+            binding_name: link.binding,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ParseFailure<'g> {
+    span: Span,
+    expected: Vec<ExpectedFragment<'g>>,
+    /// Set when a [`RuleExpression::Cut`] earlier in the failing sequence has
+    /// committed. [`RuleExpression::Choice`] returns the failure as the
+    /// choice's failure (no fallthrough) and clears the flag so an outer
+    /// choice can still try its alternatives.
+    committed: bool,
+}
+
+struct ParseContext<'g, 's> {
+    source: &'s str,
+    source_offset: usize,
+    arena: MatchArena<'g>,
+    memo: PositionMemo<MemoKey<'g>, Result<NodeId, ParseFailure<'g>>>,
+    apply_memo: PositionMemo<ApplyMemoKey<'g>, Result<ApplyMatch, ParseFailure<'g>>>,
+    active_rules: Vec<(usize, MemoKey<'g>)>,
+    metrics: ParseMetrics,
+    /// The failure that got farthest into the source, when the parse
+    /// tracks it; see [`Self::tracking_farthest`].
+    farthest: Option<Option<ParseFailure<'g>>>,
+    /// How many lookaheads and raw (token) rules enclose the expression
+    /// being matched. A failure inside a lookahead is how it succeeds or
+    /// decides, and one inside a token is a detail of the token, so neither
+    /// is what the source was expected to hold and neither is tracked.
+    lookahead_depth: usize,
+}
+
+impl<'g, 's> ParseContext<'g, 's> {
+    fn new(source: &'s str, source_offset: usize) -> Self {
+        Self {
+            source,
+            source_offset,
+            arena: MatchArena::new(),
+            memo: PositionMemo::new(),
+            apply_memo: PositionMemo::new(),
+            active_rules: Vec::new(),
+            metrics: ParseMetrics::default(),
+            farthest: None,
+            lookahead_depth: 0,
+        }
+    }
+
+    /// A context that also tracks the farthest failure, at the cost of
+    /// recording every failure: what an error report needs, since the
+    /// failure a rule returns is often where a repetition or option gave
+    /// up rather than where the source went wrong.
+    fn tracking_farthest(source: &'s str, source_offset: usize) -> Self {
+        Self {
+            farthest: Some(None),
+            ..Self::new(source, source_offset)
+        }
+    }
+
+    /// Records `failure` as a candidate farthest failure.
+    fn note_failure(&mut self, failure: &ParseFailure<'g>) {
+        if self.lookahead_depth > 0 {
+            return;
+        }
+        if let Some(farthest) = &mut self.farthest {
+            merge_failure(farthest, failure.clone());
+        }
+    }
+
+    /// Records that rule `name`, tried at `position` from a caller that
+    /// skips trivia, failed at `failed`. When it failed without progress
+    /// past any leading trivia, the source there was expected to hold the
+    /// rule as a whole.
+    fn note_rule_failure(&mut self, name: &'g str, position: usize, failed: usize, raw: bool) {
+        if raw || self.lookahead_depth > 0 || self.farthest.is_none() {
+            return;
+        }
+        let start = skip_trivia(self.source, position);
+        if failed > start {
+            return;
+        }
+        let failure =
+            ParseFailure::expected_at_source(self.source, start, ExpectedFragment::Rule(name), raw);
+        self.note_failure(&failure);
+    }
+
+    /// Region-relative end of a recorded node.
+    fn node_end(&self, node: NodeId) -> usize {
+        self.arena.nodes[node].end
+    }
+
+    /// Builds the public tree for a recorded node.
+    fn rule_node(&self, node: NodeId) -> RuleNode<'g, 's> {
+        let link = ChildLink {
+            node,
+            binding: None,
+        };
+        self.arena
+            .materialize(link, self.source, self.source_offset)
+    }
+
+    fn finish_metrics(&self) -> ParseMetrics {
+        ParseMetrics {
+            memo_entries: self.memo.len().saturating_add(self.apply_memo.len()),
+            nodes_recorded: self.arena.nodes.len(),
+            ..self.metrics
+        }
+    }
+}
+
+/// Per-parse packrat memo table indexed by region-relative position.
+///
+/// Every position owns a chain of entries threaded through `entries`
+/// (most recent first), so a lookup compares only the entries recorded at
+/// its own position. That chain is bounded by the number of distinct rule
+/// keys tried at one position, which depends on the grammar, not on the
+/// input size; a flat table would instead make every lookup linear in the
+/// number of entries recorded so far, and the whole parse quadratic.
+struct PositionMemo<K, V> {
+    /// Head entry index per position, or [`PositionMemo::NO_ENTRY`].
+    /// Grown on demand to cover the largest recorded position.
+    heads: Vec<usize>,
+    entries: Vec<PositionMemoEntry<K, V>>,
+}
+
+struct PositionMemoEntry<K, V> {
+    key: K,
+    value: V,
+    /// Next (older) entry at the same position, or
+    /// [`PositionMemo::NO_ENTRY`].
+    next: usize,
+}
+
+impl<K: PartialEq, V> PositionMemo<K, V> {
+    const NO_ENTRY: usize = usize::MAX;
+
+    const fn new() -> Self {
+        Self {
+            heads: Vec::new(),
+            entries: Vec::new(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns the value recorded for `key` at `position`, adding the
+    /// number of entries compared to `probes`.
+    fn get(&self, position: usize, key: &K, probes: &mut usize) -> Option<&V> {
+        let mut index = self.heads.get(position).copied()?;
+        while index != Self::NO_ENTRY {
+            let entry = &self.entries[index];
+            *probes = probes.saturating_add(1);
+            if entry.key == *key {
+                return Some(&entry.value);
+            }
+            index = entry.next;
+        }
+        None
+    }
+
+    /// Records `value` for `key` at `position`. Callers look the key up
+    /// first, so a position never holds two entries for one key.
+    fn insert(&mut self, position: usize, key: K, value: V) {
+        if position >= self.heads.len() {
+            self.heads.resize(position + 1, Self::NO_ENTRY);
+        }
+        let index = self.entries.len();
+        self.entries.push(PositionMemoEntry {
+            key,
+            value,
+            next: self.heads[position],
+        });
+        self.heads[position] = index;
+    }
+}
+
+/// Rule-memo key within one position of a [`PositionMemo`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct MemoKey<'g> {
+    scope: usize,
+    name: &'g str,
+}
+
+/// Parametric-application memo key within one position of a
+/// [`PositionMemo`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ApplyMemoKey<'g> {
+    scope: usize,
+    caller_scope: usize,
+    name: &'g str,
+    args: Vec<RuleExpression<'g>>,
+    params: Vec<ParamBindingMemoKey<'g>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ParamBindingMemoKey<'g> {
+    name: &'g str,
+    arg: RuleExpression<'g>,
+    caller_scope: usize,
+    caller_bindings: Vec<ParamBindingMemoKey<'g>>,
+}
+
+/// Interprets `root_rule` over a complete source region.
+///
+/// `rules` normally comes from [`parse_grammar_source`](crate::parse_grammar_source). On success, returns a
+/// [`Parse`] tree rooted at `root_rule`. On failure, returns a [`ParseError`].
+/// `source_offset` is added to every reported [`Span`], which lets callers
+/// parse an embedded region while preserving outer source coordinates.
+///
+/// Use [`interpret_region_compiled`] with a pre-built [`CompiledGrammar`] for
+/// repeated calls against the same rules; this slice-taking entry point falls
+/// back to a linear name lookup.
+pub fn interpret_region<'g, 's>(
+    rules: &[SourceAuthoredRule<'g>],
+    root_rule: &'g str,
+    source: &'s str,
+    source_offset: usize,
+) -> Result<Parse<'g, 's>, ParseError<'g>> {
+    inspect_region(rules, root_rule, source, source_offset).into_result()
+}
+
+/// Same as [`interpret_region`] but accepts a pre-built [`CompiledGrammar`].
+///
+/// Lookups use the compiled name index (binary search) instead of the linear
+/// scan used by the slice-taking entry point. Behavior is otherwise
+/// identical.
+pub fn interpret_region_compiled<'g, 's>(
+    grammar: &CompiledGrammar<'g>,
+    root_rule: &'g str,
+    source: &'s str,
+    source_offset: usize,
+) -> Result<Parse<'g, 's>, ParseError<'g>> {
+    inspect_region_compiled(grammar, root_rule, source, source_offset).into_result()
+}
+
+/// Interprets `root_rule` and returns the matched root plus any complete-region
+/// failure.
+///
+/// This is the inspection-oriented sibling of [`interpret_region`]. Use it when
+/// a caller wants to display a partial tree after the root rule matched but
+/// trailing input prevented a complete parse.
+#[must_use]
+pub fn inspect_region<'g, 's>(
+    rules: &[SourceAuthoredRule<'g>],
+    root_rule: &'g str,
+    source: &'s str,
+    source_offset: usize,
+) -> ParseReport<'g, 's> {
+    inspect_region_with(
+        RuleLookup::from_slice(rules),
+        root_rule,
+        source,
+        source_offset,
+    )
+}
+
+/// Same as [`inspect_region`] but accepts a pre-built [`CompiledGrammar`].
+#[must_use]
+pub fn inspect_region_compiled<'g, 's>(
+    grammar: &CompiledGrammar<'g>,
+    root_rule: &'g str,
+    source: &'s str,
+    source_offset: usize,
+) -> ParseReport<'g, 's> {
+    inspect_region_with(grammar.lookup(), root_rule, source, source_offset)
+}
+
+/// Recovering parse over a top-level repetition.
+///
+/// Editor-style entry point: when the root rule's body is
+/// `Rule(inner)*` or `Rule(inner)+`, the matcher repeatedly tries
+/// `inner` and skips forward past per-iteration failures, emitting a
+/// [`RuleNodeKind::RecoveryError`] child for each skipped region.
+/// Returns a [`RecoveryReport`] with a root that always spans the
+/// whole input plus a list of every recovered failure, each reported as
+/// [`interpret_rule_error`] reports it: where the source stopped matching.
+///
+/// For non-repetition root rules this falls back to
+/// [`inspect_region_compiled`] and wraps the result in a
+/// [`RecoveryReport`] — the report's root may be missing if the root
+/// rule itself failed to match at all.
+#[must_use]
+pub fn interpret_region_recovering<'g, 's>(
+    grammar: &CompiledGrammar<'g>,
+    root_rule: &'g str,
+    source: &'s str,
+    source_offset: usize,
+) -> RecoveryReport<'g, 's> {
+    let Some(rule) = grammar.rule(root_rule) else {
+        let report = inspect_region_compiled(grammar, root_rule, source, source_offset);
+        return RecoveryReport::from_inspect(report);
+    };
+    let iteration_target = match &rule.expression {
+        RuleExpression::ZeroOrMore(inner) | RuleExpression::OneOrMore(inner) => {
+            match inner.as_ref() {
+                RuleExpression::Rule(name) => Some(*name),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let Some(iteration_target) = iteration_target else {
+        let report = inspect_region_compiled(grammar, root_rule, source, source_offset);
+        return RecoveryReport::from_inspect(report);
+    };
+
+    let lookup = grammar.lookup();
+    let raw = matches!(rule.trivia, TriviaMode::Raw);
+    let mut context = ParseContext::new(source, source_offset);
+    let mut children: Vec<RuleNode<'g, 's>> = Vec::new();
+    let mut errors: Vec<ParseError<'g>> = Vec::new();
+    let mut position = 0_usize;
+
+    while position < source.len() {
+        let try_position = if raw {
+            position
+        } else {
+            skip_trivia(source, position)
+        };
+        if try_position >= source.len() {
+            break;
+        }
+        match interpret_rule(&mut context, lookup, iteration_target, try_position) {
+            Ok(node) => {
+                let advance = context.node_end(node);
+                if advance <= position {
+                    // Zero-width match — avoid an infinite loop by
+                    // treating it as a failure and skipping forward.
+                    errors.push(
+                        ParseFailure::expected_at_source(
+                            source,
+                            try_position,
+                            ExpectedFragment::Rule(iteration_target),
+                            raw,
+                        )
+                        .into_error(source_offset),
+                    );
+                    position = next_char_boundary(source, try_position);
+                    continue;
+                }
+                children.push(context.rule_node(node));
+                position = advance;
+            }
+            Err(_) => {
+                // Report where the source stopped matching, which needs a
+                // tracking parse; failures are rare, so only they pay.
+                errors.push(interpret_rule_error_with(
+                    lookup,
+                    iteration_target,
+                    source,
+                    try_position,
+                    source_offset,
+                ));
+                let recovery_start = try_position;
+                let mut scan = next_char_boundary(source, try_position);
+                let mut recovered: Option<NodeId> = None;
+                while scan < source.len() {
+                    let scan_position = if raw { scan } else { skip_trivia(source, scan) };
+                    if scan_position >= source.len() {
+                        break;
+                    }
+                    if let Ok(node) =
+                        interpret_rule(&mut context, lookup, iteration_target, scan_position)
+                    {
+                        recovered = Some(node);
+                        break;
+                    }
+                    scan = next_char_boundary(source, scan);
+                }
+                let recovery_end = match recovered {
+                    Some(node) => context.arena.nodes[node].start,
+                    None => source.len(),
+                };
+                if recovery_end > recovery_start {
+                    children.push(RuleNode {
+                        kind: RuleNodeKind::RecoveryError,
+                        span: Span::new(
+                            source_offset + recovery_start,
+                            source_offset + recovery_end,
+                        ),
+                        text: &source[recovery_start..recovery_end],
+                        children: Vec::new(),
+                        binding_name: None,
+                    });
+                }
+                if let Some(node) = recovered {
+                    position = context.node_end(node);
+                    children.push(context.rule_node(node));
+                } else {
+                    position = source.len();
+                }
+            }
+        }
+    }
+
+    let root = RuleNode {
+        kind: RuleNodeKind::Rule { name: root_rule },
+        span: Span::new(source_offset, source_offset + source.len()),
+        text: source,
+        children,
+        binding_name: None,
+    };
+    RecoveryReport {
+        root: Some(root),
+        errors,
+        metrics: context.finish_metrics(),
+    }
+}
+
+fn next_char_boundary(source: &str, position: usize) -> usize {
+    if position >= source.len() {
+        return source.len();
+    }
+    let mut next = position + 1;
+    while next < source.len() && !source.is_char_boundary(next) {
+        next += 1;
+    }
+    next
+}
+
+fn inspect_region_with<'g, 's>(
+    lookup: RuleLookup<'_, 'g>,
+    root_rule: &'g str,
+    source: &'s str,
+    source_offset: usize,
+) -> ParseReport<'g, 's> {
+    let mut context = ParseContext::new(source, source_offset);
+    let root_raw = lookup
+        .rule(root_rule)
+        .is_some_and(|rule| matches!(rule.trivia, TriviaMode::Raw));
+    let root = match interpret_rule(&mut context, lookup, root_rule, 0) {
+        Ok(root) => root,
+        Err(failure) => {
+            return ParseReport {
+                root: None,
+                error: Some(failure.into_error(source_offset)),
+                metrics: context.finish_metrics(),
+            };
+        }
+    };
+    let region_end = context.node_end(root);
+    let root = context.rule_node(root);
+    // Raw root rules keep trailing trivia as unconsumed input; default
+    // rules let trailing whitespace and `//` comments slide.
+    let trailing = if root_raw {
+        region_end
+    } else {
+        skip_trivia(source, region_end)
+    };
+    if trailing == source.len() {
+        ParseReport {
+            root: Some(root),
+            error: None,
+            metrics: context.finish_metrics(),
+        }
+    } else {
+        ParseReport {
+            root: Some(root),
+            error: Some(
+                ParseFailure::expected_at_source(
+                    source,
+                    trailing,
+                    ExpectedFragment::EndOfRegion,
+                    root_raw,
+                )
+                .into_error(source_offset),
+            ),
+            metrics: context.finish_metrics(),
+        }
+    }
+}
+
+/// Interprets one rule and returns the failure that rule would produce.
+///
+/// This helper is for diagnostics and recovery. It does not require the full
+/// region to be consumed, and it returns the [`ParseError`] that matching
+/// `rule_name` at `position` would produce: the failure that got farthest
+/// into the source, with every fragment expected there. That is where the
+/// source stopped matching, which is often past where the rule itself gave
+/// up: a body's repetition stops before a broken statement, but the
+/// statement's own failure is inside it. A rule that failed there without
+/// consuming anything is expected there as a whole
+/// ([`ExpectedFragment::Rule`]), alongside its first fragments; failures
+/// inside a lookahead are not counted.
+#[must_use]
+pub fn interpret_rule_error<'g>(
+    rules: &[SourceAuthoredRule<'g>],
+    rule_name: &'g str,
+    source: &str,
+    position: usize,
+    source_offset: usize,
+) -> ParseError<'g> {
+    interpret_rule_error_with(
+        RuleLookup::from_slice(rules),
+        rule_name,
+        source,
+        position,
+        source_offset,
+    )
+}
+
+/// Same as [`interpret_rule_error`] but accepts a pre-built [`CompiledGrammar`].
+#[must_use]
+pub fn interpret_rule_error_compiled<'g>(
+    grammar: &CompiledGrammar<'g>,
+    rule_name: &'g str,
+    source: &str,
+    position: usize,
+    source_offset: usize,
+) -> ParseError<'g> {
+    interpret_rule_error_with(grammar.lookup(), rule_name, source, position, source_offset)
+}
+
+fn interpret_rule_error_with<'g>(
+    lookup: RuleLookup<'_, 'g>,
+    rule_name: &'g str,
+    source: &str,
+    position: usize,
+    source_offset: usize,
+) -> ParseError<'g> {
+    let raw = lookup
+        .rule(rule_name)
+        .is_some_and(|rule| matches!(rule.trivia, TriviaMode::Raw));
+    let mut context = ParseContext::tracking_farthest(source, source_offset);
+    let Err(failure) = interpret_rule(&mut context, lookup, rule_name, position) else {
+        return ParseFailure::expected_at_source(
+            source,
+            position,
+            ExpectedFragment::Rule(rule_name),
+            raw,
+        )
+        .into_error(source_offset);
+    };
+    // Where a repetition or option stopped is only where the rule gave up;
+    // the farthest failure is where the source stopped matching.
+    let mut farthest = context.farthest.flatten();
+    merge_failure(&mut farthest, failure);
+    farthest
+        .unwrap_or_else(|| {
+            ParseFailure::expected_at_source(
+                source,
+                position,
+                ExpectedFragment::Rule(rule_name),
+                raw,
+            )
+        })
+        .into_error(source_offset)
+}
+
+fn interpret_rule<'g>(
+    context: &mut ParseContext<'g, '_>,
+    lookup: RuleLookup<'_, 'g>,
+    name: &'g str,
+    position: usize,
+) -> Result<NodeId, ParseFailure<'g>> {
+    context.metrics.rule_attempts = context.metrics.rule_attempts.saturating_add(1);
+    if let Some((rule, active)) = lookup.resolve_rule(name) {
+        let key = MemoKey {
+            scope: active.memo_scope(),
+            name,
+        };
+        if let Some(result) = context
+            .memo
+            .get(position, &key, &mut context.metrics.memo_probes)
+        {
+            context.metrics.memo_hits = context.metrics.memo_hits.saturating_add(1);
+            return result.clone();
+        }
+        // Direct left recursion is handled by seed/grow below. Other cycles
+        // at the same input position have no supported growing interpretation;
+        // reject that path instead of overflowing the host stack.
+        if context.active_rules.contains(&(position, key)) {
+            return Err(ParseFailure::expected_at_source(
+                context.source,
+                position,
+                ExpectedFragment::Rule(name),
+                false,
+            ));
+        }
+        context.metrics.memo_misses = context.metrics.memo_misses.saturating_add(1);
+        // `resolve_rule` switches to the rule's authoring grammar so
+        // `super` references inside an inherited rule resolve against
+        // that rule's own parent chain, not against whichever grammar
+        // the lookup started in.
+        context.active_rules.push((position, key));
+        // A raw rule is one token to its callers: where inside it a
+        // character failed is not what the source was expected to hold.
+        let token = matches!(rule.trivia, TriviaMode::Raw);
+        context.lookahead_depth += usize::from(token);
+        let result = interpret_rule_definition(context, active, rule, name, position);
+        context.lookahead_depth -= usize::from(token);
+        context.active_rules.pop();
+        context.memo.insert(position, key, result.clone());
+        return result;
+    }
+    // Rule not found: we have no per-rule trivia context, so report the
+    // unexpected fragment using the default (trivia-skipping) heuristic.
+    let key = MemoKey {
+        scope: lookup.memo_scope(),
+        name,
+    };
+    if let Some(result) = context
+        .memo
+        .get(position, &key, &mut context.metrics.memo_probes)
+    {
+        context.metrics.memo_hits = context.metrics.memo_hits.saturating_add(1);
+        return result.clone();
+    }
+    context.metrics.memo_misses = context.metrics.memo_misses.saturating_add(1);
+    let result = Err(ParseFailure::expected_at_source(
+        context.source,
+        position,
+        ExpectedFragment::Rule(name),
+        false,
+    ));
+    context.memo.insert(position, key, result.clone());
+    result
+}
+
+/// Runs `rule`'s body using `lookup` for inner rule references and
+/// `name` as the label on the produced node.
+///
+/// The caller (`interpret_rule`) is responsible for selecting the
+/// right `lookup`: it routes to the rule's authoring ancestor using
+/// the rule-owner depth tracked in [`CompiledGrammar`], so any
+/// `Rule(...)` or `Super(...)` references inside `rule`'s body
+/// resolve against the grammar that actually authored the rule —
+/// not against an arbitrary descendant the rule was looked up
+/// through.
+fn interpret_rule_definition<'g>(
+    context: &mut ParseContext<'g, '_>,
+    lookup: RuleLookup<'_, 'g>,
+    rule: &SourceAuthoredRule<'g>,
+    name: &'g str,
+    position: usize,
+) -> Result<NodeId, ParseFailure<'g>> {
+    let raw = matches!(rule.trivia, TriviaMode::Raw);
+    let start = if raw {
+        position
+    } else {
+        skip_trivia(context.source, position)
+    };
+    // Direct left recursion: when the rule's body is a Choice with at
+    // least one alternative starting with a self-reference, seed from
+    // the non-LR alternatives and iteratively grow with the LR tails.
+    // This is the classical PEG-style left-recursion technique
+    // (Sergio Medeiros' bounded recursion / Warth's grow-the-seed
+    // without packrat memoization).
+    if let Some((non_lr_alts, lr_tails)) = direct_lr_partitions(&rule.expression, name) {
+        return interpret_left_recursive_rule(
+            context,
+            lookup,
+            rule,
+            name,
+            start,
+            raw,
+            &non_lr_alts,
+            &lr_tails,
+        );
+    }
+    let children_from = context.arena.pending.len();
+    let matched = interpret_expression(context, lookup, &[], &rule.expression, start, raw)?;
+    let end = matched.end;
+    if rule
+        .excluded_text
+        .iter()
+        .any(|excluded| *excluded == &context.source[start..end])
+    {
+        context.arena.pending.truncate(children_from);
+        return Err(ParseFailure::expected_at_source(
+            context.source,
+            start,
+            ExpectedFragment::Rule(name),
+            raw,
+        ));
+    }
+    Ok(context
+        .arena
+        .finish(RuleNodeKind::Rule { name }, start, end, children_from))
+}
+
+/// Detects direct left recursion in a rule body.
+///
+/// Returns `Some((non_lr_alts, lr_tails))` when `expression` is a
+/// [`RuleExpression::Choice`] with at least one alternative whose
+/// leading element is `Rule(rule_name)`. `non_lr_alts` is the list of
+/// alternatives that do not self-reference; `lr_tails` is the list of
+/// per-LR-alternative tails (everything after the leading self
+/// reference). Returns `None` for rules that aren't directly left
+/// recursive — the caller uses the ordinary recursive descent path.
+type LrTail<'r, 'g> = (Option<&'g str>, Vec<&'r RuleExpression<'g>>);
+
+fn direct_lr_partitions<'r, 'g>(
+    expression: &'r RuleExpression<'g>,
+    rule_name: &str,
+) -> Option<(Vec<&'r RuleExpression<'g>>, Vec<LrTail<'r, 'g>>)> {
+    let RuleExpression::Choice(alts) = expression else {
+        return None;
+    };
+    let mut non_lr = Vec::new();
+    let mut lr_tails = Vec::new();
+    for alt in alts {
+        if let Some(entry) = lr_alternative_tail(alt, rule_name) {
+            lr_tails.push(entry);
+        } else {
+            non_lr.push(alt);
+        }
+    }
+    if lr_tails.is_empty() {
+        None
+    } else {
+        Some((non_lr, lr_tails))
+    }
+}
+
+/// Detects whether `alt` is a left-recursive alternative for
+/// `rule_name`. Returns `(binding, tail)` where `binding` carries the
+/// `name:expr` label applied to the leading self-reference (if any) and
+/// `tail` is the rest of the sequence after that self-reference.
+///
+/// Shapes recognized as LR:
+/// - bare `Rule(self)` → `(None, [])`
+/// - `Named { name, inner: Rule(self) }` → `(Some(name), [])`
+/// - `Sequence([Rule(self), tail...])` → `(None, [tail...])`
+/// - `Sequence([Named { name, inner: Rule(self) }, tail...])`
+///   → `(Some(name), [tail...])`
+///
+/// Other shapes — including a `Named` wrapper around an entire
+/// sequence whose first item is the self-reference — fall through so
+/// the caller treats them as non-LR. Those forms are rare and the
+/// binding semantics are ambiguous; users who hit them should rewrite
+/// to one of the supported shapes.
+fn lr_alternative_tail<'r, 'g>(
+    alt: &'r RuleExpression<'g>,
+    rule_name: &str,
+) -> Option<LrTail<'r, 'g>> {
+    if let Some(binding) = peel_self_reference(alt, rule_name) {
+        return Some((binding, Vec::new()));
+    }
+    let items = match alt {
+        RuleExpression::Sequence(items) => items.as_slice(),
+        _ => return None,
+    };
+    let first = items.first()?;
+    let binding = peel_self_reference(first, rule_name)?;
+    Some((binding, items[1..].iter().collect()))
+}
+
+/// Returns `Some(binding_name)` when `expr` is `Rule(rule_name)` or a
+/// `Named { inner: Rule(rule_name) }` wrapper around it. `binding_name`
+/// is `None` for the bare reference and `Some(name)` for the
+/// `name:expr` wrapper.
+fn peel_self_reference<'g>(expr: &RuleExpression<'g>, rule_name: &str) -> Option<Option<&'g str>> {
+    match expr {
+        RuleExpression::Rule(name) if *name == rule_name => Some(None),
+        RuleExpression::Named { name, inner } => match inner.as_ref() {
+            RuleExpression::Rule(inner_name) if *inner_name == rule_name => Some(Some(*name)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn interpret_left_recursive_rule<'g>(
+    context: &mut ParseContext<'g, '_>,
+    lookup: RuleLookup<'_, 'g>,
+    rule: &SourceAuthoredRule<'g>,
+    name: &'g str,
+    start: usize,
+    raw: bool,
+    non_lr_alts: &[&RuleExpression<'g>],
+    lr_tails: &[LrTail<'_, 'g>],
+) -> Result<NodeId, ParseFailure<'g>> {
+    // Seed: match the first successful non-LR alternative.
+    let mut accumulated: Option<ParseFailure<'g>> = None;
+    let mut seed: Option<ExpressionMatch> = None;
+    let children_from = context.arena.pending.len();
+    for alt in non_lr_alts {
+        match interpret_expression(context, lookup, &[], alt, start, raw) {
+            Ok(matched) => {
+                seed = Some(matched);
+                break;
+            }
+            Err(failure) => merge_failure(&mut accumulated, failure),
+        }
+    }
+    let seed = seed.ok_or_else(|| {
+        accumulated.unwrap_or_else(|| {
+            ParseFailure::expected_at_source(
+                context.source,
+                start,
+                ExpectedFragment::Rule(name),
+                raw,
+            )
+        })
+    })?;
+    let mut current_end = seed.end;
+    let mut current_node = context.arena.finish(
+        RuleNodeKind::Rule { name },
+        start,
+        current_end,
+        children_from,
+    );
+    // Grow: at each iteration try each LR tail at the current end and
+    // wrap the previous match into a new rule node when an LR tail
+    // extends. The tail's `binding` (from `name:expr` on the leading
+    // self-reference, if any) is applied to the previous match when it
+    // becomes a child of the new outer node.
+    loop {
+        let mut grew = false;
+        for (binding, tail) in lr_tails {
+            // The grown node's first child is the previous match, bound
+            // by the leading self-reference's `name:expr` label if any.
+            let children_from = context.arena.pending.len();
+            context.arena.pending.push(ChildLink {
+                node: current_node,
+                binding: *binding,
+            });
+            let mut tail_end = current_end;
+            let mut tail_ok = true;
+            for item in tail {
+                match interpret_expression(context, lookup, &[], item, tail_end, raw) {
+                    Ok(matched) => tail_end = matched.end,
+                    Err(_) => {
+                        tail_ok = false;
+                        break;
+                    }
+                }
+            }
+            if tail_ok && tail_end > current_end {
+                current_end = tail_end;
+                current_node = context.arena.finish(
+                    RuleNodeKind::Rule { name },
+                    start,
+                    current_end,
+                    children_from,
+                );
+                grew = true;
+                break;
+            }
+            context.arena.pending.truncate(children_from);
+        }
+        if !grew {
+            break;
+        }
+    }
+    // Excluded-text check applies to the final matched span.
+    if rule
+        .excluded_text
+        .iter()
+        .any(|excluded| *excluded == &context.source[start..current_end])
+    {
+        return Err(ParseFailure::expected_at_source(
+            context.source,
+            start,
+            ExpectedFragment::Rule(name),
+            raw,
+        ));
+    }
+    Ok(current_node)
+}
+
+/// Parameter binding active while interpreting a parametric rule body.
+///
+/// Each binding remembers the argument expression plus the *caller's*
+/// execution context (its lookup and its own active bindings) at the
+/// moment the parametric `Apply` was invoked. When the body refers to
+/// a parameter, the argument is interpreted in that caller frame so
+/// references inside the argument resolve through the caller's
+/// grammar and through the caller's own parameter scope — important
+/// for chained parametric calls like
+/// `trailing-list-of<elem, sep> = list-of<elem, sep> sep?` where the
+/// inner `Apply`'s argument expressions are themselves parameter
+/// references from the outer frame.
+#[derive(Clone, Copy)]
+struct ParamBinding<'a, 'g> {
+    name: &'g str,
+    arg: &'a RuleExpression<'g>,
+    caller_lookup: RuleLookup<'a, 'g>,
+    caller_bindings: &'a [ParamBinding<'a, 'g>],
+}
+
+fn params_memo_key<'g>(params: &[ParamBinding<'_, 'g>]) -> Vec<ParamBindingMemoKey<'g>> {
+    params
+        .iter()
+        .map(|param| ParamBindingMemoKey {
+            name: param.name,
+            arg: param.arg.clone(),
+            caller_scope: param.caller_lookup.memo_scope(),
+            caller_bindings: params_memo_key(param.caller_bindings),
+        })
+        .collect()
+}
+
+/// Matches `expression` at `position`.
+///
+/// On success the match's children are left on top of
+/// [`MatchArena::pending`]; on failure the pending stack is restored to
+/// the length it had on entry, so callers never see a failed attempt's
+/// children.
+fn interpret_expression<'g>(
+    context: &mut ParseContext<'g, '_>,
+    lookup: RuleLookup<'_, 'g>,
+    params: &[ParamBinding<'_, 'g>],
+    expression: &RuleExpression<'g>,
+    position: usize,
+    raw: bool,
+) -> Result<ExpressionMatch, ParseFailure<'g>> {
+    let children_from = context.arena.pending.len();
+    let result = match_expression(context, lookup, params, expression, position, raw);
+    if let Err(failure) = &result {
+        context.arena.pending.truncate(children_from);
+        context.note_failure(failure);
+    }
+    result
+}
+
+// Keep recursive dispatch small: a single match containing every interpreter
+// operation reserves a large debug-build stack frame even for leaf rules.
+fn match_expression<'g>(
+    context: &mut ParseContext<'g, '_>,
+    lookup: RuleLookup<'_, 'g>,
+    params: &[ParamBinding<'_, 'g>],
+    expression: &RuleExpression<'g>,
+    position: usize,
+    raw: bool,
+) -> Result<ExpressionMatch, ParseFailure<'g>> {
+    match expression {
+        RuleExpression::Rule(_) | RuleExpression::Super(_) => {
+            interpret_reference(context, lookup, params, expression, position, raw)
+        }
+        RuleExpression::Literal(_)
+        | RuleExpression::CharacterClass(_)
+        | RuleExpression::UntilLiteral(_) => {
+            interpret_atom(context, lookup, params, expression, position, raw)
+        }
+        RuleExpression::Sequence(_) => {
+            interpret_sequence(context, lookup, params, expression, position, raw)
+        }
+        RuleExpression::Choice(_) => {
+            interpret_choice(context, lookup, params, expression, position, raw)
+        }
+        RuleExpression::Optional(_)
+        | RuleExpression::OneOrMore(_)
+        | RuleExpression::ZeroOrMore(_) => {
+            interpret_repetition(context, lookup, params, expression, position, raw)
+        }
+        RuleExpression::Transform { .. }
+        | RuleExpression::And(_)
+        | RuleExpression::Not(_)
+        | RuleExpression::Cut(_)
+        | RuleExpression::Named { .. } => {
+            interpret_modifier(context, lookup, params, expression, position, raw)
+        }
+        RuleExpression::Apply { .. } => {
+            interpret_application(context, lookup, params, expression, position, raw)
+        }
+    }
+}
+
+fn interpret_reference<'g>(
+    context: &mut ParseContext<'g, '_>,
+    lookup: RuleLookup<'_, 'g>,
+    params: &[ParamBinding<'_, 'g>],
+    expression: &RuleExpression<'g>,
+    position: usize,
+    raw: bool,
+) -> Result<ExpressionMatch, ParseFailure<'g>> {
+    match expression {
+        RuleExpression::Rule(name) => {
+            // Inside a parametric body, a rule name that matches a
+            // parameter dispatches to the bound argument expression
+            // — interpreted in the *caller's* lookup so anything the
+            // caller wrote (e.g. `Rule("digit")` for a child rule)
+            // still resolves in the caller's grammar. The parameter
+            // binding does not propagate into the recursive call,
+            // so nested parametric invocations get a fresh frame.
+            if let Some(binding) = params.iter().find(|b| b.name == *name) {
+                return interpret_expression(
+                    context,
+                    binding.caller_lookup,
+                    binding.caller_bindings,
+                    binding.arg,
+                    position,
+                    raw,
+                );
+            }
+            // Cut commits never cross rule boundaries; the rule's own choice
+            // already cleared the flag on success, and we deliberately drop
+            // it on failure too.
+            let node = interpret_rule(context, lookup, name, position).map_err(|mut failure| {
+                failure.committed = false;
+                context.note_rule_failure(name, position, failure.position(), raw);
+                failure
+            })?;
+            context.arena.push_child(node);
+            Ok(ExpressionMatch {
+                end: context.node_end(node),
+                committed: false,
+            })
+        }
+        RuleExpression::Super(name) => {
+            // Walk one level up from the *active* grammar and let the
+            // normal rule lookup take over. Because `interpret_rule`
+            // routes to the rule's authoring ancestor, `super.foo`
+            // here always reaches the foo that the active grammar's
+            // immediate parent would match — including the case
+            // where that foo is itself inherited from further up.
+            let parent_lookup = lookup.parent().ok_or_else(|| {
+                ParseFailure::expected_at_source(
+                    context.source,
+                    position,
+                    ExpectedFragment::Rule(name),
+                    raw,
+                )
+            })?;
+            let node =
+                interpret_rule(context, parent_lookup, name, position).map_err(|mut failure| {
+                    failure.committed = false;
+                    failure
+                })?;
+            context.arena.push_child(node);
+            Ok(ExpressionMatch {
+                end: context.node_end(node),
+                committed: false,
+            })
+        }
+        _ => unreachable!("expression dispatched to the matching interpreter"),
+    }
+}
+
+fn interpret_atom<'g>(
+    context: &mut ParseContext<'g, '_>,
+    _lookup: RuleLookup<'_, 'g>,
+    _params: &[ParamBinding<'_, 'g>],
+    expression: &RuleExpression<'g>,
+    position: usize,
+    raw: bool,
+) -> Result<ExpressionMatch, ParseFailure<'g>> {
+    match expression {
+        RuleExpression::Literal(value) => {
+            let start = if raw {
+                position
+            } else {
+                skip_trivia(context.source, position)
+            };
+            let end = context.source[start..]
+                .starts_with(value)
+                .then_some(start + value.len())
+                .filter(|end| literal_boundary_ok(context.source, *end, value))
+                .ok_or_else(|| {
+                    ParseFailure::expected_at_source(
+                        context.source,
+                        start,
+                        ExpectedFragment::Literal(value),
+                        raw,
+                    )
+                })?;
+            context
+                .arena
+                .push_leaf(RuleNodeKind::Literal { value }, start, end);
+            Ok(ExpressionMatch {
+                end,
+                committed: false,
+            })
+        }
+        RuleExpression::CharacterClass(value) => {
+            let start = position;
+            let ch = context.source[start..]
+                .chars()
+                .next()
+                .filter(|ch| character_class_contains(value, *ch))
+                .ok_or_else(|| {
+                    ParseFailure::expected_at_source(
+                        context.source,
+                        start,
+                        ExpectedFragment::CharacterClass(value),
+                        raw,
+                    )
+                })?;
+            let end = start + ch.len_utf8();
+            context
+                .arena
+                .push_leaf(RuleNodeKind::CharacterClass { value }, start, end);
+            Ok(ExpressionMatch {
+                end,
+                committed: false,
+            })
+        }
+        RuleExpression::UntilLiteral(value) => {
+            let start = position;
+            let relative_end = context.source[start..]
+                .match_indices(value)
+                .find_map(|(index, _)| {
+                    let end = start + index + value.len();
+                    literal_boundary_ok(context.source, end, value).then_some(start + index)
+                })
+                .unwrap_or(context.source.len());
+            context.arena.push_leaf(
+                RuleNodeKind::OpaqueRegion { delimiter: value },
+                start,
+                relative_end,
+            );
+            Ok(ExpressionMatch {
+                end: relative_end,
+                committed: false,
+            })
+        }
+        _ => unreachable!("expression dispatched to the matching interpreter"),
+    }
+}
+
+fn interpret_sequence<'g>(
+    context: &mut ParseContext<'g, '_>,
+    lookup: RuleLookup<'_, 'g>,
+    params: &[ParamBinding<'_, 'g>],
+    expression: &RuleExpression<'g>,
+    position: usize,
+    raw: bool,
+) -> Result<ExpressionMatch, ParseFailure<'g>> {
+    match expression {
+        RuleExpression::Sequence(items) => {
+            let mut end = position;
+            let mut committed = false;
+            for item in items {
+                match interpret_expression(context, lookup, params, item, end, raw) {
+                    Ok(matched) => {
+                        committed |= matched.committed;
+                        end = matched.end;
+                    }
+                    Err(mut failure) => {
+                        failure.committed |= committed;
+                        return Err(failure);
+                    }
+                }
+            }
+            Ok(ExpressionMatch { end, committed })
+        }
+        _ => unreachable!("expression dispatched to the matching interpreter"),
+    }
+}
+
+fn interpret_choice<'g>(
+    context: &mut ParseContext<'g, '_>,
+    lookup: RuleLookup<'_, 'g>,
+    params: &[ParamBinding<'_, 'g>],
+    expression: &RuleExpression<'g>,
+    position: usize,
+    raw: bool,
+) -> Result<ExpressionMatch, ParseFailure<'g>> {
+    match expression {
+        RuleExpression::Choice(items) => {
+            let mut failure = None;
+            for item in items {
+                match interpret_expression(context, lookup, params, item, position, raw) {
+                    Ok(matched) => {
+                        return Ok(ExpressionMatch {
+                            end: matched.end,
+                            committed: false,
+                        });
+                    }
+                    Err(error) => {
+                        if error.committed {
+                            return Err(ParseFailure {
+                                committed: false,
+                                ..error
+                            });
+                        }
+                        merge_failure(&mut failure, error);
+                    }
+                }
+            }
+            Err(failure.unwrap_or_else(|| {
+                ParseFailure::expected_at_source(
+                    context.source,
+                    position,
+                    ExpectedFragment::Choice,
+                    raw,
+                )
+            }))
+        }
+        _ => unreachable!("expression dispatched to the matching interpreter"),
+    }
+}
+
+fn interpret_repetition<'g>(
+    context: &mut ParseContext<'g, '_>,
+    lookup: RuleLookup<'_, 'g>,
+    params: &[ParamBinding<'_, 'g>],
+    expression: &RuleExpression<'g>,
+    position: usize,
+    raw: bool,
+) -> Result<ExpressionMatch, ParseFailure<'g>> {
+    match expression {
+        RuleExpression::Optional(item) => {
+            // Cut commits bounded by the innermost choice; an Optional
+            // contains the commit, on both the matched and skipped paths.
+            match interpret_expression(context, lookup, params, item, position, raw) {
+                Ok(mut matched) => {
+                    matched.committed = false;
+                    Ok(matched)
+                }
+                Err(_) => Ok(ExpressionMatch {
+                    end: position,
+                    committed: false,
+                }),
+            }
+        }
+        RuleExpression::OneOrMore(item) => {
+            // A repetition boundary contains any inner cut commit. Both the
+            // required first match and later successful iterations have
+            // their committed flag cleared before propagating outward.
+            let first = interpret_expression(context, lookup, params, item, position, raw)
+                .map_err(|mut failure| {
+                    failure.committed = false;
+                    failure
+                })?;
+            let end = repeat_expression(context, lookup, params, item, first.end, raw);
+            Ok(ExpressionMatch {
+                end,
+                committed: false,
+            })
+        }
+        RuleExpression::ZeroOrMore(item) => {
+            // Repetition boundary contains the cut commit; iteration
+            // failures are silently swallowed by the loop, so only success
+            // propagation needs the explicit clear.
+            let end = repeat_expression(context, lookup, params, item, position, raw);
+            Ok(ExpressionMatch {
+                end,
+                committed: false,
+            })
+        }
+        _ => unreachable!("expression dispatched to the matching interpreter"),
+    }
+}
+
+fn interpret_modifier<'g>(
+    context: &mut ParseContext<'g, '_>,
+    lookup: RuleLookup<'_, 'g>,
+    params: &[ParamBinding<'_, 'g>],
+    expression: &RuleExpression<'g>,
+    position: usize,
+    raw: bool,
+) -> Result<ExpressionMatch, ParseFailure<'g>> {
+    let children_from = context.arena.pending.len();
+    match expression {
+        RuleExpression::Transform { input, .. } => {
+            interpret_expression(context, lookup, params, input, position, raw)
+        }
+        RuleExpression::And(inner) => {
+            // Lookahead is non-consuming inspection; an inner cut commit
+            // must not extend out to the enclosing choice scope.
+            context.lookahead_depth += 1;
+            let inspected = interpret_expression(context, lookup, params, inner, position, raw);
+            context.lookahead_depth -= 1;
+            inspected.map_err(|mut failure| {
+                failure.committed = false;
+                failure
+            })?;
+            context.arena.pending.truncate(children_from);
+            Ok(ExpressionMatch {
+                end: position,
+                committed: false,
+            })
+        }
+        RuleExpression::Not(inner) => {
+            context.lookahead_depth += 1;
+            let inspected = interpret_expression(context, lookup, params, inner, position, raw);
+            context.lookahead_depth -= 1;
+            match inspected {
+                Ok(_) => Err(ParseFailure::expected_at_source(
+                    context.source,
+                    position,
+                    ExpectedFragment::NegativeLookahead,
+                    raw,
+                )),
+                Err(_) => Ok(ExpressionMatch {
+                    end: position,
+                    committed: false,
+                }),
+            }
+        }
+        RuleExpression::Cut(inner) => {
+            let mut matched = interpret_expression(context, lookup, params, inner, position, raw)?;
+            matched.committed = true;
+            Ok(matched)
+        }
+        RuleExpression::Named { name, inner } => {
+            let matched = interpret_expression(context, lookup, params, inner, position, raw)?;
+            for child in &mut context.arena.pending[children_from..] {
+                child.binding = Some(name);
+            }
+            Ok(matched)
+        }
+        _ => unreachable!("expression dispatched to the matching interpreter"),
+    }
+}
+
+fn interpret_application<'g>(
+    context: &mut ParseContext<'g, '_>,
+    lookup: RuleLookup<'_, 'g>,
+    params: &[ParamBinding<'_, 'g>],
+    expression: &RuleExpression<'g>,
+    position: usize,
+    raw: bool,
+) -> Result<ExpressionMatch, ParseFailure<'g>> {
+    let children_from = context.arena.pending.len();
+    match expression {
+        RuleExpression::Apply { rule, args } => {
+            // Switch the active lookup to the parametric target's
+            // authoring ancestor (so any `Rule(...)` / `Super(...)`
+            // refs in the target's body resolve in the body's own
+            // grammar), but remember the caller's lookup on each
+            // parameter binding so argument expressions — which were
+            // written in the caller's grammar — still resolve through
+            // the caller's scope when the body references them by
+            // parameter name. This is the kernel's analogue of "args
+            // are evaluated by the caller, bodies are evaluated by
+            // the callee."
+            let (target, active) = lookup.resolve_rule(rule).ok_or_else(|| {
+                ParseFailure::expected_at_source(
+                    context.source,
+                    position,
+                    ExpectedFragment::Rule(rule),
+                    raw,
+                )
+            })?;
+            let key = ApplyMemoKey {
+                scope: active.memo_scope(),
+                caller_scope: lookup.memo_scope(),
+                name: rule,
+                args: args.clone(),
+                params: params_memo_key(params),
+            };
+            if let Some(result) =
+                context
+                    .apply_memo
+                    .get(position, &key, &mut context.metrics.memo_probes)
+            {
+                context.metrics.memo_hits = context.metrics.memo_hits.saturating_add(1);
+                return match result {
+                    Ok(applied) => {
+                        let ApplyMatch { matched, children } = applied.clone();
+                        context.arena.push_stored_links(children);
+                        Ok(matched)
+                    }
+                    Err(failure) => Err(failure.clone()),
+                };
+            }
+            context.metrics.memo_misses = context.metrics.memo_misses.saturating_add(1);
+            let bindings: Vec<ParamBinding<'_, 'g>> = target
+                .params
+                .iter()
+                .zip(args.iter())
+                .map(|(name, arg)| ParamBinding {
+                    name,
+                    arg,
+                    caller_lookup: lookup,
+                    caller_bindings: params,
+                })
+                .collect();
+            let result = interpret_expression(
+                context,
+                active,
+                &bindings,
+                &target.expression,
+                position,
+                raw,
+            );
+            let memoized = match &result {
+                Ok(matched) => Ok(ApplyMatch {
+                    matched: *matched,
+                    children: context.arena.store_links(children_from),
+                }),
+                Err(failure) => Err(failure.clone()),
+            };
+            context.apply_memo.insert(position, key, memoized);
+            result
+        }
+        _ => unreachable!("expression dispatched to the matching interpreter"),
+    }
+}
+
+/// Matches `item` repeatedly from `position` until it fails or stops
+/// consuming input, leaving each consuming iteration's children pending.
+/// Returns the end of the last consuming iteration.
+fn repeat_expression<'g>(
+    context: &mut ParseContext<'g, '_>,
+    lookup: RuleLookup<'_, 'g>,
+    params: &[ParamBinding<'_, 'g>],
+    item: &RuleExpression<'g>,
+    position: usize,
+    raw: bool,
+) -> usize {
+    let mut end = position;
+    loop {
+        let children_from = context.arena.pending.len();
+        match interpret_expression(context, lookup, params, item, end, raw) {
+            Ok(matched) if matched.end != end => end = matched.end,
+            Ok(_) => {
+                // A non-consuming iteration ends the repetition and
+                // contributes no children.
+                context.arena.pending.truncate(children_from);
+                return end;
+            }
+            Err(_) => return end,
+        }
+    }
+}
+
+impl<'g> ParseFailure<'g> {
+    fn expected_at_source(
+        source: &str,
+        position: usize,
+        expected: ExpectedFragment<'g>,
+        raw: bool,
+    ) -> Self {
+        Self {
+            span: unexpected_fragment_span(source, position, raw),
+            expected: vec![expected],
+            committed: false,
+        }
+    }
+
+    const fn position(&self) -> usize {
+        self.span.start
+    }
+
+    fn into_error(self, source_offset: usize) -> ParseError<'g> {
+        ParseError {
+            span: Span::new(
+                source_offset + self.span.start,
+                source_offset + self.span.end,
+            ),
+            expected: self.expected,
+        }
+    }
+}
+
+fn merge_failure<'g>(failure: &mut Option<ParseFailure<'g>>, next: ParseFailure<'g>) {
+    match failure {
+        Some(current) if current.position() > next.position() => {}
+        Some(current) if current.position() == next.position() => {
+            if next.span.end > current.span.end {
+                current.span.end = next.span.end;
+            }
+            for expected in next.expected {
+                if !current.expected.contains(&expected) {
+                    current.expected.push(expected);
+                }
+            }
+        }
+        _ => *failure = Some(next),
+    }
+}
+
+fn unexpected_fragment_span(source: &str, position: usize, raw: bool) -> Span {
+    let start = if raw {
+        position
+    } else {
+        skip_trivia(source, position)
+    };
+    let Some(first) = source[start..].chars().next() else {
+        return Span::new(start, start);
+    };
+    if is_delimiter_like(first) {
+        return Span::new(start, start + first.len_utf8());
+    }
+    let end = source[start..]
+        .char_indices()
+        .skip(1)
+        .find_map(|(index, ch)| {
+            (ch.is_whitespace() || is_delimiter_like(ch)).then_some(start + index)
+        })
+        .unwrap_or(source.len());
+    Span::new(start, end)
+}
+
+fn is_delimiter_like(ch: char) -> bool {
+    matches!(
+        ch,
+        '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | ':' | '.' | '"' | '\'' | '`'
+    )
+}
+
+pub(crate) fn character_class_contains(class: &str, ch: char) -> bool {
+    let (negated, body) = match class.strip_prefix('^') {
+        Some(rest) => (true, rest),
+        None => (false, class),
+    };
+    let bytes = body.as_bytes();
+    let mut found = false;
+    let mut index = 0;
+    while index < bytes.len() {
+        let head = &body[index..];
+        let current = head.chars().next().expect("non-empty head");
+        let current_len = current.len_utf8();
+
+        if current == '\\' && index + 1 < bytes.len() {
+            let escaped = body[index + 1..].chars().next().expect("non-empty escape");
+            if shorthand_class_matches(escaped, ch) || escape_value(escaped) == ch {
+                found = true;
+            }
+            index += 1 + escaped.len_utf8();
+            continue;
+        }
+
+        let after_current = index + current_len;
+        if after_current < bytes.len() && bytes[after_current] == b'-' {
+            let after_dash = after_current + 1;
+            if after_dash < bytes.len() {
+                let end = body[after_dash..].chars().next().expect("non-empty end");
+                if end != '\\' {
+                    if current <= ch && ch <= end {
+                        found = true;
+                    }
+                    index = after_dash + end.len_utf8();
+                    continue;
+                }
+            }
+        }
+
+        if current == ch {
+            found = true;
+        }
+        index = after_current;
+    }
+    found ^ negated
+}
+
+fn shorthand_class_matches(escape: char, ch: char) -> bool {
+    match escape {
+        'd' => ch.is_ascii_digit(),
+        'D' => !ch.is_ascii_digit(),
+        'w' => ch == '_' || ch.is_ascii_alphanumeric(),
+        'W' => !(ch == '_' || ch.is_ascii_alphanumeric()),
+        's' => matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0c'),
+        'S' => !matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0c'),
+        _ => false,
+    }
+}
+
+fn escape_value(escape: char) -> char {
+    match escape {
+        'n' => '\n',
+        'r' => '\r',
+        't' => '\t',
+        other => other,
+    }
+}
+
+fn skip_trivia(source: &str, mut position: usize) -> usize {
+    loop {
+        let rest = &source[position..];
+        let skipped = rest
+            .char_indices()
+            .take_while(|(_, ch)| ch.is_whitespace())
+            .last()
+            .map_or(0, |(index, ch)| index + ch.len_utf8());
+        position += skipped;
+        if source[position..].starts_with("//") {
+            if let Some(newline) = source[position..].find('\n') {
+                position += newline + 1;
+                continue;
+            }
+            return source.len();
+        }
+        return position;
+    }
+}
+
+fn literal_boundary_ok(source: &str, end: usize, literal: &str) -> bool {
+    if !literal
+        .bytes()
+        .last()
+        .is_some_and(|byte| byte.is_ascii_alphabetic())
+    {
+        return true;
+    }
+    source
+        .as_bytes()
+        .get(end)
+        .is_none_or(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'_' | b'-' | b'?'))
+}

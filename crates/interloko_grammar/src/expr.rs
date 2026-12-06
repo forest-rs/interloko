@@ -1,0 +1,533 @@
+//! Grammar expression and inert action descriptor ASTs.
+//!
+//! This module owns [`RuleExpression`], [`TransformOutput`], and the inert
+//! [`GrammarAction`] / [`GrammarActionArg`] / [`GrammarActionTerm`] types
+//! along with their constructors and [`core::fmt::Display`] formatters.
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use core::fmt;
+
+/// Structured grammar expression used by grammar rules.
+///
+/// [`parse_rule_expression`](crate::parse_rule_expression) and [`parse_grammar_source`](crate::parse_grammar_source) produce this type.
+/// [`interpret_region`](crate::interpret_region) consumes it through [`SourceAuthoredRule`](crate::SourceAuthoredRule) values when
+/// matching source text.
+///
+/// Marked `#[non_exhaustive]` so future kernel commits can add variants
+/// (lookahead, cut, and similar) without forcing a breaking change.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum RuleExpression<'g> {
+    /// A named grammar rule reference.
+    Rule(&'g str),
+    /// A literal token or delimiter.
+    Literal(&'g str),
+    /// A character class over a single character.
+    CharacterClass(&'g str),
+    /// Consume source until the next literal delimiter, without consuming it.
+    UntilLiteral(&'g str),
+    /// A sequence of expressions.
+    Sequence(Vec<RuleExpression<'g>>),
+    /// An ordered choice between alternatives.
+    Choice(Vec<RuleExpression<'g>>),
+    /// An optional expression.
+    Optional(Box<RuleExpression<'g>>),
+    /// One or more repetitions.
+    OneOrMore(Box<RuleExpression<'g>>),
+    /// Zero or more repetitions.
+    ZeroOrMore(Box<RuleExpression<'g>>),
+    /// A structural input expression plus an inert output description.
+    ///
+    /// Matching uses only `input`; callers can inspect `output` after parsing a
+    /// grammar to decide how a matched rule should be interpreted.
+    Transform {
+        /// Matched input expression.
+        input: Box<RuleExpression<'g>>,
+        /// Inert output description.
+        output: TransformOutput<'g>,
+    },
+    /// Positive lookahead: match without consuming any input.
+    ///
+    /// Succeeds when the inner expression matches at the current position but
+    /// leaves the matcher position unchanged.
+    And(Box<RuleExpression<'g>>),
+    /// Negative lookahead: fail when the inner expression would match.
+    ///
+    /// Succeeds without consuming when the inner expression fails to match at
+    /// the current position. Reports
+    /// [`ExpectedFragment::NegativeLookahead`](crate::ExpectedFragment::NegativeLookahead) on failure.
+    Not(Box<RuleExpression<'g>>),
+    /// Committed-choice cut: once the inner expression matches inside an
+    /// alternative of an enclosing [`RuleExpression::Choice`], the choice no
+    /// longer falls through to sibling alternatives. A subsequent failure in
+    /// the same alternative becomes the choice's failure verbatim.
+    ///
+    /// The commit is bounded by the innermost enclosing [`RuleExpression::Choice`].
+    /// It does not bubble past an [`RuleExpression::Optional`], a repetition,
+    /// or an outer choice; nor does it cross rule boundaries.
+    Cut(Box<RuleExpression<'g>>),
+    /// Named subexpression binding.
+    ///
+    /// Surface syntax: `name:expr` inside a rule body (glued colon,
+    /// outside backticks). The matcher tags children produced by
+    /// `inner` with the binding `name` so an action can resolve a
+    /// specific child by binding rather than by rule name. Useful when
+    /// a rule has multiple children of the same rule type and the
+    /// action wants to refer to a specific one.
+    Named {
+        /// Binding name attached to the matched children.
+        name: &'g str,
+        /// Inner expression whose match contributes the bound children.
+        inner: Box<RuleExpression<'g>>,
+    },
+    /// Parametric rule invocation.
+    ///
+    /// Surface syntax: `rule-name<arg, arg, ...>` with the angle bracket
+    /// glued to the rule name (no intervening whitespace). At match
+    /// time the kernel looks up `rule` (which must have declared the
+    /// matching number of [`SourceAuthoredRule::params`](crate::SourceAuthoredRule::params)) and
+    /// substitutes each parameter reference in the body with the
+    /// corresponding argument expression.
+    Apply {
+        /// Name of the parametric rule to invoke.
+        rule: &'g str,
+        /// Arguments substituted into the rule's formal parameters.
+        args: Vec<RuleExpression<'g>>,
+    },
+    /// Parent-grammar rule reference.
+    ///
+    /// Surface syntax: `super.rule-name` inside a rule body. Only
+    /// meaningful when the containing grammar was built via
+    /// [`CompiledGrammar::compile_with_parent`](crate::CompiledGrammar::compile_with_parent). The kernel switches
+    /// to the parent grammar's own rule lookup and runs `rule-name`
+    /// the way the parent would on its own — inner `Rule(...)`
+    /// references inside the parent's body resolve against the
+    /// parent's grammar (with its own parent chain), not against the
+    /// child's overrides. This makes the semantics deterministic
+    /// across multi-level inheritance: every `super.foo` resolves to
+    /// "the foo this grammar's immediate parent would match," and a
+    /// `super.foo` inside the parent's body reaches the grandparent.
+    ///
+    /// Practical consequence: an override that wants to add an
+    /// alternative on top of the parent's behavior (a common case)
+    /// composes cleanly via `super`. An override that wants child
+    /// rule changes to propagate into the parent's body when reached
+    /// through `super` is *not* what this implements — call the
+    /// child's rules directly in those cases.
+    ///
+    /// `Super` is one face of a broader invariant: the matcher
+    /// always runs a rule body in the grammar that authored it.
+    /// That applies to *every* inherited rule, not only the ones
+    /// that contain an explicit `super`. When a child looks up a
+    /// rule inherited from an ancestor, the body executes against
+    /// the ancestor's lookup — so any `Rule(...)` references inside
+    /// resolve in the authoring grammar's scope. `Super` is the
+    /// explicit version of that same routing rule, lifted one level
+    /// up the chain.
+    ///
+    /// Currently only bare rule names are accepted after `super.`.
+    /// Parametric parent references (`super.rule-name<args>`) are
+    /// not supported; the parser falls back to treating the whole
+    /// term as a plain rule reference if angle-bracket arguments
+    /// follow.
+    ///
+    /// Matching against a grammar with no parent fails as a normal
+    /// `expected rule` parse failure at that position.
+    Super(&'g str),
+}
+
+/// Inert output attached to a transformed rule expression.
+///
+/// [`parse_rule_expression`](crate::parse_rule_expression) produces this for `=> ...` transforms. The
+/// grammar kernel stores and displays the value, but it never executes actions
+/// or assigns language-specific meaning to symbols.
+///
+/// Marked `#[non_exhaustive]` so future transform output forms can be added
+/// without forcing a breaking change.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum TransformOutput<'g> {
+    /// Deterministic action descriptor.
+    Action(GrammarAction<'g>),
+    /// Literal string data.
+    Literal(&'g str),
+    /// Symbolic output token.
+    Symbol(&'g str),
+}
+
+/// A deterministic structural action attached to a grammar rule.
+///
+/// [`parse_grammar_action`](crate::parse_grammar_action) and [`parse_grammar_source`](crate::parse_grammar_source) produce this from
+/// transform output such as `=> emit-form(name: name)`. The value is inert:
+/// callers inspect it alongside a matched [`RuleNode`](crate::RuleNode) and decide what it
+/// means.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GrammarAction<'g> {
+    /// Action name, such as `emit-class`.
+    pub name: &'g str,
+    /// Named action arguments.
+    pub args: Vec<GrammarActionArg<'g>>,
+}
+
+/// One named grammar action argument.
+///
+/// [`GrammarAction::args`] stores these. Each argument names a capture,
+/// capture-all, literal, or boolean term that a caller-owned action evaluator
+/// can interpret against a [`RuleNode`](crate::RuleNode).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GrammarActionArg<'g> {
+    /// Argument name.
+    pub name: &'g str,
+    /// Argument value expression.
+    pub value: GrammarActionTerm<'g>,
+}
+
+/// A small grammar action value expression.
+///
+/// [`parse_grammar_action`](crate::parse_grammar_action) produces these for action arguments. The grammar
+/// kernel does not resolve captures; it only records what a caller should look
+/// for in a matched [`RuleNode`](crate::RuleNode) tree.
+///
+/// Marked `#[non_exhaustive]` so future action term forms can be added
+/// without forcing a breaking change.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum GrammarActionTerm<'g> {
+    /// Capture the first child rule with this name.
+    Capture {
+        /// Captured rule name.
+        rule: &'g str,
+    },
+    /// Capture all child rules with this name.
+    CaptureAll {
+        /// Captured rule name.
+        rule: &'g str,
+    },
+    /// Capture the first child whose `binding_name` matches.
+    ///
+    /// Surface syntax: a bare identifier in an action argument value
+    /// resolves to this term when the enclosing rule defines a
+    /// matching `name:expr` binding. Bindings are scoped to the rule
+    /// they appear in; cross-rule binding lookups are not supported.
+    CaptureByName {
+        /// Captured binding name.
+        name: &'g str,
+    },
+    /// Literal string/symbol data.
+    Literal(&'g str),
+    /// Literal boolean data.
+    Bool(bool),
+    /// Literal integer data.
+    Integer(i64),
+    /// Ordered list of action terms.
+    ///
+    /// Surface syntax: `[term, term, term]`. Used for projections that
+    /// assemble a sequence the evaluator can hand straight to a
+    /// downstream consumer.
+    List(Vec<GrammarActionTerm<'g>>),
+    /// Named record of action terms.
+    ///
+    /// Surface syntax: `{ key: term, key: term }`. Used for grouped
+    /// structural projections that aren't full action calls.
+    Record(Vec<GrammarActionArg<'g>>),
+    /// Nested action invocation.
+    ///
+    /// Surface syntax: `name(arg: term, ...)`. The kernel stores the
+    /// call as inert data; nested calls let the descriptor capture a
+    /// tree of structural projections without exiting the term
+    /// vocabulary.
+    Call(Box<GrammarAction<'g>>),
+}
+
+impl<'g> GrammarAction<'g> {
+    /// Creates a grammar action.
+    #[must_use]
+    pub fn new(name: &'g str, args: Vec<GrammarActionArg<'g>>) -> Self {
+        Self { name, args }
+    }
+}
+
+impl<'g> GrammarActionArg<'g> {
+    /// Creates a named grammar action argument.
+    #[must_use]
+    pub fn new(name: &'g str, value: GrammarActionTerm<'g>) -> Self {
+        Self { name, value }
+    }
+}
+
+impl<'g> RuleExpression<'g> {
+    /// Creates a rule reference.
+    #[must_use]
+    pub const fn rule(name: &'g str) -> Self {
+        Self::Rule(name)
+    }
+
+    /// Creates a literal token/delimiter expression.
+    #[must_use]
+    pub const fn literal(value: &'g str) -> Self {
+        Self::Literal(value)
+    }
+
+    /// Creates a character class expression.
+    #[must_use]
+    pub const fn character_class(value: &'g str) -> Self {
+        Self::CharacterClass(value)
+    }
+
+    /// Creates an opaque-region expression that consumes until `value`.
+    #[must_use]
+    pub const fn until_literal(value: &'g str) -> Self {
+        Self::UntilLiteral(value)
+    }
+
+    /// Creates a sequence, collapsing a single item to that item.
+    #[must_use]
+    pub fn sequence(items: Vec<Self>) -> Self {
+        collapse_expression(Self::Sequence(items))
+    }
+
+    /// Creates an ordered choice, collapsing a single item to that item.
+    #[must_use]
+    pub fn choice(items: Vec<Self>) -> Self {
+        collapse_expression(Self::Choice(items))
+    }
+
+    /// Creates an optional expression.
+    #[must_use]
+    pub fn optional(item: Self) -> Self {
+        Self::Optional(Box::new(item))
+    }
+
+    /// Creates a one-or-more repetition expression.
+    #[must_use]
+    pub fn one_or_more(item: Self) -> Self {
+        Self::OneOrMore(Box::new(item))
+    }
+
+    /// Creates a zero-or-more repetition expression.
+    #[must_use]
+    pub fn zero_or_more(item: Self) -> Self {
+        Self::ZeroOrMore(Box::new(item))
+    }
+
+    /// Creates a transform expression.
+    #[must_use]
+    pub fn transform(input: Self, output: TransformOutput<'g>) -> Self {
+        Self::Transform {
+            input: Box::new(input),
+            output,
+        }
+    }
+
+    /// Creates a positive lookahead expression.
+    #[must_use]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "constructor mirrors variant name"
+    )]
+    pub fn and(item: Self) -> Self {
+        Self::And(Box::new(item))
+    }
+
+    /// Creates a negative lookahead expression.
+    #[must_use]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "constructor mirrors variant name"
+    )]
+    pub fn not(item: Self) -> Self {
+        Self::Not(Box::new(item))
+    }
+
+    /// Creates a committed-choice cut expression.
+    #[must_use]
+    pub fn cut(item: Self) -> Self {
+        Self::Cut(Box::new(item))
+    }
+
+    /// Creates a named subexpression binding.
+    #[must_use]
+    pub fn named(name: &'g str, item: Self) -> Self {
+        Self::Named {
+            name,
+            inner: Box::new(item),
+        }
+    }
+
+    /// Creates a parametric rule invocation.
+    #[must_use]
+    pub fn apply(rule: &'g str, args: Vec<Self>) -> Self {
+        Self::Apply { rule, args }
+    }
+
+    /// Creates a parent-grammar rule reference.
+    #[must_use]
+    pub const fn super_rule(name: &'g str) -> Self {
+        Self::Super(name)
+    }
+}
+
+impl fmt::Display for RuleExpression<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rule(name) => formatter.write_str(name),
+            Self::Literal(value) => write!(formatter, "`{value}`"),
+            Self::CharacterClass(value) => write!(formatter, "[{value}]"),
+            Self::UntilLiteral(value) => write!(formatter, "until(`{value}`)"),
+            Self::Sequence(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        formatter.write_str(" ")?;
+                    }
+                    write!(formatter, "{}", GroupedRuleExpression(item))?;
+                }
+                Ok(())
+            }
+            Self::Choice(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        formatter.write_str(" | ")?;
+                    }
+                    write!(formatter, "{item}")?;
+                }
+                Ok(())
+            }
+            Self::Optional(item) => write!(formatter, "{}?", GroupedRuleExpression(item)),
+            Self::OneOrMore(item) => write!(formatter, "{}+", GroupedRuleExpression(item)),
+            Self::ZeroOrMore(item) => write!(formatter, "{}*", GroupedRuleExpression(item)),
+            Self::Transform { input, output } => write!(formatter, "{input} => {output}"),
+            Self::And(item) => write!(formatter, "&{}", GroupedRuleExpression(item)),
+            Self::Not(item) => write!(formatter, "!{}", GroupedRuleExpression(item)),
+            Self::Cut(item) => write!(formatter, "^{}", GroupedRuleExpression(item)),
+            Self::Named { name, inner } => {
+                write!(formatter, "{name}:{}", GroupedRuleExpression(inner))
+            }
+            Self::Apply { rule, args } => {
+                formatter.write_str(rule)?;
+                formatter.write_str("<")?;
+                for (index, arg) in args.iter().enumerate() {
+                    if index > 0 {
+                        formatter.write_str(", ")?;
+                    }
+                    write!(formatter, "{arg}")?;
+                }
+                formatter.write_str(">")
+            }
+            Self::Super(name) => write!(formatter, "super.{name}"),
+        }
+    }
+}
+
+impl fmt::Display for TransformOutput<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Action(action) => write!(formatter, "{action}"),
+            Self::Literal(value) => write!(formatter, "`{value}`"),
+            Self::Symbol(value) => formatter.write_str(value),
+        }
+    }
+}
+
+impl fmt::Display for GrammarAction<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}(", self.name)?;
+        for (index, arg) in self.args.iter().enumerate() {
+            if index > 0 {
+                formatter.write_str(", ")?;
+            }
+            write!(formatter, "{}: {}", arg.name, arg.value)?;
+        }
+        formatter.write_str(")")
+    }
+}
+
+impl fmt::Display for GrammarActionTerm<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Capture { rule } => formatter.write_str(rule),
+            Self::CaptureAll { rule } => write!(formatter, "{rule}*"),
+            Self::CaptureByName { name } => formatter.write_str(name),
+            Self::Literal(value) => write!(formatter, "{value:?}"),
+            Self::Bool(value) => write!(formatter, "{value}"),
+            Self::Integer(value) => write!(formatter, "{value}"),
+            Self::List(items) => {
+                formatter.write_str("[")?;
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        formatter.write_str(", ")?;
+                    }
+                    write!(formatter, "{item}")?;
+                }
+                formatter.write_str("]")
+            }
+            Self::Record(args) => {
+                formatter.write_str("{")?;
+                for (index, arg) in args.iter().enumerate() {
+                    if index > 0 {
+                        formatter.write_str(", ")?;
+                    }
+                    write!(formatter, "{}: {}", arg.name, arg.value)?;
+                }
+                formatter.write_str("}")
+            }
+            Self::Call(action) => write!(formatter, "{action}"),
+        }
+    }
+}
+
+fn collapse_expression<'g>(expression: RuleExpression<'g>) -> RuleExpression<'g> {
+    match expression {
+        RuleExpression::Sequence(mut items) | RuleExpression::Choice(mut items)
+            if items.len() == 1 =>
+        {
+            items.remove(0)
+        }
+        expression => expression,
+    }
+}
+
+struct GroupedRuleExpression<'a, 'g>(&'a RuleExpression<'g>);
+
+impl fmt::Display for GroupedRuleExpression<'_, '_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            RuleExpression::Choice(_) | RuleExpression::Transform { .. } => {
+                write!(formatter, "({})", self.0)
+            }
+            expression => write!(formatter, "{expression}"),
+        }
+    }
+}
+
+pub(crate) fn walk_apply_nodes<'g, F>(expression: &RuleExpression<'g>, visit: &mut F)
+where
+    F: FnMut(&'g str, &[RuleExpression<'g>]),
+{
+    match expression {
+        RuleExpression::Apply { rule, args } => {
+            visit(rule, args);
+            for arg in args {
+                walk_apply_nodes(arg, visit);
+            }
+        }
+        RuleExpression::Sequence(items) | RuleExpression::Choice(items) => {
+            for item in items {
+                walk_apply_nodes(item, visit);
+            }
+        }
+        RuleExpression::Optional(item)
+        | RuleExpression::OneOrMore(item)
+        | RuleExpression::ZeroOrMore(item)
+        | RuleExpression::And(item)
+        | RuleExpression::Not(item)
+        | RuleExpression::Cut(item) => walk_apply_nodes(item, visit),
+        RuleExpression::Transform { input, .. } => walk_apply_nodes(input, visit),
+        RuleExpression::Named { inner, .. } => walk_apply_nodes(inner, visit),
+        RuleExpression::Rule(_)
+        | RuleExpression::Super(_)
+        | RuleExpression::Literal(_)
+        | RuleExpression::CharacterClass(_)
+        | RuleExpression::UntilLiteral(_) => {}
+    }
+}
