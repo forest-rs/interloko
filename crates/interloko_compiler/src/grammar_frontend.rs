@@ -2799,8 +2799,14 @@ pub fn base_loko_records() -> GrammarFrontendRecords {
     let environment_id = LanguageEnvironmentId::new(BASE_LOKO_ENVIRONMENT_NAME);
     let grammar_id = GrammarId::new(BASE_LOKO_GRAMMAR_NAME);
     let rules = base_loko_rules(grammar_id, BASE_LOKO_ENVIRONMENT_SLUG);
-    let direct_rules = rules.iter().map(|rule| rule.id).collect();
-    let effective_rules = direct_effective_rules(grammar_id, BASE_LOKO_ENVIRONMENT_SLUG, &rules);
+    let compiled = compiled_grammar_for_projected_rules(BASE_LOKO_GRAMMAR_NAME, &rules, None);
+    let direct_rules = compiled
+        .direct_rules()
+        .into_iter()
+        .map(|rule| GrammarRuleId::new(grammar_id, rule.name))
+        .collect();
+    let effective_rules =
+        projected_effective_rules(&compiled, grammar_id, BASE_LOKO_ENVIRONMENT_SLUG);
     let effective_rule_ids = effective_rules.iter().map(|rule| rule.id).collect();
     let grammar = Grammar {
         id: grammar_id,
@@ -2833,12 +2839,8 @@ const DERIVED_HOST_PARENT_HEADER_NAME: &str = "base-loko";
 /// Returns the trusted host-derived grammar records without parsing source.
 ///
 /// The grammar source lives in `derived_host.grammar` (loaded via
-/// `interpreter::DERIVED_HOST_GRAMMAR_SOURCE`); the hand-rolled
-/// `function-definition` override that appears in the records is
-/// still a fixture marked [`ProjectionOrigin::TrustedHostFixture`].
-/// Lifting that override into the source file needs a `super`-style
-/// parent-rule reference (the override's body is a self-delegation,
-/// which under normal inheritance would recurse into itself).
+/// `interpreter::DERIVED_HOST_GRAMMAR_SOURCE`). Direct and effective rule
+/// resolution delegates to [`interloko_grammar::CompiledGrammar`].
 #[must_use]
 pub fn derived_host_records() -> GrammarFrontendRecords {
     let parsed =
@@ -2863,28 +2865,65 @@ pub fn derived_host_records() -> GrammarFrontendRecords {
     let base_grammar_id = GrammarId::new(BASE_LOKO_GRAMMAR_NAME);
     let derived_environment_id = LanguageEnvironmentId::new(DERIVED_HOST_ENVIRONMENT_NAME);
     let derived_grammar_id = GrammarId::new(DERIVED_HOST_GRAMMAR_NAME);
-    let rules = base_environment.rules;
-    let mut grammars = base_environment.grammars;
-    let base_effective_rules = base_environment.effective_rules;
-    let derived_effective_rules = derived_effective_rules(
-        base_grammar_id,
+    let mut rules = base_environment.rules;
+    let base_compiled = compiled_grammar_for_projected_rules(BASE_LOKO_GRAMMAR_NAME, &rules, None);
+    let derived_direct_rules: Vec<GrammarRule> = parsed
+        .rules
+        .into_iter()
+        .map(|rule| {
+            let location = format!("resource:grammars/derived_host.grammar/{}", rule.name);
+            GrammarRule {
+                id: GrammarRuleId::new(derived_grammar_id, rule.name),
+                grammar: derived_grammar_id,
+                grammar_slug: DERIVED_HOST_ENVIRONMENT_SLUG.to_string(),
+                name: rule.name.to_string(),
+                expression_data: grammar_rule_expression_data_from_expr(
+                    rule.name,
+                    &rule.expression,
+                    &rule.annotations,
+                    None,
+                    &location,
+                ),
+                expression: rule.expression,
+                action: rule.action,
+                projection: GrammarProjection {
+                    origin: ProjectionOrigin::SourceAuthored,
+                    location,
+                    source_span: Some(rule.source_span.into()),
+                },
+            }
+        })
+        .collect();
+    let derived_compiled = compiled_grammar_for_projected_rules(
+        DERIVED_HOST_GRAMMAR_NAME,
+        &derived_direct_rules,
+        Some(&base_compiled),
+    );
+    let derived_direct_rule_ids = derived_compiled
+        .direct_rules()
+        .into_iter()
+        .map(|rule| GrammarRuleId::new(derived_grammar_id, rule.name))
+        .collect();
+    let derived_effective_rules = projected_effective_rules(
+        &derived_compiled,
         derived_grammar_id,
         DERIVED_HOST_ENVIRONMENT_SLUG,
-        &rules,
     );
     let derived_effective_rule_ids = derived_effective_rules
         .iter()
         .map(|rule| rule.id)
         .collect::<Vec<_>>();
+    rules.extend(derived_direct_rules);
+    let mut grammars = base_environment.grammars;
     grammars.push(Grammar {
         id: derived_grammar_id,
         slug: DERIVED_HOST_ENVIRONMENT_SLUG.to_string(),
         name: DERIVED_HOST_GRAMMAR_NAME.to_string(),
         extends: vec![base_grammar_id],
-        direct_rules: Vec::new(),
+        direct_rules: derived_direct_rule_ids,
         effective_rules: derived_effective_rule_ids,
     });
-    let mut effective_rules = base_effective_rules;
+    let mut effective_rules = base_environment.effective_rules;
     effective_rules.extend(derived_effective_rules);
     let environment = LanguageEnvironment {
         id: derived_environment_id,
@@ -2913,11 +2952,14 @@ fn staged_registry_records(
 ) -> GrammarFrontendRecords {
     let base_environment = base_loko_records();
     let base_grammar_id = GrammarId::new(BASE_LOKO_GRAMMAR_NAME);
-    let mut rules = base_environment.rules;
+    let base_rules = base_environment.rules;
+    let base_compiled =
+        compiled_grammar_for_projected_rules(BASE_LOKO_GRAMMAR_NAME, &base_rules, None);
     let mut grammars = base_environment.grammars;
     let mut effective_rules = base_environment.effective_rules;
     let mut grammar_stack = vec![base_grammar_id];
     let mut active_grammar = base_grammar_id;
+    let mut extra_rules = Vec::new();
 
     for adapter_name in adapter_names {
         let Some(adapter) = registry.staged_adapter(adapter_name) else {
@@ -2929,14 +2971,23 @@ fn staged_registry_records(
             continue;
         }
         let adapter_rules = adapter.direct_rules(grammar_id);
-        let adapter_direct_rule_ids = adapter_rules.iter().map(|rule| rule.id).collect();
-        rules.extend(adapter_rules);
+        let adapter_compiled = compiled_grammar_for_projected_rules(
+            adapter.grammar_name(),
+            &adapter_rules,
+            Some(&base_compiled),
+        );
+        let adapter_direct_rule_ids = adapter_compiled
+            .direct_rules()
+            .into_iter()
+            .map(|rule| GrammarRuleId::new(grammar_id, rule.name))
+            .collect();
         let adapter_effective_rules =
-            staged_effective_rules(base_grammar_id, grammar_id, adapter.grammar_slug(), &rules);
+            projected_effective_rules(&adapter_compiled, grammar_id, adapter.grammar_slug());
         let adapter_effective_rule_ids = adapter_effective_rules
             .iter()
             .map(|rule| rule.id)
             .collect::<Vec<_>>();
+        extra_rules.extend(adapter_rules);
         grammars.push(Grammar {
             id: grammar_id,
             slug: adapter.grammar_slug().to_string(),
@@ -2950,6 +3001,8 @@ fn staged_registry_records(
         active_grammar = grammar_id;
     }
 
+    let mut rules = base_rules;
+    rules.extend(extra_rules);
     let environment_id = LanguageEnvironmentId::new(STAGED_LOKO_ENVIRONMENT_NAME);
     let environment = LanguageEnvironment {
         id: environment_id,
@@ -3670,100 +3723,72 @@ fn parse_grammar_action(output: &'static str) -> Option<GrammarAction<'static>> 
     interloko_grammar::parse_grammar_action(output)
 }
 
-fn staged_effective_rules(
-    base_grammar: GrammarId,
-    staged_grammar: GrammarId,
-    staged_slug: &str,
-    rules: &[GrammarRule],
-) -> Vec<EffectiveGrammarRule> {
-    let mut effective_rules =
-        derived_effective_rules(base_grammar, staged_grammar, staged_slug, rules);
-    effective_rules.extend(
-        rules
-            .iter()
-            .filter(|rule| rule.grammar == staged_grammar)
-            .map(|rule| EffectiveGrammarRule {
-                id: GrammarRuleId::new(staged_grammar, &format!("effective:{}", rule.name)),
-                grammar: staged_grammar,
-                grammar_slug: staged_slug.to_string(),
-                name: rule.name.clone(),
-                selected_rule: rule.id,
-                selected_rule_grammar: rule.grammar,
-                overridden_rule: None,
-                resolution: EffectiveGrammarRuleResolution::Direct,
-            }),
-    );
-    effective_rules
-}
-
-fn direct_effective_rules(
-    grammar: GrammarId,
-    grammar_slug: &str,
-    direct_rules: &[GrammarRule],
-) -> Vec<EffectiveGrammarRule> {
-    direct_rules
+fn compiled_grammar_for_projected_rules<'a>(
+    grammar_name: &'a str,
+    direct_rules: &'a [GrammarRule],
+    parent: Option<&interloko_grammar::CompiledGrammar<'a>>,
+) -> interloko_grammar::CompiledGrammar<'a> {
+    let authored: Vec<interloko_grammar::SourceAuthoredRule<'a>> = direct_rules
         .iter()
-        .map(|rule| EffectiveGrammarRule {
-            id: GrammarRuleId::new(grammar, &format!("effective:{}", rule.name)),
-            grammar,
-            grammar_slug: grammar_slug.to_string(),
-            name: rule.name.clone(),
-            selected_rule: rule.id,
-            selected_rule_grammar: rule.grammar,
-            overridden_rule: None,
-            resolution: EffectiveGrammarRuleResolution::Direct,
+        .map(|rule| {
+            interloko_grammar::SourceAuthoredRule::new(rule.name.as_str(), rule.expression.clone())
         })
-        .collect()
+        .collect();
+    match parent {
+        Some(parent) => interloko_grammar::CompiledGrammar::compile_named_with_parent(
+            grammar_name,
+            authored,
+            parent,
+        ),
+        None => interloko_grammar::CompiledGrammar::compile_named(grammar_name, authored),
+    }
 }
 
-fn derived_effective_rules(
-    base_grammar: GrammarId,
-    derived_grammar: GrammarId,
-    derived_slug: &str,
-    rules: &[GrammarRule],
+fn projected_effective_rules(
+    compiled: &interloko_grammar::CompiledGrammar<'_>,
+    target_grammar: GrammarId,
+    target_slug: &str,
 ) -> Vec<EffectiveGrammarRule> {
-    let base_rules = rules
-        .iter()
-        .filter(|rule| rule.grammar == base_grammar)
-        .collect::<Vec<_>>();
-    let derived_rules = rules
-        .iter()
-        .filter(|rule| rule.grammar == derived_grammar)
-        .collect::<Vec<_>>();
-    base_rules
+    compiled
+        .effective_rules()
         .into_iter()
-        .map(|base_rule| {
-            if let Some(override_rule) = derived_rules
-                .iter()
-                .find(|candidate| candidate.name == base_rule.name)
-            {
-                EffectiveGrammarRule {
-                    id: GrammarRuleId::new(
-                        derived_grammar,
-                        &format!("effective:{}", base_rule.name),
-                    ),
-                    grammar: derived_grammar,
-                    grammar_slug: derived_slug.to_string(),
-                    name: base_rule.name.clone(),
-                    selected_rule: override_rule.id,
-                    selected_rule_grammar: override_rule.grammar,
-                    overridden_rule: Some(base_rule.id),
-                    resolution: EffectiveGrammarRuleResolution::Override,
+        .map(|effective| {
+            let owner_name = effective
+                .owner_grammar
+                .expect("projected compiled grammars are always named");
+            let selected_rule_grammar = GrammarId::new(owner_name);
+            let overridden_rule = effective.overridden.map(|overridden| {
+                let overridden_grammar = GrammarId::new(
+                    overridden
+                        .owner_grammar
+                        .expect("projected ancestor grammars are always named"),
+                );
+                GrammarRuleId::new(overridden_grammar, overridden.rule.name)
+            });
+            let resolution = match effective.resolution {
+                interloko_grammar::EffectiveRuleResolution::Direct => {
+                    EffectiveGrammarRuleResolution::Direct
                 }
-            } else {
-                EffectiveGrammarRule {
-                    id: GrammarRuleId::new(
-                        derived_grammar,
-                        &format!("effective:{}", base_rule.name),
-                    ),
-                    grammar: derived_grammar,
-                    grammar_slug: derived_slug.to_string(),
-                    name: base_rule.name.clone(),
-                    selected_rule: base_rule.id,
-                    selected_rule_grammar: base_rule.grammar,
-                    overridden_rule: None,
-                    resolution: EffectiveGrammarRuleResolution::Inherited,
+                interloko_grammar::EffectiveRuleResolution::Inherited => {
+                    EffectiveGrammarRuleResolution::Inherited
                 }
+                interloko_grammar::EffectiveRuleResolution::Override => {
+                    EffectiveGrammarRuleResolution::Override
+                }
+                _ => EffectiveGrammarRuleResolution::Direct,
+            };
+            EffectiveGrammarRule {
+                id: GrammarRuleId::new(
+                    target_grammar,
+                    &format!("effective:{}", effective.rule.name),
+                ),
+                grammar: target_grammar,
+                grammar_slug: target_slug.to_string(),
+                name: effective.rule.name.to_string(),
+                selected_rule: GrammarRuleId::new(selected_rule_grammar, effective.rule.name),
+                selected_rule_grammar,
+                overridden_rule,
+                resolution,
             }
         })
         .collect()
@@ -4586,6 +4611,62 @@ mod tests {
             );
             assert_eq!(effective.selected_rule_grammar, base_grammar);
         }
+    }
+
+    #[test]
+    fn staged_calculator_records_resolve_overrides_without_duplicates() {
+        let records = staged_calculator_records();
+        let base_grammar = GrammarId::new(BASE_LOKO_GRAMMAR_NAME);
+        let calc_grammar = GrammarId::new(CALCULATOR_GRAMMAR_NAME);
+
+        let calc_effective: Vec<&EffectiveGrammarRule> = records
+            .effective_rules
+            .iter()
+            .filter(|rule| rule.grammar == calc_grammar)
+            .collect();
+
+        // `calculator.grammar` overrides `expression` and `argument-list` from
+        // `base-loko`; each must appear once as `Override` rather than twice.
+        for overridden_name in ["expression", "argument-list"] {
+            let matches: Vec<&&EffectiveGrammarRule> = calc_effective
+                .iter()
+                .filter(|rule| rule.name == overridden_name)
+                .collect();
+            assert_eq!(
+                matches.len(),
+                1,
+                "overridden rule `{overridden_name}` must appear once in effective_rules"
+            );
+            let effective = matches[0];
+            assert_eq!(
+                effective.resolution,
+                EffectiveGrammarRuleResolution::Override
+            );
+            assert_eq!(effective.selected_rule_grammar, calc_grammar);
+            assert_eq!(
+                effective.overridden_rule,
+                Some(GrammarRuleId::new(base_grammar, overridden_name))
+            );
+        }
+
+        let calc_only = calc_effective
+            .iter()
+            .find(|rule| rule.name == "calculator-region")
+            .expect("calculator-region effective rule");
+        assert_eq!(calc_only.resolution, EffectiveGrammarRuleResolution::Direct);
+        assert_eq!(calc_only.selected_rule_grammar, calc_grammar);
+        assert_eq!(calc_only.overridden_rule, None);
+
+        let inherited = calc_effective
+            .iter()
+            .find(|rule| rule.name == "source-file")
+            .expect("inherited source-file effective rule");
+        assert_eq!(
+            inherited.resolution,
+            EffectiveGrammarRuleResolution::Inherited
+        );
+        assert_eq!(inherited.selected_rule_grammar, base_grammar);
+        assert_eq!(inherited.overridden_rule, None);
     }
 
     #[test]

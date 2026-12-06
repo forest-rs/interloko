@@ -60,12 +60,17 @@ fn apply_loko_reserved_words(rules: Vec<SourceAuthoredRule>) -> Vec<SourceAuthor
 }
 
 pub(super) fn parse_source_authored_grammar(source: &'static str) -> CompiledGrammar {
-    let (rules, diagnostics) = interloko_grammar::parse_grammar_source_with_diagnostics(source);
+    let parsed = interloko_grammar::parse_grammar_source_full(source);
     assert!(
-        diagnostics.is_empty(),
-        "compiler-owned grammar produced source diagnostics: {diagnostics:?}",
+        parsed.diagnostics.is_empty(),
+        "compiler-owned grammar produced source diagnostics: {:?}",
+        parsed.diagnostics,
     );
-    CompiledGrammar::compile(apply_loko_reserved_words(rules))
+    let rules = apply_loko_reserved_words(parsed.rules);
+    match parsed.header.name {
+        Some(name) => CompiledGrammar::compile_named(name, rules),
+        None => CompiledGrammar::compile(rules),
+    }
 }
 
 /// Compiles the base-loko grammar from source.
@@ -78,38 +83,20 @@ pub(super) fn compile_base_loko_grammar() -> CompiledGrammar {
     parse_source_authored_grammar(BASE_LOKO_GRAMMAR_SOURCE)
 }
 
-/// Compiles the derived-host grammar by composing
-/// [`compile_base_loko_grammar`] with [`DERIVED_HOST_GRAMMAR_SOURCE`].
+/// Compiles the derived-host grammar by resolving
+/// [`BASE_LOKO_GRAMMAR_SOURCE`] and [`DERIVED_HOST_GRAMMAR_SOURCE`] through
+/// [`interloko_grammar::CompiledGrammar::resolve_target`].
 ///
-/// Inheritance is resolved at compile time via
-/// [`interloko_grammar::CompiledGrammar::try_compile_with_parent`], so
-/// the returned grammar is interpreted just like a flat grammar.
-/// Panics if `derived_host.grammar` produces source diagnostics or
-/// inherited arity mismatches; both grammars ship with the compiler
-/// and must always compile cleanly.
+/// Panics if either grammar produces source diagnostics, inheritance errors,
+/// or arity mismatches; both grammars ship with the compiler and must always
+/// compile cleanly.
 pub(super) fn compile_derived_host_grammar() -> CompiledGrammar {
-    let parent = compile_base_loko_grammar();
-    compile_derived_host_grammar_with_parent(&parent)
-}
-
-/// Compiles derived-host against a caller-supplied base grammar.
-///
-/// Used by call sites that already have a compiled base-loko grammar
-/// in hand and want to avoid compiling it twice. The parent must be
-/// the base-loko grammar; passing an unrelated grammar leaves the
-/// derived-host references unresolved.
-pub(super) fn compile_derived_host_grammar_with_parent(
-    parent: &CompiledGrammar,
-) -> CompiledGrammar {
-    let parsed = interloko_grammar::parse_grammar_source_full(DERIVED_HOST_GRAMMAR_SOURCE);
-    assert!(
-        parsed.diagnostics.is_empty(),
-        "derived_host.grammar produced source diagnostics: {:?}",
-        parsed.diagnostics,
-    );
-    let rules = apply_loko_reserved_words(parsed.rules);
-    CompiledGrammar::try_compile_with_parent(rules, parent)
-        .expect("derived_host.grammar must compile against base-loko")
+    let mut base = interloko_grammar::parse_grammar_source_full(BASE_LOKO_GRAMMAR_SOURCE);
+    base.rules = apply_loko_reserved_words(base.rules);
+    let mut derived = interloko_grammar::parse_grammar_source_full(DERIVED_HOST_GRAMMAR_SOURCE);
+    derived.rules = apply_loko_reserved_words(derived.rules);
+    CompiledGrammar::resolve_target(&[base, derived], "derived-host")
+        .expect("derived_host.grammar must resolve cleanly against base-loko")
 }
 
 pub(super) fn interpret_region_result<'s>(

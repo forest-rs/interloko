@@ -14,7 +14,7 @@ use crate::expr::{
     GrammarAction, GrammarActionArg, GrammarActionTerm, RuleExpression, TransformOutput,
     walk_apply_nodes,
 };
-use crate::grammar::{RuleAnnotation, SourceAuthoredRule, TriviaMode};
+use crate::grammar::{RuleAnnotation, RuleDefinitionKind, SourceAuthoredRule, TriviaMode};
 
 /// Parses the small line-oriented grammar source format.
 ///
@@ -139,7 +139,7 @@ fn parse_grammar_source_inner(
             ));
             continue;
         };
-        let Some((name, expression)) = split_rule_definition(rest) else {
+        let Some((name, definition_kind, expression)) = split_rule_definition(rest) else {
             diagnostics.push(GrammarSourceDiagnostic::new(
                 trimmed_span,
                 GrammarSourceDiagnosticCode::MissingEquals,
@@ -200,25 +200,47 @@ fn parse_grammar_source_inner(
             source_span: trimmed_span,
             trivia,
             params,
+            definition_kind,
         });
     }
     validate_parametric_arity(&rules, &mut diagnostics);
     (rules, diagnostics, header)
 }
 
-fn split_rule_definition(input: &str) -> Option<(&str, &str)> {
-    if let Some(index) = find_spaced_rule_separator(input) {
-        return Some((&input[..index], &input[index + '='.len_utf8()..]));
+fn split_rule_definition(input: &str) -> Option<(&str, RuleDefinitionKind, &str)> {
+    if let Some((index, kind, op_len)) = find_spaced_rule_separator(input) {
+        return Some((&input[..index], kind, &input[index + op_len..]));
     }
-    let (header, body) = input.split_once('=')?;
-    (!header.contains('@')).then_some((header, body))
+    let (index, kind, op_len) = find_first_rule_separator(input)?;
+    let header = &input[..index];
+    (!header.contains('@')).then_some((header, kind, &input[index + op_len..]))
 }
 
-fn find_spaced_rule_separator(input: &str) -> Option<usize> {
+fn find_spaced_rule_separator(input: &str) -> Option<(usize, RuleDefinitionKind, usize)> {
     let mut in_literal = false;
     for (index, ch) in input.char_indices() {
         match ch {
             '`' => in_literal = !in_literal,
+            ':' | '+' if !in_literal => {
+                let kind = if ch == ':' {
+                    RuleDefinitionKind::Override
+                } else {
+                    RuleDefinitionKind::Extend
+                };
+                let rest = &input[index + ch.len_utf8()..];
+                if rest.starts_with('=')
+                    && input[..index]
+                        .chars()
+                        .next_back()
+                        .is_some_and(char::is_whitespace)
+                    && rest['='.len_utf8()..]
+                        .chars()
+                        .next()
+                        .is_some_and(char::is_whitespace)
+                {
+                    return Some((index, kind, ch.len_utf8() + '='.len_utf8()));
+                }
+            }
             '=' if !in_literal
                 && input[..index]
                     .chars()
@@ -229,7 +251,35 @@ fn find_spaced_rule_separator(input: &str) -> Option<usize> {
                     .next()
                     .is_some_and(char::is_whitespace) =>
             {
-                return Some(index);
+                return Some((index, RuleDefinitionKind::Define, '='.len_utf8()));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn find_first_rule_separator(input: &str) -> Option<(usize, RuleDefinitionKind, usize)> {
+    let mut in_literal = false;
+    for (index, ch) in input.char_indices() {
+        match ch {
+            '`' => in_literal = !in_literal,
+            ':' if !in_literal && input[index + ch.len_utf8()..].starts_with('=') => {
+                return Some((
+                    index,
+                    RuleDefinitionKind::Override,
+                    ch.len_utf8() + '='.len_utf8(),
+                ));
+            }
+            '+' if !in_literal && input[index + ch.len_utf8()..].starts_with('=') => {
+                return Some((
+                    index,
+                    RuleDefinitionKind::Extend,
+                    ch.len_utf8() + '='.len_utf8(),
+                ));
+            }
+            '=' if !in_literal => {
+                return Some((index, RuleDefinitionKind::Define, '='.len_utf8()));
             }
             _ => {}
         }
