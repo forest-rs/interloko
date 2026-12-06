@@ -1,8 +1,9 @@
 //! Authored grammar rules, annotations, compiled lookup tables, and inheritance.
 //!
-//! This module owns [`TriviaMode`], [`RuleAnnotation`], [`SourceAuthoredRule`],
-//! [`CompiledGrammar`], and the internal [`RuleLookup`] adapter used by the
-//! matcher to resolve rules across single-slice and inherited grammars.
+//! This module owns [`TRIVIA_RULE_NAME`], [`TriviaMode`], [`TriviaPolicy`],
+//! [`RuleAnnotation`], [`SourceAuthoredRule`], [`CompiledGrammar`], and the
+//! internal [`RuleLookup`] adapter used by the matcher to resolve rules across
+//! single-slice and inherited grammars.
 
 use alloc::boxed::Box;
 use alloc::vec;
@@ -13,27 +14,63 @@ use crate::Span;
 use crate::error::{GrammarSourceDiagnostic, GrammarSourceDiagnosticCode};
 use crate::expr::{GrammarAction, RuleExpression, walk_apply_nodes};
 
-/// Whether a rule participates in default trivia skipping.
+/// Conventional rule name used for grammar-authored trivia skipping.
 ///
-/// [`SourceAuthoredRule::trivia`] selects between leaving whitespace and
-/// `//` line comments, including `///` documentation comments, to the kernel
-/// ([`TriviaMode::Default`]) and treating them as part of the matched source
-/// ([`TriviaMode::Raw`]). Raw rules are
-/// useful for tokens with exact internal structure, such as string literals.
+/// When a grammar defines a rule named `trivia` (for example
+/// `rule trivia raw = [\s] | hash-comment`), [`CompiledGrammar::compile`] and
+/// the slice-taking matching entry points automatically select
+/// [`TriviaPolicy::Rule("trivia")`](TriviaPolicy::Rule) unless the caller
+/// overrides the policy explicitly via [`CompiledGrammar::with_trivia_policy`].
+pub const TRIVIA_RULE_NAME: &str = "trivia";
+
+/// Whether a rule participates in grammar trivia skipping.
+///
+/// [`SourceAuthoredRule::trivia`] selects between skipping trivia according to
+/// the grammar's [`TriviaPolicy`] ([`TriviaMode::Default`]) and treating
+/// whitespace and comments as part of the matched source ([`TriviaMode::Raw`]).
+/// Raw rules are useful for tokens with exact internal structure, such as
+/// string literals or lexical trivia helper rules.
 ///
 /// Marked `#[non_exhaustive]` so future kernel commits can add modes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum TriviaMode {
-    /// Whitespace and `//` line comments are skipped before every literal and
+    /// Trivia defined by the grammar's [`TriviaPolicy`] (by default,
+    /// whitespace and `//` line comments) is skipped before every literal and
     /// at the rule boundary.
     #[default]
     Default,
-    /// Whitespace and `//` line comments are not skipped at the rule boundary
-    /// or before literals inside this rule's body. Rule references inside a
-    /// raw rule are still evaluated according to the called rule's own trivia
-    /// mode.
+    /// Trivia is not skipped at the rule boundary or before literals inside
+    /// this rule's body. Rule references inside a raw rule are still evaluated
+    /// according to the called rule's own trivia mode.
     Raw,
+}
+
+/// Grammar-wide policy for skipping trivia in non-`raw` rules.
+///
+/// Controls what [`interpret_region_compiled`](crate::interpret_region_compiled)
+/// and its sibling entry points skip before non-`raw` rule boundaries, before
+/// literals inside non-`raw` rules, and at the end of a non-`raw` root region.
+///
+/// Marked `#[non_exhaustive]` so future kernel commits can add policies without
+/// forcing a breaking change.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum TriviaPolicy<'g> {
+    /// Default kernel trivia: whitespace and `//` line comments, including
+    /// `///` documentation comments.
+    #[default]
+    Default,
+    /// Skip trivia by repeatedly matching the named grammar rule until it
+    /// fails or makes zero progress.
+    ///
+    /// While skipping trivia, recursive trivia skipping and farthest-error
+    /// tracking are suspended, and matched trivia nodes are discarded rather
+    /// than added to the parse tree. A nullable or cyclic trivia rule cannot
+    /// loop infinitely because each step requires forward progress.
+    Rule(&'g str),
+    /// Disable automatic trivia skipping even for non-`raw` rules.
+    None,
 }
 
 /// Inert metadata attached to a grammar rule.
@@ -204,12 +241,29 @@ pub struct CompiledGrammar<'g> {
     /// running the rule body — so both ordinary inherited dispatch
     /// and `super` resolve through the right grammar scope.
     rule_owner_depths: Vec<u32>,
+    /// Grammar-wide policy for skipping trivia in non-`raw` rules.
+    trivia_policy: TriviaPolicy<'g>,
+}
+
+fn default_trivia_policy_for_rules<'g>(rules: &[SourceAuthoredRule<'g>]) -> TriviaPolicy<'g> {
+    if rules.iter().any(|rule| rule.name == TRIVIA_RULE_NAME) {
+        TriviaPolicy::Rule(TRIVIA_RULE_NAME)
+    } else {
+        TriviaPolicy::Default
+    }
 }
 
 impl<'g> CompiledGrammar<'g> {
     /// Builds a compiled grammar from a rule list.
+    ///
+    /// When `rules` includes a rule named [`TRIVIA_RULE_NAME`] (`"trivia"`),
+    /// the compiled grammar automatically selects
+    /// [`TriviaPolicy::Rule(TRIVIA_RULE_NAME)`](TriviaPolicy::Rule); otherwise
+    /// it uses [`TriviaPolicy::Default`]. Call [`Self::with_trivia_policy`] to
+    /// override that selection explicitly.
     #[must_use]
     pub fn compile(rules: Vec<SourceAuthoredRule<'g>>) -> Self {
+        let trivia_policy = default_trivia_policy_for_rules(&rules);
         let mut sorted_indices: Vec<usize> = (0..rules.len()).collect();
         sorted_indices.sort_by(|&a, &b| rules[a].name.cmp(rules[b].name).then(a.cmp(&b)));
         let rule_owner_depths = vec![0; rules.len()];
@@ -218,6 +272,7 @@ impl<'g> CompiledGrammar<'g> {
             sorted_indices,
             parent: None,
             rule_owner_depths,
+            trivia_policy,
         }
     }
 
@@ -229,6 +284,12 @@ impl<'g> CompiledGrammar<'g> {
     /// The parent itself is cloned in flattened form; further-up
     /// ancestors are already merged into `parent` if it was itself built
     /// via `compile_with_parent`.
+    ///
+    /// Trivia policy inheritance: when `rules` directly declares a rule named
+    /// [`TRIVIA_RULE_NAME`] (`"trivia"`), the compiled child selects
+    /// [`TriviaPolicy::Rule(TRIVIA_RULE_NAME)`](TriviaPolicy::Rule); otherwise
+    /// it inherits `parent`'s [`TriviaPolicy`]. Call
+    /// [`Self::with_trivia_policy`] to override the policy explicitly.
     ///
     /// This entry point is infallible: it does not check whether the
     /// merged grammar is structurally valid (for example whether every
@@ -253,6 +314,11 @@ impl<'g> CompiledGrammar<'g> {
         rules: Vec<SourceAuthoredRule<'g>>,
         parent: &CompiledGrammar<'g>,
     ) -> Self {
+        let trivia_policy = if rules.iter().any(|rule| rule.name == TRIVIA_RULE_NAME) {
+            TriviaPolicy::Rule(TRIVIA_RULE_NAME)
+        } else {
+            parent.trivia_policy
+        };
         // Child's own rules are at depth 0 (authored in this grammar).
         // Parent rules not overridden by the child are flattened in
         // for fast `Rule(name)` lookup; their depth is `parent's
@@ -274,6 +340,7 @@ impl<'g> CompiledGrammar<'g> {
             sorted_indices,
             parent: Some(Box::new(parent.clone())),
             rule_owner_depths: depths,
+            trivia_policy,
         }
     }
 
@@ -306,6 +373,19 @@ impl<'g> CompiledGrammar<'g> {
         } else {
             Err(diagnostics)
         }
+    }
+
+    /// Returns the grammar-wide trivia policy used for non-`raw` rules.
+    #[must_use]
+    pub const fn trivia_policy(&self) -> TriviaPolicy<'g> {
+        self.trivia_policy
+    }
+
+    /// Returns this compiled grammar with an explicit [`TriviaPolicy`].
+    #[must_use]
+    pub const fn with_trivia_policy(mut self, policy: TriviaPolicy<'g>) -> Self {
+        self.trivia_policy = policy;
+        self
     }
 
     /// Returns the underlying rule list in its original declaration order.
@@ -388,6 +468,7 @@ impl<'g> CompiledGrammar<'g> {
             rules: &self.rules,
             sorted_indices: Some(&self.sorted_indices),
             grammar: Some(self),
+            trivia_policy: self.trivia_policy,
         }
     }
 }
@@ -400,6 +481,8 @@ pub(crate) struct RuleLookup<'a, 'g> {
     /// lookups built from raw rule slices, which do not support
     /// inheritance (`Super`) since there is no parent chain.
     grammar: Option<&'a CompiledGrammar<'g>>,
+    /// Active trivia-skipping policy for this grammar.
+    trivia_policy: TriviaPolicy<'g>,
 }
 
 impl<'a, 'g> RuleLookup<'a, 'g> {
@@ -408,7 +491,12 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
             rules,
             sorted_indices: None,
             grammar: None,
+            trivia_policy: default_trivia_policy_for_rules(rules),
         }
+    }
+
+    pub(crate) const fn trivia_policy(self) -> TriviaPolicy<'g> {
+        self.trivia_policy
     }
 
     pub(crate) fn rule(self, name: &str) -> Option<&'a SourceAuthoredRule<'g>> {

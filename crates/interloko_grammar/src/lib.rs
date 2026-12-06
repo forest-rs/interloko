@@ -18,7 +18,9 @@ pub use error::{
 pub use expr::{
     GrammarAction, GrammarActionArg, GrammarActionTerm, RuleExpression, TransformOutput,
 };
-pub use grammar::{CompiledGrammar, RuleAnnotation, SourceAuthoredRule, TriviaMode};
+pub use grammar::{
+    CompiledGrammar, RuleAnnotation, SourceAuthoredRule, TRIVIA_RULE_NAME, TriviaMode, TriviaPolicy,
+};
 pub use matcher::{
     inspect_region, inspect_region_compiled, interpret_region, interpret_region_compiled,
     interpret_region_recovering, interpret_rule_error, interpret_rule_error_compiled,
