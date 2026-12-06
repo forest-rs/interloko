@@ -247,6 +247,108 @@ assert!(report.is_success());
 assert_eq!(report.metrics.memo_hits, 1);
 ```
 
+## Configurable Trivia
+
+By default, non-`raw` rules skip whitespace and `//` line comments
+([`TriviaPolicy::Default`]). A grammar can customize trivia skipping by
+defining a rule named `trivia` ([`TRIVIA_RULE_NAME`]), or by setting an
+explicit [`TriviaPolicy`] on [`CompiledGrammar`] via
+[`CompiledGrammar::with_trivia_policy`] (`TriviaPolicy::Rule("space")` for a
+custom rule name, or `TriviaPolicy::None` to disable automatic skipping).
+
+While skipping trivia, recursive trivia skipping is suspended, trivia nodes are
+discarded from the parse tree, and each step requires forward progress so
+nullable or cyclic trivia rules cannot loop infinitely. Child grammars inherit
+their parent's trivia policy unless they declare or override `trivia`.
+
+```rust
+use interloko_grammar::{
+    CompiledGrammar, TriviaPolicy, interpret_region_compiled, parse_grammar_source,
+};
+
+let grammar = "\
+grammar hash_lang
+rule trivia raw = [\\s] | `#` [^\\n]*
+rule pair = name `:` name
+rule name = [A-Za-z_]+
+end
+";
+
+let compiled = CompiledGrammar::compile(parse_grammar_source(grammar));
+assert_eq!(compiled.trivia_policy(), TriviaPolicy::Rule("trivia"));
+
+let parse = interpret_region_compiled(
+    &compiled,
+    "pair",
+    "# leading\nalpha # middle\n: beta # trailing",
+    0,
+)
+.expect("custom # comments are skipped");
+assert_eq!(parse.root.find_rules("name").len(), 2);
+assert!(parse.root.find_rules("trivia").is_empty());
+
+// Default `//` comments are no longer treated as trivia.
+assert!(interpret_region_compiled(&compiled, "pair", "// nope\nalpha: beta", 0).is_err());
+```
+
+## Grammar Inheritance and Effective Rules
+
+Grammars can extend another grammar with `grammar Child extends Parent`. Child
+rules may introduce new rules (`=`), explicitly override an ancestor rule
+(`:=`), or explicitly extend an ancestor rule (`+=`, which tries the new
+alternatives first and falls back to `super.<rule>`).
+
+[`CompiledGrammar::resolve_stack`] and [`CompiledGrammar::resolve_target`]
+resolve a set of [`ParsedGrammarSource`] values by header name and `extends`
+clauses, checking for missing parents, inheritance cycles, duplicate names,
+invalid override/extend targets, and cross-grammar parametric arity mismatches.
+[`CompiledGrammar::direct_rules`] and [`CompiledGrammar::effective_rules`]
+expose read-only inspection of direct vs effective rules with owning-grammar
+provenance ([`EffectiveRule`], [`EffectiveRuleResolution`], [`OverriddenRule`]).
+
+```rust
+use interloko_grammar::{
+    CompiledGrammar, EffectiveRuleResolution, interpret_region_compiled,
+    parse_grammar_source_full,
+};
+
+let base = parse_grammar_source_full("\
+grammar base
+rule expr = number | ident
+rule number = [0-9]+
+rule ident = [a-z]+
+end
+");
+let extended = parse_grammar_source_full("\
+grammar hex_ext extends base
+rule expr += hex
+rule hex raw = `0` [x] [0-9a-fA-F]+
+end
+");
+
+let compiled = CompiledGrammar::resolve_target(&[base, extended], "hex_ext")
+    .expect("inheritance stack resolves cleanly");
+
+assert!(interpret_region_compiled(&compiled, "expr", "0xFF", 0).is_ok());
+assert!(interpret_region_compiled(&compiled, "expr", "42", 0).is_ok());
+
+let expr = compiled.effective_rule("expr").expect("expr effective rule");
+assert_eq!(expr.resolution, EffectiveRuleResolution::Override);
+assert_eq!(expr.owner_grammar, Some("hex_ext"));
+assert_eq!(
+    expr.overridden.map(|rule| rule.owner_grammar),
+    Some(Some("base"))
+);
+
+let number = compiled.effective_rule("number").expect("number effective rule");
+assert_eq!(number.resolution, EffectiveRuleResolution::Inherited);
+assert_eq!(number.owner_grammar, Some("base"));
+
+let hex = compiled.effective_rule("hex").expect("hex effective rule");
+assert_eq!(hex.resolution, EffectiveRuleResolution::Direct);
+assert_eq!(hex.owner_grammar, Some("hex_ext"));
+```
+
 ## Caller-Owned Policy
 
 The kernel does not know about Interloko or any other language's keywords.
@@ -299,10 +401,20 @@ parse-tree and action-descriptor data.
 - Packrat memoization is per parse and in-memory only; there is no persistent
   parser cache across calls.
 
+[`CompiledGrammar`]: crate::CompiledGrammar
+[`CompiledGrammar::direct_rules`]: crate::CompiledGrammar::direct_rules
+[`CompiledGrammar::effective_rules`]: crate::CompiledGrammar::effective_rules
+[`CompiledGrammar::resolve_stack`]: crate::CompiledGrammar::resolve_stack
+[`CompiledGrammar::resolve_target`]: crate::CompiledGrammar::resolve_target
+[`CompiledGrammar::with_trivia_policy`]: crate::CompiledGrammar::with_trivia_policy
+[`EffectiveRule`]: crate::EffectiveRule
+[`EffectiveRuleResolution`]: crate::EffectiveRuleResolution
 [`GrammarAction`]: crate::GrammarAction
+[`OverriddenRule`]: crate::OverriddenRule
 [`Parse`]: crate::Parse
 [`ParseError`]: crate::ParseError
 [`ParseMetrics`]: crate::ParseMetrics
+[`ParsedGrammarSource`]: crate::ParsedGrammarSource
 [`RuleExpression`]: crate::RuleExpression
 [`RuleNode`]: crate::RuleNode
 [`RuleNode::find_by_role`]: crate::RuleNode::find_by_role
@@ -312,7 +424,10 @@ parse-tree and action-descriptor data.
 [`SourceAuthoredRule`]: crate::SourceAuthoredRule
 [`SourceAuthoredRule::with_excluded_text`]: crate::SourceAuthoredRule::with_excluded_text
 [`Span`]: crate::Span
+[`TRIVIA_RULE_NAME`]: crate::TRIVIA_RULE_NAME
 [`TransformOutput`]: crate::TransformOutput
+[`TriviaPolicy`]: crate::TriviaPolicy
+[`TriviaPolicy::Default`]: crate::TriviaPolicy::Default
 [`inspect_region`]: crate::inspect_region
 [`interpret_region`]: crate::interpret_region
 [`parse_grammar_source`]: crate::parse_grammar_source

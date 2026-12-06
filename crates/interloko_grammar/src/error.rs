@@ -1,7 +1,8 @@
-//! Parse failures and structural grammar-source diagnostics.
+//! Parse failures, structural grammar-source diagnostics, and inheritance errors.
 //!
 //! This module owns [`ExpectedFragment`], [`ParseError`],
-//! [`GrammarSourceDiagnosticCode`], and [`GrammarSourceDiagnostic`].
+//! [`GrammarSourceDiagnosticCode`], [`GrammarSourceDiagnostic`], and
+//! [`GrammarInheritanceError`].
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -103,6 +104,9 @@ pub enum GrammarSourceDiagnosticCode {
     /// source; references to externally-supplied (e.g. parent-grammar)
     /// rules are not validated here.
     ParametricRuleArityMismatch,
+    /// A rule used an explicit override (`:=`) or extend (`+=`) operator,
+    /// but no ancestor grammar defines a rule with that name.
+    UnknownSuperRule,
 }
 
 impl GrammarSourceDiagnosticCode {
@@ -117,6 +121,7 @@ impl GrammarSourceDiagnosticCode {
             Self::DuplicateName => "duplicate-name",
             Self::UnknownRuleModifier => "unknown-rule-modifier",
             Self::ParametricRuleArityMismatch => "parametric-rule-arity-mismatch",
+            Self::UnknownSuperRule => "unknown-super-rule",
         }
     }
 
@@ -125,7 +130,7 @@ impl GrammarSourceDiagnosticCode {
     pub const fn message(self) -> &'static str {
         match self {
             Self::MissingRuleKeyword => "line must begin with `rule`, `grammar`, `end`, or `//`",
-            Self::MissingEquals => "rule is missing `=` between name and body",
+            Self::MissingEquals => "rule is missing `=`, `:=`, or `+=` between name and body",
             Self::EmptyName => "rule name must not be empty",
             Self::EmptyBody => "rule body must not be empty",
             Self::DuplicateName => "rule name was already declared in this grammar",
@@ -134,6 +139,9 @@ impl GrammarSourceDiagnosticCode {
             }
             Self::ParametricRuleArityMismatch => {
                 "parametric rule invocation has wrong number of arguments"
+            }
+            Self::UnknownSuperRule => {
+                "override or extend rule does not match any rule in an ancestor grammar"
             }
         }
     }
@@ -190,5 +198,103 @@ impl fmt::Display for GrammarSourceDiagnostic {
             self.span.end,
             self.code.message(),
         )
+    }
+}
+
+/// Error produced while resolving a grammar inheritance stack.
+///
+/// Returned by [`CompiledGrammar::resolve_stack`](crate::CompiledGrammar::resolve_stack)
+/// and [`CompiledGrammar::resolve_target`](crate::CompiledGrammar::resolve_target)
+/// when a set of [`ParsedGrammarSource`](crate::ParsedGrammarSource) entries cannot
+/// be linked into a valid inheritance hierarchy.
+///
+/// Marked `#[non_exhaustive]` so future kernel commits can add inheritance
+/// error variants without forcing a breaking change.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum GrammarInheritanceError<'g> {
+    /// A grammar entry in the stack did not declare a `grammar <name>` header.
+    MissingGrammarName {
+        /// Zero-based index of the unnamed grammar in the input slice.
+        index: usize,
+    },
+    /// Two grammar entries in the stack declared the same grammar name.
+    DuplicateGrammarName {
+        /// Duplicated grammar name.
+        name: &'g str,
+    },
+    /// A grammar's `extends <parent>` clause named a parent not present in the stack.
+    MissingParent {
+        /// Name of the child grammar.
+        grammar: &'g str,
+        /// Missing parent grammar name declared in `extends`.
+        parent: &'g str,
+    },
+    /// The `extends` links form a cycle (including self-inheritance `A extends A`).
+    InheritanceCycle {
+        /// Ordered cycle of grammar names starting and ending at the repeated
+        /// grammar, for example `["a", "b", "a"]`.
+        chain: Vec<&'g str>,
+    },
+    /// A grammar failed source parsing or cross-grammar validation (for
+    /// example parametric arity mismatches or `UnknownSuperRule`).
+    ValidationFailed {
+        /// Name of the grammar that produced the diagnostics.
+        grammar: &'g str,
+        /// Structural diagnostics reported for that grammar.
+        diagnostics: Vec<GrammarSourceDiagnostic>,
+    },
+    /// The requested target grammar name was not found in the stack.
+    UnknownGrammar {
+        /// Requested target grammar name.
+        name: &'g str,
+    },
+}
+
+impl fmt::Display for GrammarInheritanceError<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingGrammarName { index } => {
+                write!(
+                    formatter,
+                    "grammar at index {index} is missing a `grammar <name>` header"
+                )
+            }
+            Self::DuplicateGrammarName { name } => {
+                write!(
+                    formatter,
+                    "duplicate grammar name `{name}` in inheritance stack"
+                )
+            }
+            Self::MissingParent { grammar, parent } => {
+                write!(
+                    formatter,
+                    "grammar `{grammar}` extends unknown parent grammar `{parent}`"
+                )
+            }
+            Self::InheritanceCycle { chain } => {
+                formatter.write_str("grammar inheritance cycle: ")?;
+                for (index, name) in chain.iter().enumerate() {
+                    if index > 0 {
+                        formatter.write_str(" -> ")?;
+                    }
+                    formatter.write_str(name)?;
+                }
+                Ok(())
+            }
+            Self::ValidationFailed {
+                grammar,
+                diagnostics,
+            } => {
+                write!(
+                    formatter,
+                    "grammar `{grammar}` failed validation with {} diagnostic(s)",
+                    diagnostics.len()
+                )
+            }
+            Self::UnknownGrammar { name } => {
+                write!(formatter, "unknown grammar `{name}` in inheritance stack")
+            }
+        }
     }
 }

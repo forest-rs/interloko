@@ -2245,3 +2245,318 @@ end
     let err = interpret_rule_error_compiled(&compiled, "item", "# comment\nitem 123;", 0, 0);
     assert_eq!(err.span, Span::new(15, 18));
 }
+
+#[test]
+fn override_and_extend_operators_parse_and_match() {
+    let base = parse_grammar_source_full(
+        "\
+grammar base
+rule trivia raw = [\\s] | `#` [^\\n]*
+rule expr = number | ident
+rule number = [0-9]+
+rule ident = [a-z]+
+end
+",
+    );
+    let mid = parse_grammar_source_full(
+        "\
+grammar mid extends base
+rule trivia raw += `/*` until(`*/`) `*/`
+rule expr @role=expr += hex
+rule hex raw = `0` [x] [0-9a-fA-F]+
+end
+",
+    );
+    let leaf = parse_grammar_source_full(
+        "\
+grammar leaf extends mid
+rule expr += bin
+rule bin raw = `0` [b] [01]+
+rule ident := [a-z_] [a-z0-9_]*
+end
+",
+    );
+
+    assert_eq!(mid.rules[0].definition_kind, RuleDefinitionKind::Extend);
+    assert_eq!(mid.rules[1].definition_kind, RuleDefinitionKind::Extend);
+    assert_eq!(mid.rules[1].annotation_value("role"), Some("expr"));
+    assert_eq!(leaf.rules[2].definition_kind, RuleDefinitionKind::Override);
+
+    let compiled = CompiledGrammar::resolve_target(&[leaf, base, mid], "leaf")
+        .expect("three-level inheritance stack resolves cleanly");
+
+    // `+=` extends ordered choice across all three levels (`bin | hex | number | ident`).
+    assert_eq!(
+        interpret_region_compiled(&compiled, "expr", "/* c */ # h\n 0b1010", 0)
+            .expect("leaf bin extension and extended trivia")
+            .root
+            .text,
+        "0b1010"
+    );
+    assert_eq!(
+        interpret_region_compiled(&compiled, "expr", "0xDEAD", 0)
+            .expect("mid hex extension")
+            .root
+            .text,
+        "0xDEAD"
+    );
+    assert_eq!(
+        interpret_region_compiled(&compiled, "expr", "42", 0)
+            .expect("base number fallback")
+            .root
+            .text,
+        "42"
+    );
+    // `:=` overrode `ident` in `leaf` to allow digits and underscores.
+    assert_eq!(
+        interpret_region_compiled(&compiled, "ident", "foo_1", 0)
+            .expect("leaf ident override")
+            .root
+            .text,
+        "foo_1"
+    );
+}
+
+#[test]
+fn override_and_extend_unknown_super_rule_rejected() {
+    let base = parse_grammar_source_full("grammar base\nrule a = `a`\nend\n");
+    let bad_override =
+        parse_grammar_source_full("grammar child extends base\nrule missing := `x`\nend\n");
+    let bad_extend =
+        parse_grammar_source_full("grammar child extends base\nrule missing += `x`\nend\n");
+
+    let base_compiled = CompiledGrammar::compile_named("base", base.rules.clone());
+    let override_err =
+        CompiledGrammar::try_compile_with_parent(bad_override.rules.clone(), &base_compiled)
+            .expect_err("`:=` targeting missing parent rule must fail");
+    assert_eq!(
+        override_err.iter().map(|d| d.code()).collect::<Vec<_>>(),
+        vec![GrammarSourceDiagnosticCode::UnknownSuperRule]
+    );
+
+    let extend_err = CompiledGrammar::resolve_stack(&[base, bad_extend])
+        .expect_err("`+=` targeting missing parent rule must fail in resolve_stack");
+    match extend_err {
+        GrammarInheritanceError::ValidationFailed {
+            grammar,
+            diagnostics,
+        } => {
+            assert_eq!(grammar, "child");
+            assert_eq!(
+                diagnostics.iter().map(|d| d.code()).collect::<Vec<_>>(),
+                vec![GrammarSourceDiagnosticCode::UnknownSuperRule]
+            );
+        }
+        other => panic!("expected ValidationFailed, got {other:?}"),
+    }
+
+    // Root grammar without parent using `:=` also reports UnknownSuperRule.
+    let root_bad =
+        CompiledGrammar::compile(parse_grammar_source("grammar lonely\nrule a := `a`\nend\n"));
+    assert_eq!(
+        root_bad
+            .validate_inheritance()
+            .iter()
+            .map(|d| d.code())
+            .collect::<Vec<_>>(),
+        vec![GrammarSourceDiagnosticCode::UnknownSuperRule]
+    );
+}
+
+#[test]
+fn direct_and_effective_rules_report_provenance_across_multi_level_chain() {
+    let base = parse_grammar_source_full(
+        "\
+grammar base
+rule alpha = `a`
+rule beta = `b`
+rule gamma = `g`
+end
+",
+    );
+    let mid = parse_grammar_source_full(
+        "\
+grammar mid extends base
+rule delta = `d`
+rule beta := `B`
+end
+",
+    );
+    let leaf = parse_grammar_source_full(
+        "\
+grammar leaf extends mid
+rule epsilon = `e`
+rule gamma := `G`
+rule beta += `b2`
+end
+",
+    );
+
+    let leaf_compiled = CompiledGrammar::resolve_target(&[base, mid, leaf], "leaf")
+        .expect("three-level chain resolves");
+
+    // Inheritance chain is base-first.
+    let chain_names: Vec<Option<&str>> = leaf_compiled
+        .inheritance_chain()
+        .into_iter()
+        .map(CompiledGrammar::name)
+        .collect();
+    assert_eq!(chain_names, vec![Some("base"), Some("mid"), Some("leaf")]);
+    assert_eq!(
+        leaf_compiled.parent().and_then(CompiledGrammar::name),
+        Some("mid")
+    );
+
+    // Direct rules keep exact declaration order in `leaf` and exclude inherited rules.
+    let direct_names: Vec<&str> = leaf_compiled
+        .direct_rules()
+        .into_iter()
+        .map(|rule| rule.name)
+        .collect();
+    assert_eq!(direct_names, vec!["epsilon", "gamma", "beta"]);
+    assert!(leaf_compiled.direct_rule("epsilon").is_some());
+    assert!(leaf_compiled.direct_rule("alpha").is_none());
+    assert!(leaf_compiled.direct_rule("delta").is_none());
+
+    // Effective rules keep base-first order with overrides in-place and new rules appended.
+    let effective = leaf_compiled.effective_rules();
+    let effective_names: Vec<&str> = effective.iter().map(|entry| entry.rule.name).collect();
+    assert_eq!(
+        effective_names,
+        vec!["alpha", "beta", "gamma", "delta", "epsilon"]
+    );
+
+    // `alpha`: inherited from grandparent (`base`, depth 2).
+    let alpha = leaf_compiled.effective_rule("alpha").expect("alpha");
+    assert_eq!(alpha.resolution, EffectiveRuleResolution::Inherited);
+    assert_eq!(alpha.owner_depth, 2);
+    assert_eq!(alpha.owner_grammar, Some("base"));
+    assert_eq!(alpha.overridden, None);
+
+    // `delta`: inherited from parent (`mid`, depth 1).
+    let delta = leaf_compiled.effective_rule("delta").expect("delta");
+    assert_eq!(delta.resolution, EffectiveRuleResolution::Inherited);
+    assert_eq!(delta.owner_depth, 1);
+    assert_eq!(delta.owner_grammar, Some("mid"));
+    assert_eq!(delta.overridden, None);
+
+    // `beta`: extended in `leaf`, overriding `mid`'s override (depth 1).
+    let beta = leaf_compiled.effective_rule("beta").expect("beta");
+    assert_eq!(beta.resolution, EffectiveRuleResolution::Override);
+    assert_eq!(beta.owner_depth, 0);
+    assert_eq!(beta.owner_grammar, Some("leaf"));
+    let beta_overridden = beta.overridden.expect("beta overrides mid");
+    assert_eq!(beta_overridden.owner_depth, 1);
+    assert_eq!(beta_overridden.owner_grammar, Some("mid"));
+
+    // `gamma`: overridden in `leaf`, overriding `base` directly (depth 2).
+    let gamma = leaf_compiled.effective_rule("gamma").expect("gamma");
+    assert_eq!(gamma.resolution, EffectiveRuleResolution::Override);
+    assert_eq!(gamma.owner_depth, 0);
+    assert_eq!(gamma.owner_grammar, Some("leaf"));
+    let gamma_overridden = gamma.overridden.expect("gamma overrides base");
+    assert_eq!(gamma_overridden.owner_depth, 2);
+    assert_eq!(gamma_overridden.owner_grammar, Some("base"));
+
+    // `epsilon`: direct new rule introduced in `leaf`.
+    let epsilon = leaf_compiled.effective_rule("epsilon").expect("epsilon");
+    assert_eq!(epsilon.resolution, EffectiveRuleResolution::Direct);
+    assert_eq!(epsilon.owner_depth, 0);
+    assert_eq!(epsilon.owner_grammar, Some("leaf"));
+    assert_eq!(epsilon.overridden, None);
+}
+
+#[test]
+fn resolve_stack_reports_inheritance_errors_and_preserves_order() {
+    // Out-of-order valid stack preserves input order.
+    let child = parse_grammar_source_full("grammar child extends base\nrule b = `b`\nend\n");
+    let base = parse_grammar_source_full("grammar base\nrule a = `a`\nend\n");
+    let resolved = CompiledGrammar::resolve_stack(&[child.clone(), base.clone()])
+        .expect("out-of-order stack resolves");
+    assert_eq!(resolved[0].name(), Some("child"));
+    assert_eq!(resolved[1].name(), Some("base"));
+
+    // Missing grammar header name.
+    let unnamed = parse_grammar_source_full("rule a = `a`\n");
+    assert_eq!(
+        CompiledGrammar::resolve_stack(&[unnamed]),
+        Err(GrammarInheritanceError::MissingGrammarName { index: 0 })
+    );
+
+    // Duplicate grammar name.
+    assert_eq!(
+        CompiledGrammar::resolve_stack(&[base.clone(), base.clone()]),
+        Err(GrammarInheritanceError::DuplicateGrammarName { name: "base" })
+    );
+
+    // Missing parent grammar.
+    assert_eq!(
+        CompiledGrammar::resolve_stack(&[child]),
+        Err(GrammarInheritanceError::MissingParent {
+            grammar: "child",
+            parent: "base",
+        })
+    );
+
+    // Self-inheritance cycle.
+    let self_cycle = parse_grammar_source_full("grammar loop extends loop\nrule a = `a`\nend\n");
+    assert_eq!(
+        CompiledGrammar::resolve_stack(&[self_cycle]),
+        Err(GrammarInheritanceError::InheritanceCycle {
+            chain: vec!["loop", "loop"],
+        })
+    );
+
+    // Multi-grammar cycle.
+    let a = parse_grammar_source_full("grammar a extends b\nrule r = `a`\nend\n");
+    let b = parse_grammar_source_full("grammar b extends c\nrule r = `b`\nend\n");
+    let c = parse_grammar_source_full("grammar c extends b\nrule r = `c`\nend\n");
+    let cycle_err = CompiledGrammar::resolve_stack(&[a, b, c]).expect_err("cycle must fail");
+    assert_eq!(
+        cycle_err,
+        GrammarInheritanceError::InheritanceCycle {
+            chain: vec!["b", "c", "b"],
+        }
+    );
+    assert!(alloc::format!("{cycle_err}").contains("b -> c -> b"));
+
+    // Unknown target grammar.
+    assert_eq!(
+        CompiledGrammar::resolve_target(&[base], "missing"),
+        Err(GrammarInheritanceError::UnknownGrammar { name: "missing" })
+    );
+
+    // Source diagnostic surfaces as ValidationFailed.
+    let malformed = parse_grammar_source_full("grammar broken\nnot-a-rule\nend\n");
+    match CompiledGrammar::resolve_stack(&[malformed]) {
+        Err(GrammarInheritanceError::ValidationFailed {
+            grammar,
+            diagnostics,
+        }) => {
+            assert_eq!(grammar, "broken");
+            assert_eq!(
+                diagnostics.iter().map(|d| d.code()).collect::<Vec<_>>(),
+                vec![GrammarSourceDiagnosticCode::MissingRuleKeyword]
+            );
+        }
+        other => panic!("expected ValidationFailed, got {other:?}"),
+    }
+
+    // Cross-grammar parametric arity mismatch surfaces as ValidationFailed.
+    let param_base = parse_grammar_source_full("grammar pbase\nrule pair<x, y> = x y\nend\n");
+    let param_child =
+        parse_grammar_source_full("grammar pchild extends pbase\nrule root = pair<`a`>\nend\n");
+    match CompiledGrammar::resolve_stack(&[param_base, param_child]) {
+        Err(GrammarInheritanceError::ValidationFailed {
+            grammar,
+            diagnostics,
+        }) => {
+            assert_eq!(grammar, "pchild");
+            assert_eq!(
+                diagnostics.iter().map(|d| d.code()).collect::<Vec<_>>(),
+                vec![GrammarSourceDiagnosticCode::ParametricRuleArityMismatch]
+            );
+        }
+        other => panic!("expected ValidationFailed, got {other:?}"),
+    }
+}

@@ -13,13 +13,15 @@ mod tests;
 mod tree;
 
 pub use error::{
-    ExpectedFragment, GrammarSourceDiagnostic, GrammarSourceDiagnosticCode, ParseError,
+    ExpectedFragment, GrammarInheritanceError, GrammarSourceDiagnostic,
+    GrammarSourceDiagnosticCode, ParseError,
 };
 pub use expr::{
     GrammarAction, GrammarActionArg, GrammarActionTerm, RuleExpression, TransformOutput,
 };
 pub use grammar::{
-    CompiledGrammar, RuleAnnotation, SourceAuthoredRule, TRIVIA_RULE_NAME, TriviaMode, TriviaPolicy,
+    CompiledGrammar, EffectiveRule, EffectiveRuleResolution, OverriddenRule, RuleAnnotation,
+    RuleDefinitionKind, SourceAuthoredRule, TRIVIA_RULE_NAME, TriviaMode, TriviaPolicy,
 };
 pub use matcher::{
     inspect_region, inspect_region_compiled, interpret_region, interpret_region_compiled,
