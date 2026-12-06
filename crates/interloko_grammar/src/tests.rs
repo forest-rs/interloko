@@ -1781,13 +1781,17 @@ fn rule_error_reports_the_farthest_failure() {
 fn character_class_supports_ascii_shorthands() {
     assert!(character_class_contains(r"\d", '5'));
     assert!(!character_class_contains(r"\d", 'x'));
+    assert!(!character_class_contains(r"\d", 'd'));
     assert!(character_class_contains(r"\D", 'x'));
+    assert!(!character_class_contains(r"\D", '5'));
     assert!(character_class_contains(r"\w", '_'));
     assert!(character_class_contains(r"\w", 'a'));
     assert!(character_class_contains(r"\w", '0'));
     assert!(!character_class_contains(r"\w", ' '));
+    assert!(!character_class_contains(r"\W", 'W'));
     assert!(character_class_contains(r"\s", ' '));
     assert!(character_class_contains(r"\s", '\t'));
+    assert!(!character_class_contains(r"\s", 's'));
     assert!(!character_class_contains(r"\S", ' '));
 }
 
@@ -1931,4 +1935,313 @@ fn grammar_source_diagnostic_code_round_trips_as_str() {
         assert!(!code.as_str().is_empty());
         assert!(!code.message().is_empty());
     }
+}
+
+#[test]
+fn default_trivia_policy_skips_whitespace_and_slash_comments() {
+    let grammar = "grammar tiny\nrule pair = `a` `b`\nend\n";
+    let compiled = CompiledGrammar::compile(parse_grammar_source(grammar));
+    assert_eq!(compiled.trivia_policy(), TriviaPolicy::Default);
+
+    let parse = interpret_region_compiled(&compiled, "pair", "// lead\n  a // mid\n b // tail", 0)
+        .expect("default trivia skips whitespace and // comments");
+    assert_eq!(parse.root.text, "a // mid\n b");
+}
+
+#[test]
+fn custom_hash_comment_trivia_works_for_slice_and_compiled() {
+    let grammar = "\
+grammar hash_lang
+rule trivia raw = [\\s] | hash-comment
+rule hash-comment raw = `#` [^\\n]*
+rule pair = name `:` name
+rule name = [A-Za-z_]+
+end
+";
+    let rules = parse_grammar_source(grammar);
+    let compiled = CompiledGrammar::compile(rules.clone());
+    assert_eq!(
+        compiled.trivia_policy(),
+        TriviaPolicy::Rule(TRIVIA_RULE_NAME)
+    );
+
+    let source = "# leading\n alpha # mid\n : # after colon\n beta # trailing";
+    let from_slice = interpret_region(&rules, "pair", source, 0).expect("slice parse");
+    let from_compiled =
+        interpret_region_compiled(&compiled, "pair", source, 0).expect("compiled parse");
+    assert_eq!(from_slice, from_compiled);
+    assert_eq!(from_compiled.root.find_rules("name").len(), 2);
+    // Trivia nodes must never leak into the parse tree.
+    assert!(from_compiled.root.find_rules("trivia").is_empty());
+    assert!(from_compiled.root.find_rules("hash-comment").is_empty());
+
+    // Default `//` comments are NOT skipped under the custom `#` trivia rule.
+    let err = interpret_region_compiled(&compiled, "pair", "// not a comment\nalpha: beta", 0)
+        .expect_err("// comment must be rejected when custom trivia only handles #");
+    assert_eq!(err.span, Span::new(0, 2));
+}
+
+#[test]
+fn custom_sql_dash_comment_trivia() {
+    let grammar = "\
+grammar sql_like
+rule trivia raw = [\\s] | line-comment
+rule line-comment raw = `--` [^\\n]*
+rule query = `select` ident `from` ident
+rule ident = [A-Za-z_]+
+end
+";
+    let compiled = CompiledGrammar::compile(parse_grammar_source(grammar));
+    let parse = interpret_region_compiled(
+        &compiled,
+        "query",
+        "-- header\nselect -- cols\n name from -- tbl\n users -- end",
+        0,
+    )
+    .expect("SQL -- comments should be skipped");
+    let idents: Vec<&str> = parse
+        .root
+        .find_rules("ident")
+        .into_iter()
+        .map(|node| node.text)
+        .collect();
+    assert_eq!(idents, vec!["name", "users"]);
+}
+
+#[test]
+fn custom_block_comment_trivia() {
+    let grammar = "\
+grammar block_lang
+rule trivia raw = [\\s] | block-comment
+rule block-comment raw = `/*` until(`*/`) `*/`
+rule pair = `a` `b`
+end
+";
+    let compiled = CompiledGrammar::compile(parse_grammar_source(grammar));
+    let parse = interpret_region_compiled(
+        &compiled,
+        "pair",
+        "/* lead */ a /* mid 1 *//* mid 2 */ b /* tail */",
+        0,
+    )
+    .expect("/* ... */ block comments should be skipped");
+    assert_eq!(parse.root.text, "a /* mid 1 *//* mid 2 */ b");
+
+    // Unterminated block comment does not match `trivia` and fails cleanly.
+    let err = interpret_region_compiled(&compiled, "pair", "/* unterminated a b", 0)
+        .expect_err("unterminated block comment must fail");
+    assert_eq!(err.span, Span::new(0, 2));
+}
+
+#[test]
+fn whitespace_only_trivia_rejects_comments() {
+    let grammar = "\
+grammar ws_only
+rule trivia raw = [\\s]+
+rule pair = `a` `b`
+end
+";
+    let compiled = CompiledGrammar::compile(parse_grammar_source(grammar));
+    let parse = interpret_region_compiled(&compiled, "pair", " \t\n a \r\n b \t", 0)
+        .expect("whitespace-only trivia skips whitespace");
+    assert_eq!(parse.root.text, "a \r\n b");
+
+    let err = interpret_region_compiled(&compiled, "pair", "a // comment\n b", 0)
+        .expect_err("whitespace-only trivia must not skip // comments");
+    assert_eq!(err.span, Span::new(2, 4));
+}
+
+#[test]
+fn trivia_policy_none_disables_skipping_for_non_raw_rules() {
+    let grammar = "grammar strict\nrule pair = `(` `)`\nend\n";
+    let compiled = CompiledGrammar::compile(parse_grammar_source(grammar))
+        .with_trivia_policy(TriviaPolicy::None);
+    assert_eq!(compiled.trivia_policy(), TriviaPolicy::None);
+
+    interpret_region_compiled(&compiled, "pair", "()", 0)
+        .expect("adjacent literals match with TriviaPolicy::None");
+    let err = interpret_region_compiled(&compiled, "pair", "( )", 0)
+        .expect_err("space between literals must fail under TriviaPolicy::None");
+    assert_eq!(err.span, Span::new(1, 2));
+}
+
+#[test]
+fn trivia_policy_custom_rule_name_via_builder() {
+    let grammar = "\
+grammar ohm_style
+rule space raw = [\\s] | `;` [^\\n]*
+rule pair = `a` `b`
+end
+";
+    let compiled = CompiledGrammar::compile(parse_grammar_source(grammar))
+        .with_trivia_policy(TriviaPolicy::Rule("space"));
+    assert_eq!(compiled.trivia_policy(), TriviaPolicy::Rule("space"));
+
+    let parse = interpret_region_compiled(&compiled, "pair", "; lisp comment\n a ; mid\n b", 0)
+        .expect("custom named trivia rule `space` should skip ; comments");
+    assert_eq!(parse.root.text, "a ; mid\n b");
+}
+
+#[test]
+fn custom_trivia_is_inherited_and_overridable_across_extends() {
+    let parent_src = "\
+grammar parent
+rule trivia raw = [\\s] | `#` [^\\n]*
+rule pair = `a` `b`
+end
+";
+    let parent = CompiledGrammar::compile(parse_grammar_source(parent_src));
+
+    // Child without its own trivia rule inherits parent's `#` comment trivia.
+    let child_inherit = CompiledGrammar::compile_with_parent(
+        parse_grammar_source("grammar child extends parent\nrule triple = pair `c`\nend\n"),
+        &parent,
+    );
+    assert_eq!(
+        child_inherit.trivia_policy(),
+        TriviaPolicy::Rule(TRIVIA_RULE_NAME)
+    );
+    interpret_region_compiled(
+        &child_inherit,
+        "triple",
+        "# lead\n a # mid\n b # more\n c",
+        0,
+    )
+    .expect("child inherits parent trivia rule");
+
+    // Child overrides trivia to `--` comments; the override governs even inside
+    // inherited rule `pair`.
+    let child_override = CompiledGrammar::compile_with_parent(
+        parse_grammar_source(
+            "grammar child extends parent\n\
+             rule trivia raw = [\\s] | `--` [^\\n]*\n\
+             end\n",
+        ),
+        &parent,
+    );
+    interpret_region_compiled(&child_override, "pair", "-- lead\n a -- mid\n b", 0)
+        .expect("child trivia override applies inside inherited parent rule");
+    interpret_region_compiled(&child_override, "pair", "# old comment\n a b", 0)
+        .expect_err("parent's # comment trivia is replaced by child's override");
+
+    // Child composes parent's trivia with `super.trivia` to add block comments.
+    let child_compose = CompiledGrammar::compile_with_parent(
+        parse_grammar_source(
+            "grammar child extends parent\n\
+             rule trivia raw = super.trivia | `/*` until(`*/`) `*/`\n\
+             end\n",
+        ),
+        &parent,
+    );
+    interpret_region_compiled(
+        &child_compose,
+        "pair",
+        "# hash\n /* block */ a /* mid */ # mid2\n b",
+        0,
+    )
+    .expect("child can extend parent trivia using super.trivia");
+}
+
+#[test]
+fn nullable_and_cyclic_trivia_rules_terminate_safely() {
+    // Nullable star rule: matches zero or more chars; must not spin.
+    let star_grammar = "\
+grammar nullable_star
+rule trivia raw = ([\\s] | `#` [^\\n]*)*
+rule pair = `a` `b`
+end
+";
+    let star_compiled = CompiledGrammar::compile(parse_grammar_source(star_grammar));
+    interpret_region_compiled(&star_compiled, "pair", "# hi\n a  b", 0)
+        .expect("nullable star trivia terminates cleanly");
+    interpret_region_compiled(&star_compiled, "pair", "x", 0)
+        .expect_err("non-matching input terminates cleanly");
+
+    // Purely optional trivia rule that can match zero width.
+    let opt_grammar = "\
+grammar nullable_opt
+rule trivia raw = [x]?
+rule pair = `(` `)`
+end
+";
+    let opt_compiled = CompiledGrammar::compile(parse_grammar_source(opt_grammar));
+    interpret_region_compiled(&opt_compiled, "pair", "xx(x)x", 0)
+        .expect("optional trivia consumes x and stops at zero progress");
+
+    // Direct self-cycle in trivia rule must not overflow stack or spin.
+    let cyclic_grammar = "\
+grammar cyclic_trivia
+rule trivia raw = trivia
+rule pair = `(` `)`
+end
+";
+    let cyclic_compiled = CompiledGrammar::compile(parse_grammar_source(cyclic_grammar));
+    interpret_region_compiled(&cyclic_compiled, "pair", "()", 0)
+        .expect("cyclic trivia fails cleanly without recursing infinitely");
+
+    // Non-`raw` trivia rule must not recursively invoke trivia skipping.
+    let non_raw_trivia = "\
+grammar non_raw_trivia
+rule trivia = [\\s] | `#` [^\\n]*
+rule pair = `a` `b`
+end
+";
+    let non_raw_compiled = CompiledGrammar::compile(parse_grammar_source(non_raw_trivia));
+    interpret_region_compiled(&non_raw_compiled, "pair", " # c\n a # c2\n b", 0)
+        .expect("non-raw trivia runs in raw mode internally");
+
+    // Missing trivia rule name skips nothing without panicking.
+    let missing_trivia = CompiledGrammar::compile(parse_grammar_source(
+        "grammar missing\nrule pair = `(` `)`\nend\n",
+    ))
+    .with_trivia_policy(TriviaPolicy::Rule("does-not-exist"));
+    interpret_region_compiled(&missing_trivia, "pair", "()", 0)
+        .expect("missing custom trivia rule skips nothing");
+    interpret_region_compiled(&missing_trivia, "pair", "( )", 0)
+        .expect_err("missing custom trivia rule does not skip whitespace");
+}
+
+#[test]
+fn raw_rules_still_bypass_custom_trivia() {
+    let grammar = "\
+grammar mixed_raw
+rule trivia raw = [\\s] | `#` [^\\n]*
+rule doc = token `:` token
+rule token = token-raw
+rule token-raw raw = `[` [a-z]+ `]`
+end
+";
+    let compiled = CompiledGrammar::compile(parse_grammar_source(grammar));
+    interpret_region_compiled(&compiled, "doc", "# hi\n [abc] # mid\n : # gap\n [def]", 0)
+        .expect("custom trivia works between wrapped raw tokens");
+    interpret_region_compiled(&compiled, "doc", "[# nope\nabc] : [def]", 0)
+        .expect_err("raw rule must not skip custom # trivia internally");
+    interpret_region_compiled(&compiled, "token-raw", "# lead\n [abc]", 0)
+        .expect_err("raw root rule must not skip leading custom trivia");
+}
+
+#[test]
+fn recovering_parse_and_rule_error_honor_custom_trivia() {
+    let grammar = "\
+grammar rec_hash
+rule trivia raw = [\\s] | `#` [^\\n]*
+rule items = item*
+rule item = `item` name `;`
+rule name = [a-z]+
+end
+";
+    let compiled = CompiledGrammar::compile(parse_grammar_source(grammar));
+    let source = "# lead\nitem one;\n???\n# mid\nitem two;\n# tail";
+    let report = interpret_region_recovering(&compiled, "items", source, 0);
+    let root = report.root.expect("recovering root");
+    let matched: Vec<&str> = root
+        .find_rules("name")
+        .into_iter()
+        .map(|node| node.text)
+        .collect();
+    assert_eq!(matched, vec!["one", "two"]);
+    assert_eq!(report.errors.len(), 1);
+
+    let err = interpret_rule_error_compiled(&compiled, "item", "# comment\nitem 123;", 0, 0);
+    assert_eq!(err.span, Span::new(15, 18));
 }
