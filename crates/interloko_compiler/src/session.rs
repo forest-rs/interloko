@@ -1,9 +1,10 @@
-//! Compiler session API and inspectable stage artifacts.
+//! Compiler session API, retained embedding sessions, and inspectable stage artifacts.
 //!
 //! The session layer owns source-file identity, per-stage artifact snapshots,
-//! stable artifact-key reporting, dumps, and edit comparisons. It explicitly
-//! does not own language semantics, lowering rules, runtime object storage, or
-//! `execution_tape` bytecode internals.
+//! stable artifact-key reporting, dumps, edit comparisons, and the retained
+//! revision-checked [`Session`] boundary. It explicitly does not own language
+//! semantics, lowering rules, runtime object storage, or `execution_tape`
+//! bytecode internals.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -44,6 +45,7 @@ mod execution;
 mod grammar_dump;
 mod incremental;
 mod mutation;
+mod retained;
 #[cfg(test)]
 mod tests;
 
@@ -93,6 +95,7 @@ pub use mutation::{
     SourceFormKind, SourceFormOrigin, SourceFormProvenance, SourceParseView, StrictFixOffer,
     SyntaxNodeSummary, SyntaxTokenSummary, TopLevelFormKind, TopLevelFormSpan,
 };
+pub use retained::{Session, SessionError};
 
 const fn is_syntax_failure(code: DiagnosticCode) -> bool {
     matches!(

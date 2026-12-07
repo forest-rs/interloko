@@ -3797,7 +3797,7 @@ impl SessionArtifacts {
     /// The report aggregates the recorded typing decisions, what lowering
     /// did with each check, and the contracts and closed worlds they rely
     /// on; see [`crate::claims`]. Its revision is `None`: a retained
-    /// session stamps its own (`interloko_session::Session::claims`).
+    /// session stamps its own ([`super::Session::claims`]).
     ///
     /// Returns `None` when `id` names no such definition.
     #[must_use]

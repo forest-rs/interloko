@@ -604,7 +604,7 @@ claims claims:def… function twice
 The report answers, in order:
 
 - **Which compilation.** `revision` is the retained session's revision
-  (`interloko_session::Session::claims` stamps it; `none` from compiler
+  (`interloko_compiler::session::Session::claims` stamps it; `none` from compiler
   artifacts) and `basis` fingerprints the source text, typing
   configuration, and codegen policy the report was derived from
   (`SessionArtifacts::claims_basis`). A held report whose revision or
@@ -674,7 +674,7 @@ Switch it with `--codegen off|proved` on any `interloko_lab` command (before
 the command or among its arguments), with `:codegen [off|proved]` in the
 REPL (with no argument it shows the policy; it is kept across `:reset` and
 cannot change while a break waits), with `Session::with_codegen_policy` and
-`Session::set_codegen_policy` in `interloko_session`, with
+`Session::set_codegen_policy` in `interloko_compiler::session`, with
 `set_codegen_policy` on the compiler sessions, or with a corpus case's
 `// codegen:` header:
 
