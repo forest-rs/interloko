@@ -193,7 +193,7 @@ prove. That code is not run:
   themselves first, with their `because` and `fix:` notes.
 - `interloko_lab run`, `trace`, `report` and the `run` affordance, the
   corpus runner, and the REPL's `:run`, expressions and `run` affordance
-  all apply it. `interloko_session::Session` never accepts a source or
+  all apply it. `interloko_compiler::session::Session` never accepts a source or
   typing configuration with diagnostics, and mutations and the REPL's
   forms and break-loop edits reject any that add errors, so an edit with a
   strict error is never installed either.

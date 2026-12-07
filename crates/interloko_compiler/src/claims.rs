@@ -89,7 +89,7 @@ impl ClaimDetail {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ClaimReport {
     /// The retained session revision the report describes, when a session
-    /// that counts revisions produced it (`interloko_session::Session`);
+    /// that counts revisions produced it ([`crate::session::Session`]);
     /// `None` from bare compiler artifacts. A report whose revision is not
     /// the session's current one is stale.
     pub revision: Option<u64>,

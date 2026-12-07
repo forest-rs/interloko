@@ -1,4 +1,5 @@
-//! Embedding contracts across accepted edits and explicit host behavior.
+//! Embedding contracts for retained [`Session`] across accepted edits and
+//! explicit host behavior.
 
 use interloko_compiler::annotation::AnnotationTarget;
 use interloko_compiler::claims::{ClaimDetail, ResidualCause};
@@ -6,10 +7,9 @@ use interloko_compiler::lower::CodegenPolicy;
 use interloko_compiler::sem::{HostFunction, HostMetaRegistry, HostValueKind};
 use interloko_compiler::session::{
     DumpStage, ExecutionTraceDetail, FunctionCallError, FunctionValue, HostFunctionFailure,
-    HostFunctionHandler, RunLimits, SessionMutation,
+    HostFunctionHandler, RunLimits, Session, SessionError, SessionMutation,
 };
 use interloko_compiler::typing::{CheckOrigin, TypingConfig};
-use interloko_session::{Session, SessionError};
 
 const SOURCE: &str = "
 define class <item> (<object>)

@@ -1,34 +1,31 @@
-//! Retained compiler sessions for tools and embedders.
+//! Retained, revision-checked compiler sessions for tools and embedders.
 //!
-//! A session owns its accepted source and compiler artifacts. Source replacement
-//! compiles a candidate before publication. Failed edits preserve the accepted
-//! revision, code and mutation history. Revisions qualify edits within this
-//! session; EOP selectors must be rediscovered after a successful edit.
-//! Transport, filesystem access, scheduling and host effects belong to callers.
-
-#![no_std]
-#![doc = include_str!("../README.md")]
-
-extern crate alloc;
+//! A [`Session`] owns its accepted source and compiler artifacts. Source
+//! replacement compiles a candidate before publication. Failed edits preserve
+//! the accepted revision, code and mutation history. Revisions qualify edits
+//! within a session; EOP selectors must be rediscovered after a successful
+//! edit. Transport, filesystem access, scheduling and host effects belong to
+//! callers.
 
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
-use interloko_compiler::annotation::AnnotationTarget;
-use interloko_compiler::claims::{ClaimDetail, ClaimReport};
-use interloko_compiler::diagnostic::Diagnostic;
-use interloko_compiler::lower::CodegenPolicy;
-use interloko_compiler::sem::HostMetaRegistry;
-use interloko_compiler::session::{
+use crate::annotation::AnnotationTarget;
+use crate::claims::{ClaimDetail, ClaimReport};
+use crate::diagnostic::Diagnostic;
+use crate::lower::CodegenPolicy;
+use crate::sem::HostMetaRegistry;
+use crate::typing::TypingConfig;
+
+use super::{
     AnnotationOutcome, CompilerSession, DumpStage, EnvironmentObject, ExecutionTraceDetail,
     FunctionCallError, FunctionCallOutcome, FunctionValue, HostFunctionHandler, MutationError,
     MutationOutcome, RewindError, RewindOutcome, RunLimits, RuntimeMode, SessionArtifacts,
     SessionMutation,
 };
-use interloko_compiler::typing::TypingConfig;
 
-/// Failure to create or change an accepted session.
+/// Failure to create or change an accepted [`Session`].
 #[derive(Debug)]
 pub enum SessionError {
     /// The caller's revision no longer names the accepted source.
@@ -78,6 +75,103 @@ impl fmt::Display for SessionError {
 impl core::error::Error for SessionError {}
 
 /// One retained, accepted compilation and its explicit host declarations.
+///
+/// `Session` is a small `no_std + alloc` embedding boundary over accepted
+/// compiler artifacts. A session owns its accepted source, host declarations,
+/// compilation and revision. It exposes environment-object discovery, compiler
+/// inspection, typed scalar calls, domain mutation and rewind.
+///
+/// ```rust
+/// use interloko_compiler::session::{FunctionValue, Session, SessionError};
+///
+/// let mut session = Session::new("answer.loko", "define function answer() 42 end;")?;
+/// assert_eq!(session.revision(), 0);
+/// assert_eq!(
+///     session.call("answer", &[], None).expect("accepted function").value,
+///     FunctionValue::Integer(42),
+/// );
+///
+/// // A rejected candidate retains accepted code and its revision.
+/// assert!(session.replace_source(0, "define function answer() missing end;").is_err());
+/// assert_eq!(session.revision(), 0);
+///
+/// session.replace_source(0, "define function answer() 43 end;")?;
+/// assert_eq!(session.revision(), 1);
+/// # Ok::<(), SessionError>(())
+/// ```
+///
+/// # Editing and inspection
+///
+/// Every edit supplies the expected accepted revision. Stale requests fail
+/// before changing state. Successful source replacement, mutation and rewind
+/// advance that revision; rejected operations preserve it. Source replacement
+/// compiles a candidate before publication and retains the same explicit host
+/// registry.
+///
+/// [`Self::objects`], [`Self::inspect`] and [`Self::dump`] expose compiler
+/// evidence. An EOP selector is scoped to the current compilation: rediscover
+/// selectors after accepted edits. The session revision is not a persistent
+/// object identity or a runtime node id.
+///
+/// Use [`Self::with_host_registry`] to supply host declarations and
+/// [`Self::call_with_host`] to supply an execution handler. The session does
+/// not grant authority over host effects. Calls execute accepted code without
+/// advancing the source revision; their optional traces come from the
+/// compiler/runtime interface.
+///
+/// # Boundaries
+///
+/// - Replacement starts a new mutation base and clears the old mutation log
+///   only after successful compilation. Mutation replay is an explicit caller
+///   decision.
+/// - Rewind restores compiler mutation history, not external effects or VM
+///   heap state.
+/// - Source replacement recompiles the candidate. This wrapper does not add
+///   incremental compilation, a scheduler or a persistent runtime image.
+/// - Each call runs as one runtime turn on a fresh host, and
+///   [`FunctionCallOutcome::turn`] reports what it allocated and what
+///   survived. A runtime image that outlives calls
+///   ([`SessionArtifacts::runtime`]) is tied to one runtime layout, which an
+///   accepted edit may change, so it is not retained here.
+/// - [`Self::set_run_limits`] sets the fuel and call depth each call runs
+///   under ([`RunLimits`]; host calls are charged as fuel). It is a runtime
+///   setting, not an edit: it keeps the revision, and source replacement,
+///   mutation and rewind keep it.
+/// - The codegen policy decides whether lowering acts on what soft typing
+///   proved. [`Self::with_codegen_policy`] chooses it at construction (the
+///   other constructors use the compiler's default, [`CodegenPolicy::Proved`];
+///   [`CodegenPolicy::Off`] keeps every runtime check, for debugging), source
+///   replacement keeps it, and [`Self::set_codegen_policy`] lowers the
+///   accepted revision again under another one as a revision-checked edit that
+///   keeps its source and mutation log.
+/// - The typing configuration sets the severity each soft typing verdict is
+///   reported at, and which definitions are held to strict typing beyond those
+///   declared `strict`. A strict definition's unproved checks are errors, so a
+///   source or configuration that leaves one is rejected like any other error,
+///   with the error (its decision and fixes) in [`SessionError::Compilation`];
+///   errors block running, so accepted code is always code that may run.
+///   [`Self::set_typing_config`] changes it as a revision-checked edit that
+///   keeps source, code and mutation log, and source replacement keeps it.
+///   Like the codegen policy it is a session input, not a mutation: rewind
+///   does not undo it. The result must still be accepted, so a configuration
+///   that turns a decision into a diagnostic is rejected.
+/// - [`SessionMutation::Annotate`] writes a type annotation on a binding or
+///   result named by a stable `binding:` or `result:` id and reports which
+///   typing decisions it changed; [`Self::preview_annotation`] reports the
+///   same without changing the session. The delta names every contract the
+///   annotation changed: narrowing a parameter can prove the body's checks
+///   only by moving them to its callers, which is a change of specification,
+///   not just fewer errors.
+/// - [`Self::claims`] returns a definition's claim report, stamped with the
+///   accepted revision: what typing established, what the generated code
+///   relies on, which checks stay at run time and why, and which contracts and
+///   closed worlds support it. [`Self::is_current`] tells a held report from a
+///   stale one.
+/// - Construction uses the compiler's builtin grammar environment. Custom
+///   staged grammar registry injection is not exposed by this initial session
+///   wrapper.
+/// - Filesystem, transport, UI, document composition and execution scheduling
+///   belong to callers.
 #[derive(Debug)]
 pub struct Session {
     revision: u64,
@@ -213,9 +307,9 @@ impl Session {
     ///
     /// The report says what typing established, what the generated code
     /// relies on, which checks stay at run time and why, and what contracts
-    /// and closed worlds support it; see [`interloko_compiler::claims`]. It
-    /// is stale once [`ClaimReport::revision`] is not [`Self::revision`].
-    /// Returns `None` when `id` names no such definition.
+    /// and closed worlds support it; see [`crate::claims`]. It is stale once
+    /// [`ClaimReport::revision`] is not [`Self::revision`]. Returns `None`
+    /// when `id` names no such definition.
     #[must_use]
     pub fn claims(&self, id: &str, detail: ClaimDetail) -> Option<ClaimReport> {
         self.artifacts
