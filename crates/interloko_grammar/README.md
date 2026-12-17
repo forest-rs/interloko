@@ -308,7 +308,17 @@ alternatives first and falls back to `super.<rule>`).
 [`CompiledGrammar::resolve_stack`] and [`CompiledGrammar::resolve_target`]
 resolve a set of [`ParsedGrammarSource`] values by header name and `extends`
 clauses, checking for missing parents, inheritance cycles, duplicate names,
-invalid override/extend targets, and cross-grammar parametric arity mismatches.
+invalid override/extend targets, unresolved references and argument counts.
+
+When migrating a grammar, supply missing rules in the grammar that uses them
+or one of its ancestors. An inherited body resolves references in its authoring
+grammar. A child cannot supply a missing name there. Use
+`parse_grammar_source_with_diagnostics` for local checks and
+`CompiledGrammar::validate` after composition. A bare reference supplies zero
+arguments. Unresolved references now produce `unknown-rule` or
+`unknown-super-rule` during strict compilation. Unchecked `compile` remains
+available for tools inspecting incomplete grammars.
+
 [`CompiledGrammar::direct_rules`] and [`CompiledGrammar::effective_rules`]
 expose read-only inspection of direct vs effective rules with owning-grammar
 provenance ([`EffectiveRule`], [`EffectiveRuleResolution`], [`OverriddenRule`]).

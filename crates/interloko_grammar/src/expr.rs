@@ -500,34 +500,29 @@ impl fmt::Display for GroupedRuleExpression<'_, '_> {
     }
 }
 
-pub(crate) fn walk_apply_nodes<'g, F>(expression: &RuleExpression<'g>, visit: &mut F)
-where
-    F: FnMut(&'g str, &[RuleExpression<'g>]),
-{
-    match expression {
-        RuleExpression::Apply { rule, args } => {
-            visit(rule, args);
-            for arg in args {
-                walk_apply_nodes(arg, visit);
+impl<'g> RuleExpression<'g> {
+    /// Visits every expression, including arguments in the caller's scope.
+    pub(crate) fn visit(&self, visit: &mut impl FnMut(&Self)) {
+        visit(self);
+        match self {
+            Self::Apply { args: items, .. } | Self::Sequence(items) | Self::Choice(items) => {
+                for item in items {
+                    item.visit(visit);
+                }
             }
+            Self::Optional(item)
+            | Self::OneOrMore(item)
+            | Self::ZeroOrMore(item)
+            | Self::And(item)
+            | Self::Not(item)
+            | Self::Cut(item)
+            | Self::Transform { input: item, .. }
+            | Self::Named { inner: item, .. } => item.visit(visit),
+            Self::Rule(_)
+            | Self::Super(_)
+            | Self::Literal(_)
+            | Self::CharacterClass(_)
+            | Self::UntilLiteral(_) => {}
         }
-        RuleExpression::Sequence(items) | RuleExpression::Choice(items) => {
-            for item in items {
-                walk_apply_nodes(item, visit);
-            }
-        }
-        RuleExpression::Optional(item)
-        | RuleExpression::OneOrMore(item)
-        | RuleExpression::ZeroOrMore(item)
-        | RuleExpression::And(item)
-        | RuleExpression::Not(item)
-        | RuleExpression::Cut(item) => walk_apply_nodes(item, visit),
-        RuleExpression::Transform { input, .. } => walk_apply_nodes(input, visit),
-        RuleExpression::Named { inner, .. } => walk_apply_nodes(inner, visit),
-        RuleExpression::Rule(_)
-        | RuleExpression::Super(_)
-        | RuleExpression::Literal(_)
-        | RuleExpression::CharacterClass(_)
-        | RuleExpression::UntilLiteral(_) => {}
     }
 }

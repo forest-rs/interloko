@@ -96,16 +96,11 @@ pub enum GrammarSourceDiagnosticCode {
     /// name and the `=`. Recognized modifier tokens are `raw`, `@name`, and
     /// `@name=value`.
     UnknownRuleModifier,
-    /// A parametric rule invocation (`rule-name<arg, ...>`) supplies a
-    /// different number of arguments than the target rule's declared
-    /// formal parameters.
-    ///
-    /// Only fires when the target rule is defined in the same grammar
-    /// source; references to externally-supplied (e.g. parent-grammar)
-    /// rules are not validated here.
+    /// A call supplied a different number of arguments than the target declares.
     ParametricRuleArityMismatch,
-    /// A rule used an explicit override (`:=`) or extend (`+=`) operator,
-    /// but no ancestor grammar defines a rule with that name.
+    /// A reference or application names no rule in its authoring grammar.
+    UnknownRule,
+    /// An override, extension or explicit parent reference has no matching rule.
     UnknownSuperRule,
 }
 
@@ -121,6 +116,7 @@ impl GrammarSourceDiagnosticCode {
             Self::DuplicateName => "duplicate-name",
             Self::UnknownRuleModifier => "unknown-rule-modifier",
             Self::ParametricRuleArityMismatch => "parametric-rule-arity-mismatch",
+            Self::UnknownRule => "unknown-rule",
             Self::UnknownSuperRule => "unknown-super-rule",
         }
     }
@@ -140,9 +136,8 @@ impl GrammarSourceDiagnosticCode {
             Self::ParametricRuleArityMismatch => {
                 "parametric rule invocation has wrong number of arguments"
             }
-            Self::UnknownSuperRule => {
-                "override or extend rule does not match any rule in an ancestor grammar"
-            }
+            Self::UnknownRule => "rule reference does not match any rule in this grammar",
+            Self::UnknownSuperRule => "parent rule does not match any rule in an ancestor grammar",
         }
     }
 }

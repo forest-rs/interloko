@@ -12,9 +12,10 @@ use crate::Span;
 use crate::error::{GrammarSourceDiagnostic, GrammarSourceDiagnosticCode};
 use crate::expr::{
     GrammarAction, GrammarActionArg, GrammarActionTerm, RuleExpression, TransformOutput,
-    walk_apply_nodes,
 };
-use crate::grammar::{RuleAnnotation, RuleDefinitionKind, SourceAuthoredRule, TriviaMode};
+use crate::grammar::{
+    RuleAnnotation, RuleDefinitionKind, RuleLookup, SourceAuthoredRule, TriviaMode,
+};
 
 /// Parses the small line-oriented grammar source format.
 ///
@@ -203,7 +204,11 @@ fn parse_grammar_source_inner(
             definition_kind,
         });
     }
-    validate_parametric_arity(&rules, &mut diagnostics);
+    // Unresolved targets may still be supplied by an ancestor.
+    let lookup = RuleLookup::from_slice(&rules);
+    for rule in &rules {
+        lookup.validate_references(rule, false, &mut diagnostics);
+    }
     (rules, diagnostics, header)
 }
 
@@ -285,30 +290,6 @@ fn find_first_rule_separator(input: &str) -> Option<(usize, RuleDefinitionKind, 
         }
     }
     None
-}
-
-/// Walks each rule's body for [`RuleExpression::Apply`] invocations and
-/// reports arity mismatches against locally-declared parametric rules.
-///
-/// Apply nodes that reference a rule not present in `rules` are skipped
-/// — they may be supplied by a parent grammar via inheritance, and
-/// cross-grammar arity checks need access to the merged rule set.
-fn validate_parametric_arity<'g>(
-    rules: &[SourceAuthoredRule<'g>],
-    diagnostics: &mut Vec<GrammarSourceDiagnostic>,
-) {
-    for rule in rules {
-        walk_apply_nodes(&rule.expression, &mut |target, args| {
-            if let Some(declared) = rules.iter().find(|candidate| candidate.name == target)
-                && declared.params.len() != args.len()
-            {
-                diagnostics.push(GrammarSourceDiagnostic::new(
-                    rule.source_span,
-                    GrammarSourceDiagnosticCode::ParametricRuleArityMismatch,
-                ));
-            }
-        });
-    }
 }
 
 fn parse_rule_modifiers(input: &str) -> Option<(TriviaMode, Vec<RuleAnnotation<'_>>)> {
@@ -589,36 +570,13 @@ fn is_named_binding_char(ch: char) -> bool {
 /// binding of that name exists on the matched rule, falling back to
 /// [`GrammarActionTerm::Capture`] when no binding is in scope.
 fn collect_binding_names<'g>(expression: &RuleExpression<'g>, out: &mut Vec<&'g str>) {
-    match expression {
-        RuleExpression::Named { name, inner } => {
-            if !out.contains(name) {
-                out.push(name);
-            }
-            collect_binding_names(inner, out);
+    expression.visit(&mut |expr| {
+        if let RuleExpression::Named { name, .. } = expr
+            && !out.contains(name)
+        {
+            out.push(name);
         }
-        RuleExpression::Sequence(items) | RuleExpression::Choice(items) => {
-            for item in items {
-                collect_binding_names(item, out);
-            }
-        }
-        RuleExpression::Optional(item)
-        | RuleExpression::OneOrMore(item)
-        | RuleExpression::ZeroOrMore(item)
-        | RuleExpression::And(item)
-        | RuleExpression::Not(item)
-        | RuleExpression::Cut(item) => collect_binding_names(item, out),
-        RuleExpression::Transform { input, .. } => collect_binding_names(input, out),
-        RuleExpression::Apply { args, .. } => {
-            for arg in args {
-                collect_binding_names(arg, out);
-            }
-        }
-        RuleExpression::Rule(_)
-        | RuleExpression::Super(_)
-        | RuleExpression::Literal(_)
-        | RuleExpression::CharacterClass(_)
-        | RuleExpression::UntilLiteral(_) => {}
-    }
+    });
 }
 
 fn parse_rule_term(term: &str) -> RuleExpression<'_> {
