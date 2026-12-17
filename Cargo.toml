@@ -22,8 +22,8 @@ license = "Apache-2.0 OR MIT"
 version = "0.1.0"
 
 [workspace.dependencies]
-message-format = "0.1.0"
-message-format-resource-toml = "0.1.0"
+message-format = { default-features = false, version = "0.2.0" }
+message-format-resource-toml = "0.2.0"
 execution_tape = { git = "https://github.com/forest-rs/execution", rev = "d1f71f114567c6b2508e57ecb543482a7b903fe5" }
 
 [workspace.lints.rust]

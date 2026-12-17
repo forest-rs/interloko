@@ -4,6 +4,9 @@
 //! presentation step that turns those facts into user-facing text through
 //! MessageFormat catalogs. The default `toml` feature supports compiling override
 //! catalogs at runtime. Disable it to use only the embedded catalogs.
+//!
+//! The translation determines plural forms. The reader's locale controls
+//! number formatting.
 
 use std::error::Error;
 use std::fmt;
@@ -11,8 +14,7 @@ use std::fmt;
 use interloko_compiler::diagnostic::{
     Diagnostic, DiagnosticArg, DiagnosticArgValue, DiagnosticCode, DiagnosticMessage,
 };
-use message_format::runtime::{FormatError, Value};
-use message_format::{Catalog, MessageFormatter};
+use message_format::{Catalog, FormatError, Formatter, Locale, Value, locale};
 
 #[cfg(feature = "toml")]
 mod resource;
@@ -24,11 +26,14 @@ pub const ENGLISH_CATALOG_TOML: &str = include_str!("../diagnostics/en.mf2.toml"
 /// Built-in pseudo-localized diagnostic catalog source.
 pub const PSEUDO_CATALOG_TOML: &str = include_str!("../diagnostics/pseudo.mf2.toml");
 
-/// A compiled MessageFormat diagnostic catalog.
+/// A compiled translation and the default locale for number formatting.
+///
+/// Load [`Self::english`] or [`Self::pseudo`], then call [`Self::renderer`]
+/// once per batch of diagnostics.
 #[derive(Clone, Debug)]
 pub struct DiagnosticCatalog {
     catalog: Catalog,
-    format_locale: message_format::Locale,
+    format_locale: Locale,
 }
 
 impl DiagnosticCatalog {
@@ -43,11 +48,11 @@ impl DiagnosticCatalog {
     }
 
     fn embedded(bytes: &'static [u8]) -> Result<Self, DiagnosticCatalogError> {
-        let catalog = Catalog::from_static(bytes)
+        let catalog = Catalog::from_static(locale!("en"), bytes)
             .map_err(|error| DiagnosticCatalogError::Load(error.to_string()))?;
         Ok(Self {
             catalog,
-            format_locale: "en".parse().expect("valid English locale"),
+            format_locale: locale!("en"),
         })
     }
 
@@ -55,8 +60,9 @@ impl DiagnosticCatalog {
     ///
     /// `INTERLOKO_DIAGNOSTIC_CATALOG` specifies a TOML file and takes precedence
     /// over `INTERLOKO_DIAGNOSTIC_LOCALE` (`en` by default, or `pseudo`).
-    /// `INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE` separately selects ICU formatting
-    /// rules (English by default), regardless of which catalog is selected.
+    /// For a file, `INTERLOKO_DIAGNOSTIC_CATALOG_LOCALE` sets the language
+    /// of the translation. `INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE` selects number
+    /// formatting independently. Both default to English.
     /// An invalid selection is an error, with no fallback to another catalog.
     #[cfg(feature = "toml")]
     pub fn from_env() -> Result<Self, DiagnosticCatalogError> {
@@ -67,7 +73,15 @@ impl DiagnosticCatalog {
             let source = fs::read_to_string(&path).map_err(|error| {
                 DiagnosticCatalogError::Read(format!("{}: {error}", path.display()))
             })?;
-            Self::from_toml_source(path.display().to_string(), &source)?
+            let language = match env::var_os("INTERLOKO_DIAGNOSTIC_CATALOG_LOCALE") {
+                Some(tag) => {
+                    let tag = tag.to_string_lossy();
+                    tag.parse()
+                        .map_err(|_| DiagnosticCatalogError::UnsupportedLocale(tag.into_owned()))?
+                }
+                None => locale!("en"),
+            };
+            Self::from_toml_source_for_locale(language, path.display().to_string(), &source)?
         } else {
             let locale = env::var_os("INTERLOKO_DIAGNOSTIC_LOCALE").unwrap_or_else(|| "en".into());
             match locale.to_str() {
@@ -84,12 +98,24 @@ impl DiagnosticCatalog {
         Ok(catalog)
     }
 
-    /// Compiles a diagnostic catalog from a MessageFormat resource TOML source.
+    /// Compiles an English diagnostic catalog from MessageFormat resource TOML.
+    /// Use [`Self::from_toml_source_for_locale`] for other languages.
     ///
     /// Primary IDs match [`DiagnosticCode::as_str`]. Include the auxiliary
     /// entries referenced by labels, notes and structured argument values.
     #[cfg(feature = "toml")]
     pub fn from_toml_source(
+        name: impl Into<String>,
+        source: &str,
+    ) -> Result<Self, DiagnosticCatalogError> {
+        Self::from_toml_source_for_locale(locale!("en"), name, source)
+    }
+
+    /// Compile a translation using its language for plural selection.
+    /// [`Self::renderer_for_locale`] controls how numbers appear to the reader.
+    #[cfg(feature = "toml")]
+    pub fn from_toml_source_for_locale(
+        language: Locale,
         name: impl Into<String>,
         source: &str,
     ) -> Result<Self, DiagnosticCatalogError> {
@@ -99,29 +125,29 @@ impl DiagnosticCatalog {
         let bytes = resource::builder(input)
             .and_then(|builder| builder.compile_bytes())
             .map_err(|error| DiagnosticCatalogError::Compile(error.to_string()))?;
-        let catalog = Catalog::from_vec(bytes)
+        let catalog = Catalog::from_vec(language, bytes)
             .map_err(|error| DiagnosticCatalogError::Load(error.to_string()))?;
         Ok(Self {
             catalog,
-            format_locale: "en".parse().expect("valid English locale"),
+            format_locale: locale!("en"),
         })
     }
 
     /// Returns true when this catalog contains a message for `code`.
     #[must_use]
     pub fn contains(&self, code: DiagnosticCode) -> bool {
-        self.catalog.resolve(code.as_str()).is_ok()
+        self.catalog.contains(code.as_str())
     }
 
     /// Creates a reusable formatter borrowing this catalog.
     ///
-    /// Uses English number and plural rules unless the CLI environment
-    /// explicitly selected another formatting locale.
+    /// Numbers use English conventions unless the CLI selects a different
+    /// presentation locale. Plural rules always follow the translation.
     pub fn renderer(&self) -> Result<DiagnosticRenderer<'_>, DiagnosticCatalogError> {
         self.renderer_for_parsed_locale(&self.format_locale)
     }
 
-    /// Creates a reusable formatter using the supplied ICU formatting locale.
+    /// Format numbers for `locale` while keeping the catalog's plural rules.
     pub fn renderer_for_locale(
         &self,
         locale: &str,
@@ -131,23 +157,23 @@ impl DiagnosticCatalog {
 
     fn renderer_for_parsed_locale(
         &self,
-        locale: &message_format::Locale,
+        locale: &Locale,
     ) -> Result<DiagnosticRenderer<'_>, DiagnosticCatalogError> {
         let formatter = self
             .catalog
-            .formatter_for_locale(locale)
+            .formatter(locale)
             .map_err(|error| DiagnosticCatalogError::Formatter(error.to_string()))?;
         Ok(DiagnosticRenderer { formatter })
     }
 }
 
-fn parse_format_locale(locale: &str) -> Result<message_format::Locale, DiagnosticCatalogError> {
-    locale.parse::<message_format::Locale>().map_err(|error| {
-        DiagnosticCatalogError::InvalidFormatLocale {
+fn parse_format_locale(locale: &str) -> Result<Locale, DiagnosticCatalogError> {
+    locale
+        .parse::<Locale>()
+        .map_err(|error| DiagnosticCatalogError::InvalidFormatLocale {
             locale: locale.to_owned(),
             message: error.to_string(),
-        }
-    })
+        })
 }
 
 /// Reusable MessageFormat state for one diagnostic catalog.
@@ -155,7 +181,7 @@ fn parse_format_locale(locale: &str) -> Result<message_format::Locale, Diagnosti
 /// Create one with [`DiagnosticCatalog::renderer`] and reuse it for a batch.
 #[derive(Debug)]
 pub struct DiagnosticRenderer<'a> {
-    formatter: MessageFormatter<'a>,
+    formatter: Formatter<'a>,
 }
 
 impl DiagnosticRenderer<'_> {
@@ -171,7 +197,7 @@ impl DiagnosticRenderer<'_> {
     ) -> Result<String, DiagnosticRenderError> {
         let values = self.values(args)?;
         self.formatter
-            .format_named_strict(code.as_str(), values)
+            .format(code.as_str(), values)
             .map_err(|error| match error {
                 FormatError::UnknownMessageId(_) => {
                     DiagnosticRenderError::MissingCatalogEntry { code }
@@ -193,7 +219,7 @@ impl DiagnosticRenderer<'_> {
     ) -> Result<String, DiagnosticRenderError> {
         let values = self.values(&message.args)?;
         self.formatter
-            .format_named_strict(message.id, values)
+            .format(message.id, values)
             .map_err(|error| DiagnosticRenderError::Message {
                 id: message.id,
                 message: error.to_string(),
@@ -218,10 +244,7 @@ impl DiagnosticRenderer<'_> {
                 value.as_str().into()
             }
             DiagnosticArgValue::Number(value) => (*value).into(),
-            // MF2 integers are signed. Preserve larger offsets as exact decimal text.
-            DiagnosticArgValue::Unsigned(value) => i64::try_from(*value)
-                .map(Value::Int)
-                .unwrap_or_else(|_| value.to_string().into()),
+            DiagnosticArgValue::Unsigned(value) => (*value).into(),
             DiagnosticArgValue::Message(message) => self.render_message(message)?.into(),
             DiagnosticArgValue::Alternatives(values) => {
                 let Some((first, rest)) = values.split_first() else {
@@ -232,7 +255,7 @@ impl DiagnosticRenderer<'_> {
                     let right = self.value(alternative)?;
                     left = self
                         .formatter
-                        .format_named_strict("list.or", [("left", left), ("right", right)])
+                        .format("list.or", [("left", left), ("right", right)])
                         .map_err(|error| DiagnosticRenderError::Message {
                             id: "list.or",
                             message: error.to_string(),
@@ -248,7 +271,7 @@ impl DiagnosticRenderer<'_> {
 /// Error returned when loading or initializing a diagnostic catalog fails.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DiagnosticCatalogError {
-    /// The requested built-in locale does not exist.
+    /// The built-in selection is unknown or an override's language tag is invalid.
     UnsupportedLocale(String),
     /// The selected override file could not be read as UTF-8.
     Read(String),
@@ -648,7 +671,7 @@ mod override_tests {
 
         assert_eq!(
             renderer.render(&diagnostic).expect("diagnostic renders"),
-            "art1 -1 2 18446744073709551615"
+            "art1 -1 2 18,446,744,073,709,551,615"
         );
     }
 }

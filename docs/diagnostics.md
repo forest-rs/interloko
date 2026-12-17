@@ -37,33 +37,32 @@ entry ID is the diagnostic code:
 "sem.unresolved-local" = "unresolved local { $local }"
 ```
 
-Rendering is strict: if a catalog has no entry for a code, if an entry refers
-to an argument the diagnostic did not provide, or if MessageFormat formatting
-fails, the renderer returns an error. `interloko_lab` reports that error instead of
-silently falling back to English.
+Rendering is strict. A missing entry, missing argument or formatting error
+discards partial output. The lab reports the error without falling back to
+English.
 
-The lab and REPL use `DiagnosticCatalog::from_env()`. English is the default.
-An explicit catalog path takes precedence over locale selection. An unreadable
-file or unsupported built-in locale fails when the tool loads the catalog.
-Catalog selection uses `INTERLOKO_DIAGNOSTIC_LOCALE` (`en` or `pseudo`), while
-number and plural formatting use the independent ICU locale in
-`INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE` (English by default). Format locale values
-must be valid ICU locale identifiers. Malformed values fail without fallback.
+### Choosing a catalog and locale
 
-```sh
-INTERLOKO_DIAGNOSTIC_LOCALE=pseudo cargo run -p interloko_lab -- run program.loko
-```
+The lab and REPL use `DiagnosticCatalog::from_env()`. By default they use the
+English catalog and English number formatting.
 
-For example, keep the English catalog while using French number formatting:
+- `INTERLOKO_DIAGNOSTIC_LOCALE` selects the built-in catalog (`en` or `pseudo`).
+  Both use English plural rules.
+- `INTERLOKO_DIAGNOSTIC_CATALOG` points to a TOML file that replaces the entire
+  built-in catalog. Omitted entries fail when rendered.
+- `INTERLOKO_DIAGNOSTIC_CATALOG_LOCALE` sets the translation language for that
+  file. It determines which plural form to use.
+- `INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE` controls how numbers appear in any catalog.
 
-```sh
-INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE=fr cargo run -p interloko_lab -- run program.loko
-```
+Both locale tags default to `en`. The tools report an error if the selected
+catalog is unreadable or a locale is invalid.
 
-Load an override catalog from a MessageFormat resource TOML file with:
+To use a French translation with Canadian French number formatting, run
 
 ```sh
-INTERLOKO_DIAGNOSTIC_CATALOG=path/to/catalog.mf2.toml \
+INTERLOKO_DIAGNOSTIC_CATALOG=path/to/fr.mf2.toml \
+INTERLOKO_DIAGNOSTIC_CATALOG_LOCALE=fr \
+INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE=fr-CA \
   cargo run -p interloko_lab -- run program.loko
 ```
 
@@ -96,37 +95,20 @@ workspace UI / LSP / EOP tools
   choose locale, load catalogs, render snippets, add presentation
 ```
 
-In that model, a catalog key is the stable diagnostic code, and diagnostic
-args become MF2 variables. The current catalog source uses MessageFormat
-resource TOML:
-
-```toml
-[messages]
-"sem.missing-required-init-keyword" =
-  "missing required init keyword { $keyword } for slot { $slot }"
-```
+Catalog keys are diagnostic codes. Named arguments become MessageFormat
+variables. For example, every `sem.duplicate-local` diagnostic supplies
+`$local`.
 
 Cargo compiles the English and pseudo-English resources into embedded catalogs.
 The build checks that pseudo-English uses only arguments present in the
 corresponding English message. Tests check both catalogs against
 `DiagnosticCode::ALL`.
 
-The default `toml` feature enables `DiagnosticCatalog::from_toml_source` for
-runtime overrides. Tools that only use embedded messages can disable default
-features, as `interloko_corpus` does, to keep the TOML parser and MessageFormat
-compiler out of their runtime dependencies.
+### Rendering diagnostics in Rust
 
-An override replaces the entire catalog. Rendering an omitted code fails.
-Use `catalog.renderer_for_locale("fr")` to select ICU rules explicitly for a
-renderer. Plain-text output disables implicit bidirectional
-isolation so that copied identifiers and corpus comparisons retain their exact
-text. Explicit MF2 direction annotations still apply.
-
-### Migrating to message-format 0.1.0
-
-Replace `DiagnosticRenderer::english()`, `::pseudo()` and `::new(catalog)` with
-a catalog and a mutable renderer that borrows it. Reuse the renderer across
-the batch. Create a separate renderer for each worker.
+Create one renderer per worker and reuse it across a batch. It borrows the
+catalog and uses its translation language for plural selection. Use
+`catalog.renderer_for_locale("fr")` to format numbers for French readers.
 
 ```rust
 let catalog = DiagnosticCatalog::english()?;
@@ -139,27 +121,20 @@ for diagnostic in diagnostics {
 }
 ```
 
-Environment selection can return `DiagnosticCatalogError::Read`,
-`DiagnosticCatalogError::UnsupportedLocale` or
-`DiagnosticCatalogError::InvalidFormatLocale`.
-Catalog verification can return `DiagnosticCatalogError::Load` and formatter
-initialization can return `DiagnosticCatalogError::Formatter`.
-For rendering errors, match `MissingArgument { code, name }` and
-`Format { code, message }` in place of the old string-only
-`FormatDiagnostics` and `Format` variants. Strict rendering reports the first
-formatting diagnostic and discards partial output.
+Labels and notes carry structured messages. Use
+`DiagnosticMessage::new(id).with_arg(...)` with `DiagnosticLabel::secondary`
+or `Diagnostic::with_note`. If an auxiliary message fails to render,
+`DiagnosticRenderError::Message` identifies the entry. Inspection and
+`preview_strict` expose IDs and arguments. Use `preview_strict_with` to
+supply a note renderer for interactive output.
 
-Custom catalogs and diagnostic consumers should read `local` for every
-`sem.duplicate-local` diagnostic. Duplicate method parameters and repeated
-generic or method keywords previously supplied `name` instead.
+### Custom catalogs
 
-Replace strings passed to `DiagnosticLabel::secondary` and
-`Diagnostic::with_note` with `DiagnosticMessage::new(id).with_arg(...)`.
-The `message` fields now contain that structure (optional on labels).
-Use `renderer.render_message` for presentation. Its errors identify the
-auxiliary entry in `DiagnosticRenderError::Message`. Inspection and
-`preview_strict` show stable IDs and arguments. Use `preview_strict_with`
-to supply a note renderer for interactive output.
+The default `toml` feature enables runtime overrides. Load an English
+translation with `DiagnosticCatalog::from_toml_source` or pass the translation
+language to `DiagnosticCatalog::from_toml_source_for_locale`. Tools that only
+use embedded catalogs can disable default features to omit the TOML parser
+and MessageFormat compiler at runtime.
 
 Consumers matching `DiagnosticArgValue` should handle `Message` and
 `Alternatives` recursively. The renderer formats a sequence of alternatives

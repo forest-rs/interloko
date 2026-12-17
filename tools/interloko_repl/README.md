@@ -31,9 +31,9 @@ semantic IR -> lowered IR -> tape pipeline:
 square(5)
 ```
 
-Integer results print directly. Diagnostics are rendered through
-`interloko_diagnostics`, using the same `INTERLOKO_DIAGNOSTIC_LOCALE` and
-`INTERLOKO_DIAGNOSTIC_CATALOG` environment variables as `interloko_lab`.
+Integer results print directly. The REPL and `interloko_lab` share the
+[diagnostic settings](../../docs/diagnostics.md#choosing-a-catalog-and-locale) for catalog
+selection, translation language and number formatting.
 
 Interactive controls:
 

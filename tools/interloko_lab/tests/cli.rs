@@ -50,6 +50,7 @@ fn run_lab_success_with_env(args: &[&str], envs: &[(&str, &str)]) -> (String, St
     command.env_remove("INTERLOKO_DIAGNOSTIC_LOCALE");
     command.env_remove("INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE");
     command.env_remove("INTERLOKO_DIAGNOSTIC_CATALOG");
+    command.env_remove("INTERLOKO_DIAGNOSTIC_CATALOG_LOCALE");
     command.args(args);
     for (name, value) in envs {
         command.env(name, value);
@@ -100,6 +101,7 @@ fn run_lab_failure_with_env(args: &[&str], envs: &[(&str, &str)]) -> String {
     command.env_remove("INTERLOKO_DIAGNOSTIC_LOCALE");
     command.env_remove("INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE");
     command.env_remove("INTERLOKO_DIAGNOSTIC_CATALOG");
+    command.env_remove("INTERLOKO_DIAGNOSTIC_CATALOG_LOCALE");
     command.args(args);
     for (name, value) in envs {
         command.env(name, value);
@@ -218,29 +220,50 @@ fn diagnostics_reject_malformed_format_locale_override() {
 }
 
 #[test]
-fn diagnostics_use_format_locale_override_with_custom_catalog() {
+fn override_language_selects_plurals_independently_of_number_formatting() {
     let catalog_path = std::env::temp_dir().join(format!(
         "interloko-format-locale-{}.mf2.toml",
         std::process::id()
     ));
     fs::write(
         &catalog_path,
-        "[messages]\n\"sem.function-arity-mismatch\" = \"got { $actual_count :number minimumFractionDigits=2 }, expected { $expected_count :number minimumFractionDigits=2 }\"\n",
+        r#"[messages]
+"sem.function-arity-mismatch" = '''
+.input {$actual_count :number}
+.match $actual_count
+one {{one: {$expected_count :number minimumFractionDigits=2}}}
+* {{other: {$expected_count :number minimumFractionDigits=2}}}
+'''
+"#,
     )
     .expect("formatting catalog should be written");
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../corpus/fail/diagnostics/function_arity.loko");
     let path = fixture.to_str().expect("fixture path should be utf8");
     let catalog = catalog_path.to_str().expect("catalog path should be utf8");
-    let (_stdout, stderr) = run_lab_success_with_env(
+    for (language, expected) in [("en", "one: 2,00"), ("ja", "other: 2,00")] {
+        let (_, stderr) = run_lab_success_with_env(
+            &["dump", path, "--stage", "sem"],
+            &[
+                ("INTERLOKO_DIAGNOSTIC_CATALOG", catalog),
+                ("INTERLOKO_DIAGNOSTIC_CATALOG_LOCALE", language),
+                ("INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE", "fr"),
+            ],
+        );
+        assert!(stderr.contains(expected), "{language}: {stderr}");
+    }
+    let invalid = run_lab_failure_with_env(
         &["dump", path, "--stage", "sem"],
         &[
             ("INTERLOKO_DIAGNOSTIC_CATALOG", catalog),
-            ("INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE", "fr"),
+            ("INTERLOKO_DIAGNOSTIC_CATALOG_LOCALE", "not a locale"),
         ],
     );
+    assert!(
+        invalid.contains("unsupported diagnostic locale"),
+        "{invalid}"
+    );
     let _ = fs::remove_file(catalog_path);
-    assert!(stderr.contains("1,00"), "{stderr}");
 }
 
 #[test]
