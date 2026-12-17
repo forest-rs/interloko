@@ -45,9 +45,19 @@ silently falling back to English.
 The lab and REPL use `DiagnosticCatalog::from_env()`. English is the default.
 An explicit catalog path takes precedence over locale selection. An unreadable
 file or unsupported built-in locale fails when the tool loads the catalog.
+Catalog selection uses `INTERLOKO_DIAGNOSTIC_LOCALE` (`en` or `pseudo`), while
+number and plural formatting use the independent ICU locale in
+`INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE` (English by default). Format locale values
+must be valid ICU locale identifiers. Malformed values fail without fallback.
 
 ```sh
 INTERLOKO_DIAGNOSTIC_LOCALE=pseudo cargo run -p interloko_lab -- run program.loko
+```
+
+For example, keep the English catalog while using French number formatting:
+
+```sh
+INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE=fr cargo run -p interloko_lab -- run program.loko
 ```
 
 Load an override catalog from a MessageFormat resource TOML file with:
@@ -107,8 +117,8 @@ features, as `interloko_corpus` does, to keep the TOML parser and MessageFormat
 compiler out of their runtime dependencies.
 
 An override replaces the entire catalog. Rendering an omitted code fails.
-The built-in ICU host uses English number and plural rules for English,
-pseudo-English and overrides. Plain-text output disables implicit bidirectional
+Use `catalog.renderer_for_locale("fr")` to select ICU rules explicitly for a
+renderer. Plain-text output disables implicit bidirectional
 isolation so that copied identifiers and corpus comparisons retain their exact
 text. Explicit MF2 direction annotations still apply.
 
