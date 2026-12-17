@@ -900,23 +900,12 @@ fn interpret_rule_definition<'g>(
     } else {
         context.skip_trivia(position)
     };
-    // Direct left recursion: when the rule's body is a Choice with at
-    // least one alternative starting with a self-reference, seed from
-    // the non-LR alternatives and iteratively grow with the LR tails.
-    // This is the classical PEG-style left-recursion technique
-    // (Sergio Medeiros' bounded recursion / Warth's grow-the-seed
-    // without packrat memoization).
-    if let Some((non_lr_alts, lr_tails)) = direct_lr_partitions(&rule.expression, name) {
-        return interpret_left_recursive_rule(
-            context,
-            lookup,
-            rule,
-            name,
-            start,
-            raw,
-            &non_lr_alts,
-            &lr_tails,
-        );
+    if let RuleExpression::Choice(alternatives) = match_input(&rule.expression)
+        && alternatives
+            .iter()
+            .any(|alt| lr_alternative_tail(alt, name).is_some())
+    {
+        return interpret_left_recursive_rule(context, lookup, rule, start, raw, alternatives);
     }
     let children_from = context.arena.pending.len();
     let matched = interpret_expression(context, lookup, None, &rule.expression, start, raw)?;
@@ -934,39 +923,15 @@ fn interpret_rule_definition<'g>(
         .finish(RuleNodeKind::Rule { name }, start, end, children_from))
 }
 
-/// Detects direct left recursion in a rule body.
-///
-/// Returns `Some((non_lr_alts, lr_tails))` when `expression` is a
-/// [`RuleExpression::Choice`] with at least one alternative whose
-/// leading element is `Rule(rule_name)`. `non_lr_alts` is the list of
-/// alternatives that do not self-reference; `lr_tails` is the list of
-/// per-LR-alternative tails (everything after the leading self
-/// reference). Returns `None` for rules that aren't directly left
-/// recursive — the caller uses the ordinary recursive descent path.
-type LrTail<'r, 'g> = (Option<&'g str>, Vec<&'r RuleExpression<'g>>);
-
-fn direct_lr_partitions<'r, 'g>(
-    expression: &'r RuleExpression<'g>,
-    rule_name: &str,
-) -> Option<(Vec<&'r RuleExpression<'g>>, Vec<LrTail<'r, 'g>>)> {
-    let RuleExpression::Choice(alts) = expression else {
-        return None;
-    };
-    let mut non_lr = Vec::new();
-    let mut lr_tails = Vec::new();
-    for alt in alts {
-        if let Some(entry) = lr_alternative_tail(alt, rule_name) {
-            lr_tails.push(entry);
-        } else {
-            non_lr.push(alt);
-        }
+/// Transform output is metadata and cannot affect recursion detection.
+fn match_input<'r, 'g>(mut expression: &'r RuleExpression<'g>) -> &'r RuleExpression<'g> {
+    while let RuleExpression::Transform { input, .. } = expression {
+        expression = input;
     }
-    if lr_tails.is_empty() {
-        None
-    } else {
-        Some((non_lr, lr_tails))
-    }
+    expression
 }
+
+type LrTail<'r, 'g> = (Option<&'g str>, &'r [RuleExpression<'g>]);
 
 /// Detects whether `alt` is a left-recursive alternative for
 /// `rule_name`. Returns `(binding, tail)` where `binding` carries the
@@ -989,8 +954,9 @@ fn lr_alternative_tail<'r, 'g>(
     alt: &'r RuleExpression<'g>,
     rule_name: &str,
 ) -> Option<LrTail<'r, 'g>> {
+    let alt = match_input(alt);
     if let Some(binding) = peel_self_reference(alt, rule_name) {
-        return Some((binding, Vec::new()));
+        return Some((binding, &[]));
     }
     let items = match alt {
         RuleExpression::Sequence(items) => items.as_slice(),
@@ -998,7 +964,7 @@ fn lr_alternative_tail<'r, 'g>(
     };
     let first = items.first()?;
     let binding = peel_self_reference(first, rule_name)?;
-    Some((binding, items[1..].iter().collect()))
+    Some((binding, &items[1..]))
 }
 
 /// Returns `Some(binding_name)` when `expr` is `Rule(rule_name)` or a
@@ -1016,84 +982,85 @@ fn peel_self_reference<'g>(expr: &RuleExpression<'g>, rule_name: &str) -> Option
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn interpret_left_recursive_rule<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     lookup: RuleLookup<'_, 'g>,
     rule: &SourceAuthoredRule<'g>,
-    name: &'g str,
     start: usize,
     raw: bool,
-    non_lr_alts: &[&RuleExpression<'g>],
-    lr_tails: &[LrTail<'_, 'g>],
+    alternatives: &[RuleExpression<'g>],
 ) -> Result<NodeId, ParseFailure<'g>> {
-    // Seed: match the first successful non-LR alternative.
-    let mut accumulated: Option<ParseFailure<'g>> = None;
-    let mut seed: Option<ExpressionMatch> = None;
+    let name = rule.name;
     let children_from = context.arena.pending.len();
-    for alt in non_lr_alts {
+    let mut accumulated = None;
+    let mut seed = None;
+    for (index, alt) in alternatives.iter().enumerate() {
+        if lr_alternative_tail(alt, name).is_some() {
+            continue;
+        }
         match interpret_expression(context, lookup, None, alt, start, raw) {
             Ok(matched) => {
-                seed = Some(matched);
+                // Ordered choice: a successful seed always wins over any
+                // recursive alternative written after it.
+                seed = Some((matched.end, &alternatives[..index]));
                 break;
+            }
+            Err(failure) if failure.committed => {
+                return Err(ParseFailure {
+                    committed: false,
+                    ..failure
+                });
             }
             Err(failure) => merge_failure(&mut accumulated, failure),
         }
     }
-    let Some(seed) = seed else {
+    let Some((mut current_end, candidates)) = seed else {
         return Err(accumulated.unwrap_or_else(|| {
             context.expected_at_source(start, ExpectedFragment::Rule(name), raw)
         }));
     };
-    let mut current_end = seed.end;
     let mut current_node = context.arena.finish(
         RuleNodeKind::Rule { name },
         start,
         current_end,
         children_from,
     );
-    // Grow: at each iteration try each LR tail at the current end and
-    // wrap the previous match into a new rule node when an LR tail
-    // extends. The tail's `binding` (from `name:expr` on the leading
-    // self-reference, if any) is applied to the previous match when it
-    // becomes a child of the new outer node.
-    loop {
-        let mut grew = false;
-        for (binding, tail) in lr_tails {
-            // The grown node's first child is the previous match, bound
-            // by the leading self-reference's `name:expr` label if any.
-            let children_from = context.arena.pending.len();
+    'grow: loop {
+        for alt in candidates {
+            let Some((binding, tail)) = lr_alternative_tail(alt, name) else {
+                continue;
+            };
             context.arena.pending.push(ChildLink {
                 node: current_node,
-                binding: *binding,
+                binding,
             });
-            let mut tail_end = current_end;
-            let mut tail_ok = true;
-            for item in tail {
-                match interpret_expression(context, lookup, None, item, tail_end, raw) {
-                    Ok(matched) => tail_end = matched.end,
-                    Err(_) => {
-                        tail_ok = false;
-                        break;
+            match interpret_sequence(context, lookup, None, tail, current_end, raw) {
+                Ok(matched) if matched.end > current_end => {
+                    current_end = matched.end;
+                    current_node = context.arena.finish(
+                        RuleNodeKind::Rule { name },
+                        start,
+                        current_end,
+                        children_from,
+                    );
+                    continue 'grow;
+                }
+                Ok(_) => {
+                    context.arena.pending.truncate(children_from);
+                    break 'grow;
+                }
+                Err(failure) => {
+                    context.arena.pending.truncate(children_from);
+                    if failure.committed {
+                        return Err(ParseFailure {
+                            committed: false,
+                            ..failure
+                        });
                     }
                 }
             }
-            if tail_ok && tail_end > current_end {
-                current_end = tail_end;
-                current_node = context.arena.finish(
-                    RuleNodeKind::Rule { name },
-                    start,
-                    current_end,
-                    children_from,
-                );
-                grew = true;
-                break;
-            }
-            context.arena.pending.truncate(children_from);
         }
-        if !grew {
-            break;
-        }
+        break;
     }
     // Excluded-text check applies to the final matched span.
     if rule
@@ -1162,8 +1129,8 @@ fn match_expression<'g>(
         | RuleExpression::UntilLiteral(_) => {
             interpret_atom(context, lookup, params, expression, position, raw)
         }
-        RuleExpression::Sequence(_) => {
-            interpret_sequence(context, lookup, params, expression, position, raw)
+        RuleExpression::Sequence(items) => {
+            interpret_sequence(context, lookup, params, items, position, raw)
         }
         RuleExpression::Choice(_) => {
             interpret_choice(context, lookup, params, expression, position, raw)
@@ -1335,30 +1302,25 @@ fn interpret_sequence<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     lookup: RuleLookup<'_, 'g>,
     params: Bindings<'_, 'g>,
-    expression: &RuleExpression<'g>,
+    items: &[RuleExpression<'g>],
     position: usize,
     raw: bool,
 ) -> Result<ExpressionMatch, ParseFailure<'g>> {
-    match expression {
-        RuleExpression::Sequence(items) => {
-            let mut end = position;
-            let mut committed = false;
-            for item in items {
-                match interpret_expression(context, lookup, params, item, end, raw) {
-                    Ok(matched) => {
-                        committed |= matched.committed;
-                        end = matched.end;
-                    }
-                    Err(mut failure) => {
-                        failure.committed |= committed;
-                        return Err(failure);
-                    }
-                }
+    let mut end = position;
+    let mut committed = false;
+    for item in items {
+        match interpret_expression(context, lookup, params, item, end, raw) {
+            Ok(matched) => {
+                committed |= matched.committed;
+                end = matched.end;
             }
-            Ok(ExpressionMatch { end, committed })
+            Err(mut failure) => {
+                failure.committed |= committed;
+                return Err(failure);
+            }
         }
-        _ => unreachable!("expression dispatched to the matching interpreter"),
     }
+    Ok(ExpressionMatch { end, committed })
 }
 
 fn interpret_choice<'g>(

@@ -2804,3 +2804,36 @@ fn printing_preserves_grouping_and_prefix_precedence() {
         );
     }
 }
+
+#[test]
+fn inert_transforms_preserve_direct_left_recursion() {
+    for body in [
+        "lhs:expr `+` number | number => sum(lhs: lhs)",
+        "(lhs:expr `+` number => sum(lhs: lhs)) | number",
+    ] {
+        let grammar = alloc::format!("rule expr = {body}\nrule number = [0-9]");
+        let rules = parse_grammar_source(&grammar);
+        let tree = interpret_region(&rules, "expr", "1+2+3", 0).unwrap().root;
+        assert_eq!(tree.find_by_binding("lhs").unwrap().text, "1+2");
+    }
+}
+
+#[test]
+fn left_recursion_obeys_ordered_choice_and_committed_failures() {
+    let rules = parse_grammar_source("rule expr = [0-9] | expr `+` [0-9]");
+    assert!(interpret_region(&rules, "expr", "1+2", 0).is_err());
+
+    let rules = parse_grammar_source("rule expr = expr `+` [0-9] | ^`!` [0-9] | `!`");
+    assert!(interpret_region(&rules, "expr", "!", 0).is_err());
+
+    let rules = parse_grammar_source(
+        "rule root = expr | [0-9] `+`\nrule expr = expr ^`+` [0-9] | expr `+` | [0-9]",
+    );
+    let error = interpret_region(&rules, "expr", "1+", 20).unwrap_err();
+    assert_eq!(error.span, Span::new(22, 22));
+    let tree = interpret_region(&rules, "root", "1+", 0).unwrap().root;
+    assert!(
+        tree.find_rules("expr").is_empty(),
+        "the cut stays within expr"
+    );
+}
