@@ -94,6 +94,7 @@ fn run_lab_failure(args: &[&str]) -> String {
 
 fn run_lab_failure_with_env(args: &[&str], envs: &[(&str, &str)]) -> String {
     let mut command = Command::new(bin());
+    command.env_remove("INTERLOKO_DIAGNOSTIC_CATALOG");
     command.args(args);
     for (name, value) in envs {
         command.env(name, value);
@@ -138,6 +139,20 @@ fn diagnostics_can_use_pseudo_catalog() {
     assert!(stderr.contains("sem.unresolved-local"));
     assert!(stderr.contains("[ps] local not found: missing"));
     assert!(!stderr.contains("unresolved local `missing`"));
+}
+
+#[test]
+fn diagnostics_reject_unsupported_locales() {
+    let diagnostic = fixture("diagnostic_unknown_local.loko");
+    let path = diagnostic.to_str().unwrap();
+    let stderr = run_lab_failure_with_env(
+        &["dump", path, "--stage", "sem"],
+        &[("INTERLOKO_DIAGNOSTIC_LOCALE", "unknown")],
+    );
+    assert!(
+        stderr.contains("unsupported diagnostic locale `unknown`"),
+        "{stderr}"
+    );
 }
 
 #[test]

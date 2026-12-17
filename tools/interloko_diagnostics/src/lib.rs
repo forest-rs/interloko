@@ -44,6 +44,32 @@ impl DiagnosticCatalog {
         Ok(Self { catalog })
     }
 
+    /// Loads the catalog selected by the Interloko command-line environment.
+    ///
+    /// `INTERLOKO_DIAGNOSTIC_CATALOG` specifies a TOML file and takes precedence
+    /// over `INTERLOKO_DIAGNOSTIC_LOCALE` (`en` by default, or `pseudo`).
+    /// An invalid selection is an error, with no fallback to another catalog.
+    #[cfg(feature = "toml")]
+    pub fn from_env() -> Result<Self, DiagnosticCatalogError> {
+        use std::{env, fs, path::PathBuf};
+
+        if let Some(path) = env::var_os("INTERLOKO_DIAGNOSTIC_CATALOG") {
+            let path = PathBuf::from(path);
+            let source = fs::read_to_string(&path).map_err(|error| {
+                DiagnosticCatalogError::Read(format!("{}: {error}", path.display()))
+            })?;
+            return Self::from_toml_source(path.display().to_string(), &source);
+        }
+        let locale = env::var_os("INTERLOKO_DIAGNOSTIC_LOCALE").unwrap_or_else(|| "en".into());
+        match locale.to_str() {
+            Some("en") => Self::english(),
+            Some("pseudo") => Self::pseudo(),
+            _ => Err(DiagnosticCatalogError::UnsupportedLocale(
+                locale.to_string_lossy().into_owned(),
+            )),
+        }
+    }
+
     /// Compiles a diagnostic catalog from a MessageFormat resource TOML source.
     ///
     /// Message IDs should match [`DiagnosticCode::as_str`].
@@ -130,6 +156,10 @@ fn diagnostic_value(value: &DiagnosticArgValue) -> Value<'_> {
 /// Error returned when loading or initializing a diagnostic catalog fails.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DiagnosticCatalogError {
+    /// The requested built-in locale does not exist.
+    UnsupportedLocale(String),
+    /// The selected override file could not be read as UTF-8.
+    Read(String),
     /// The resource TOML adapter rejected the catalog source.
     ResourceToml(String),
     /// MessageFormat compilation rejected the catalog source.
@@ -143,6 +173,10 @@ pub enum DiagnosticCatalogError {
 impl fmt::Display for DiagnosticCatalogError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::UnsupportedLocale(locale) => {
+                write!(formatter, "unsupported diagnostic locale `{locale}`")
+            }
+            Self::Read(message) => write!(formatter, "failed to read {message}"),
             Self::ResourceToml(message) => {
                 write!(formatter, "diagnostic catalog resource error: {message}")
             }
