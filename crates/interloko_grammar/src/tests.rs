@@ -2671,3 +2671,89 @@ fn validation_does_not_resolve_an_inherited_reference_against_a_child() {
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].code().as_str(), "unknown-rule");
 }
+
+#[test]
+fn recovery_requires_the_first_item_for_plus_even_at_eof() {
+    let grammar = CompiledGrammar::compile(parse_grammar_source(
+        "rule many = item*\nrule some = item+\nrule item = [a-z]\n",
+    ));
+    for source in ["", "  // empty"] {
+        let report = interpret_region_recovering(&grammar, "some", source, 17);
+        let end = 17 + source.len();
+        assert_eq!(report.errors.len(), 1);
+        assert_eq!(report.errors[0].span, Span::new(end, end));
+        assert!(report.root.unwrap().children.is_empty());
+        assert!(
+            interpret_region_recovering(&grammar, "many", source, 17)
+                .errors
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn recovery_preserves_skipped_unicode_and_ignores_zero_width_resyncs() {
+    let grammar = CompiledGrammar::compile(parse_grammar_source(
+        "rule root = item*\nrule item = [0-9]?\n",
+    ));
+    let report = interpret_region_recovering(&grammar, "root", "  é🐾2", 10);
+    let children = report.root.unwrap().children;
+    assert_eq!(report.errors.len(), 1);
+    assert_eq!(children.len(), 2);
+    assert_eq!(children[0].role(), RuleNodeRole::RecoveryError);
+    assert_eq!(children[0].text, "é🐾");
+    assert_eq!(children[0].span, Span::new(12, 18));
+    assert_eq!(children[1].text, "2");
+}
+
+#[test]
+fn recovery_uses_the_root_authors_rules_and_entry_grammars_trivia() {
+    let parent = CompiledGrammar::compile(parse_grammar_source(
+        "rule root = item+\nrule item = [a] `!`\n",
+    ));
+    let grammar = CompiledGrammar::compile_with_parent(
+        parse_grammar_source("rule item := [b]\nrule trivia raw = [#]\n"),
+        &parent,
+    );
+    let report = interpret_region_recovering(&grammar, "root", "#a!#a;#a!", 30);
+    assert_eq!(report.errors.len(), 1);
+    assert_eq!(report.errors[0].span, Span::new(35, 36));
+    assert!(
+        report.errors[0]
+            .expected
+            .contains(&ExpectedFragment::Literal("!"))
+    );
+    let children = report.root.unwrap().children;
+    assert_eq!(children.len(), 3);
+    assert_eq!(children[0].text, "a!");
+    assert_eq!(children[2].text, "a!");
+}
+
+#[test]
+fn error_positions_are_bounded_utf8_offsets() {
+    let rules = parse_grammar_source("rule root = [0-9]");
+    let grammar = CompiledGrammar::compile(rules.clone());
+    for (position, expected) in [(1, Span::new(10, 12)), (99, Span::new(12, 12))] {
+        assert_eq!(
+            interpret_rule_error(&rules, "root", "é", position, 10).span,
+            expected
+        );
+        assert_eq!(
+            interpret_rule_error_compiled(&grammar, "root", "é", position, 10).span,
+            expected
+        );
+    }
+}
+
+#[test]
+fn recovery_preserves_raw_item_boundaries_and_nullable_first_matches() {
+    let grammar = CompiledGrammar::compile(parse_grammar_source(
+        "rule root = item+\nrule item raw = [a ]?\n",
+    ));
+    for input in ["", "a a "] {
+        let strict = interpret_region_compiled(&grammar, "root", input, 4).unwrap();
+        let recovered = interpret_region_recovering(&grammar, "root", input, 4);
+        assert!(recovered.errors.is_empty());
+        assert_eq!(recovered.root.unwrap().children, strict.root.children);
+    }
+}
