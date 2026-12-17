@@ -370,39 +370,36 @@ impl<'g> RuleExpression<'g> {
 
 impl fmt::Display for RuleExpression<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use Precedence::{Choice, Postfix, Prefix, Sequence, Transform};
         match self {
             Self::Rule(name) => formatter.write_str(name),
             Self::Literal(value) => write!(formatter, "`{value}`"),
             Self::CharacterClass(value) => write!(formatter, "[{value}]"),
             Self::UntilLiteral(value) => write!(formatter, "until(`{value}`)"),
-            Self::Sequence(items) => {
+            Self::Sequence(items) | Self::Choice(items) => {
+                let (separator, parent) = if matches!(self, Self::Choice(_)) {
+                    (" | ", Choice)
+                } else {
+                    (" ", Sequence)
+                };
                 for (index, item) in items.iter().enumerate() {
                     if index > 0 {
-                        formatter.write_str(" ")?;
+                        formatter.write_str(separator)?;
                     }
-                    write!(formatter, "{}", GroupedRuleExpression(item))?;
+                    write!(formatter, "{}", Grouped(item, parent))?;
                 }
                 Ok(())
             }
-            Self::Choice(items) => {
-                for (index, item) in items.iter().enumerate() {
-                    if index > 0 {
-                        formatter.write_str(" | ")?;
-                    }
-                    write!(formatter, "{item}")?;
-                }
-                Ok(())
+            Self::Optional(item) => write!(formatter, "{}?", Grouped(item, Postfix)),
+            Self::OneOrMore(item) => write!(formatter, "{}+", Grouped(item, Postfix)),
+            Self::ZeroOrMore(item) => write!(formatter, "{}*", Grouped(item, Postfix)),
+            Self::Transform { input, output } => {
+                write!(formatter, "{} => {output}", Grouped(input, Transform))
             }
-            Self::Optional(item) => write!(formatter, "{}?", GroupedRuleExpression(item)),
-            Self::OneOrMore(item) => write!(formatter, "{}+", GroupedRuleExpression(item)),
-            Self::ZeroOrMore(item) => write!(formatter, "{}*", GroupedRuleExpression(item)),
-            Self::Transform { input, output } => write!(formatter, "{input} => {output}"),
-            Self::And(item) => write!(formatter, "&{}", GroupedRuleExpression(item)),
-            Self::Not(item) => write!(formatter, "!{}", GroupedRuleExpression(item)),
-            Self::Cut(item) => write!(formatter, "^{}", GroupedRuleExpression(item)),
-            Self::Named { name, inner } => {
-                write!(formatter, "{name}:{}", GroupedRuleExpression(inner))
-            }
+            Self::And(item) => write!(formatter, "&{}", Grouped(item, Prefix)),
+            Self::Not(item) => write!(formatter, "!{}", Grouped(item, Prefix)),
+            Self::Cut(item) => write!(formatter, "^{}", Grouped(item, Prefix)),
+            Self::Named { name, inner } => write!(formatter, "{name}:{}", Grouped(inner, Prefix)),
             Self::Apply { rule, args } => {
                 formatter.write_str(rule)?;
                 formatter.write_str("<")?;
@@ -487,15 +484,36 @@ fn collapse_expression<'g>(expression: RuleExpression<'g>) -> RuleExpression<'g>
     }
 }
 
-struct GroupedRuleExpression<'a, 'g>(&'a RuleExpression<'g>);
+/// From weakest to strongest, following the grammar source parser.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Precedence {
+    Transform,
+    Choice,
+    Sequence,
+    Prefix,
+    Postfix,
+    Atom,
+}
 
-impl fmt::Display for GroupedRuleExpression<'_, '_> {
+struct Grouped<'a, 'g>(&'a RuleExpression<'g>, Precedence);
+
+impl fmt::Display for Grouped<'_, '_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            RuleExpression::Choice(_) | RuleExpression::Transform { .. } => {
-                write!(formatter, "({})", self.0)
-            }
-            expression => write!(formatter, "{expression}"),
+        use RuleExpression as Expr;
+        let precedence = match self.0 {
+            Expr::Transform { .. } => Precedence::Transform,
+            Expr::Choice(_) => Precedence::Choice,
+            Expr::Sequence(_) => Precedence::Sequence,
+            Expr::And(_) | Expr::Not(_) | Expr::Cut(_) | Expr::Named { .. } => Precedence::Prefix,
+            Expr::Optional(_) | Expr::OneOrMore(_) | Expr::ZeroOrMore(_) => Precedence::Postfix,
+            _ => Precedence::Atom,
+        };
+        // Nested choices must retain their own cut scopes. Preserve sequence
+        // and transform boundaries for callers inspecting the expression tree.
+        if precedence < self.1 || (precedence == self.1 && precedence <= Precedence::Sequence) {
+            write!(formatter, "({})", self.0)
+        } else {
+            self.0.fmt(formatter)
         }
     }
 }

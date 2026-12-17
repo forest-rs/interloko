@@ -2757,3 +2757,50 @@ fn recovery_preserves_raw_item_boundaries_and_nullable_first_matches() {
         assert_eq!(recovered.root.unwrap().children, strict.root.children);
     }
 }
+
+#[test]
+fn class_contents_never_split_grammar_expressions() {
+    for (expression, input) in [
+        ("[|]", "|"),
+        ("[=>]", ">"),
+        ("[<] [>]", "<>"),
+        ("[(] | [)]", "("),
+        (r"[\] |]", "|"),
+        ("[\u{60}|]", "|"),
+        ("pair<[,], [|]>", ",|"),
+        ("pair<[<], [>]>", "<>"),
+    ] {
+        let grammar = alloc::format!("rule root = {expression}\nrule pair<a, b> = a b\n");
+        let (rules, diagnostics) = parse_grammar_source_with_diagnostics(&grammar);
+        assert!(diagnostics.is_empty(), "{expression}: {diagnostics:?}");
+        assert!(
+            interpret_region(&rules, "root", input, 0).is_ok(),
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn printing_preserves_grouping_and_prefix_precedence() {
+    for input in [
+        "(`a` `b`)*",
+        "!(`a` `b`)",
+        "pair:(a b)",
+        "(^item)?",
+        "(&item)*",
+        "(lhs:name)+",
+        "a (b c)",
+        "(a | b) | c",
+        "a | (b => token)",
+        "((a b)? | c)+",
+        "list<(`a` `b`)+, [,]>",
+    ] {
+        let expression = parse_rule_expression(input);
+        let displayed = alloc::format!("{expression}");
+        assert_eq!(
+            parse_rule_expression(&displayed),
+            expression,
+            "{input} printed as {displayed}"
+        );
+    }
+}
