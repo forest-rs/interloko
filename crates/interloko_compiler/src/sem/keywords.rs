@@ -76,7 +76,7 @@ use crate::diagnostic::{Diagnostic, DiagnosticArg, DiagnosticCode};
 use crate::identity::{AstNodeId, DefinitionId, DefinitionKind, SourceFileId};
 use crate::syntax::Span;
 
-use super::CollectionFunction;
+use super::{CollectionFunction, duplicate_local};
 
 /// The name of the kernel constant a keyword declared without a default
 /// takes when a call does not pass it.
@@ -345,10 +345,8 @@ pub fn desugar<'a>(module: &'a ast::Module, host_functions: &[&str]) -> Desugare
                     .iter()
                     .any(|earlier| earlier.name == keyword.name)
             {
-                out.diagnostics.push(
-                    Diagnostic::error(keyword.span, DiagnosticCode::DuplicateLocal)
-                        .with_arg(DiagnosticArg::text("name", keyword.name.clone())),
-                );
+                out.diagnostics
+                    .push(duplicate_local(&keyword.name, keyword.span));
             }
             let ty = keyword_type(keyword);
             let default = keyword_default(
@@ -405,10 +403,8 @@ pub fn desugar<'a>(module: &'a ast::Module, host_functions: &[&str]) -> Desugare
                 .iter()
                 .any(|earlier| earlier.name == keyword.name)
             {
-                out.diagnostics.push(
-                    Diagnostic::error(keyword.span, DiagnosticCode::DuplicateLocal)
-                        .with_arg(DiagnosticArg::text("name", keyword.name.clone())),
-                );
+                out.diagnostics
+                    .push(duplicate_local(&keyword.name, keyword.span));
                 continue;
             }
             if !declared.iter().any(|known| known.name == keyword.name) {

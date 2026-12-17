@@ -135,6 +135,10 @@ For rendering errors, match `MissingArgument { code, name }` and
 `FormatDiagnostics` and `Format` variants. Strict rendering reports the first
 formatting diagnostic and discards partial output.
 
+Custom catalogs and diagnostic consumers should read `local` for every
+`sem.duplicate-local` diagnostic. Duplicate method parameters and repeated
+generic or method keywords previously supplied `name` instead.
+
 Artifact identity must stay language-neutral. Fingerprints and cache keys mix
 diagnostic codes, spans, labels, and args, but not rendered catalog output.
 That keeps incremental reuse stable when a user switches from `en` to

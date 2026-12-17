@@ -1,5 +1,6 @@
 // expect: diagnostic code sem.duplicate-local
 // expect: diagnostics 1
+// expect: diagnostic contains duplicate local `k`
 // A method binds each keyword once.
 
 define generic g (s, #key k) => <integer>;

@@ -571,10 +571,8 @@ impl Lowering {
         let mut locals = Vec::with_capacity(methods.len());
         for method in methods {
             if ctx.find_local(&method.name).is_some() {
-                ctx.diagnostics.push(
-                    Diagnostic::error(method.span, DiagnosticCode::DuplicateLocal)
-                        .with_arg(DiagnosticArg::text("local", method.name.clone())),
-                );
+                ctx.diagnostics
+                    .push(duplicate_local(&method.name, method.span));
             }
             let signature = self.declared_method_signature(&method.function);
             let local = ctx.add_local(
@@ -737,10 +735,9 @@ impl Lowering {
         let mut param_ranges = Vec::new();
         for (index, param) in params.iter().enumerate() {
             if closure_ctx.find_local(&param.name).is_some() {
-                closure_ctx.diagnostics.push(
-                    Diagnostic::error(param.span, DiagnosticCode::DuplicateLocal)
-                        .with_arg(DiagnosticArg::text("local", param.name.clone())),
-                );
+                closure_ctx
+                    .diagnostics
+                    .push(duplicate_local(&param.name, param.span));
             }
             // An unwritten type is the expected parameter's, or `<object>`.
             let resolved = match (param.type_annotation.as_ref(), expected) {
@@ -773,10 +770,9 @@ impl Lowering {
         // A `#rest` parameter is the last, a `<vector>` the call makes.
         if let Some(rest) = rest {
             if closure_ctx.find_local(&rest.name).is_some() {
-                closure_ctx.diagnostics.push(
-                    Diagnostic::error(rest.span, DiagnosticCode::DuplicateLocal)
-                        .with_arg(DiagnosticArg::text("local", rest.name.clone())),
-                );
+                closure_ctx
+                    .diagnostics
+                    .push(duplicate_local(&rest.name, rest.span));
             }
             let kind = self.rest_param_type().kind;
             param_kinds.push(kind);
