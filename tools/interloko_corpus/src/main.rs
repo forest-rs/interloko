@@ -49,10 +49,12 @@ fn check_command(root: Option<&str>) -> Result<Outcome> {
     let mut passed = 0_usize;
     let mut failed = 0_usize;
 
-    let catalog = DiagnosticCatalog::english().map_err(CorpusError::DiagnosticCatalog)?;
-    let mut renderer = catalog.renderer().map_err(CorpusError::DiagnosticCatalog)?;
+    let english = DiagnosticCatalog::english().map_err(CorpusError::DiagnosticCatalog)?;
+    let pseudo = DiagnosticCatalog::pseudo().map_err(CorpusError::DiagnosticCatalog)?;
+    let mut english = english.renderer().map_err(CorpusError::DiagnosticCatalog)?;
+    let mut pseudo = pseudo.renderer().map_err(CorpusError::DiagnosticCatalog)?;
     for case in &cases {
-        let failures = check_case(case, &mut renderer);
+        let failures = check_case(case, &mut english, &mut pseudo);
         if failures.is_empty() {
             passed += 1;
             println!("ok {}", case.display_path);
@@ -658,7 +660,11 @@ fn parse_expectation(path: &Path, line: usize, input: &str) -> Result<Expectatio
     Err(invalid_header(path, line, "unknown expectation"))
 }
 
-fn check_case(case: &Case, renderer: &mut DiagnosticRenderer<'_>) -> Vec<String> {
+fn check_case(
+    case: &Case,
+    english: &mut DiagnosticRenderer<'_>,
+    pseudo: &mut DiagnosticRenderer<'_>,
+) -> Vec<String> {
     let mode = if case.expectations.iter().any(|expectation| {
         matches!(
             expectation,
@@ -674,6 +680,19 @@ fn check_case(case: &Case, renderer: &mut DiagnosticRenderer<'_>) -> Vec<String>
     };
     let artifacts = compile_case(case, mode);
     let mut failures = Vec::new();
+
+    // Code-only expectations still exercise the arguments supplied by the
+    // compiler. Keep English text for any substring checks in this case.
+    let mut messages = Vec::with_capacity(artifacts.diagnostics.len());
+    for diagnostic in &artifacts.diagnostics {
+        match english.render(diagnostic) {
+            Ok(message) => messages.push(message),
+            Err(error) => failures.push(format!("English catalog: {error}")),
+        }
+        if let Err(error) = pseudo.render(diagnostic) {
+            failures.push(format!("pseudo catalog: {error}"));
+        }
+    }
 
     for expectation in &case.expectations {
         match expectation {
@@ -731,23 +750,7 @@ fn check_case(case: &Case, renderer: &mut DiagnosticRenderer<'_>) -> Vec<String>
                 }
             }
             Expectation::DiagnosticContains(text) => {
-                let mut found = false;
-                for diagnostic in &artifacts.diagnostics {
-                    match renderer.render(diagnostic) {
-                        Ok(rendered) if rendered.contains(text) => {
-                            found = true;
-                            break;
-                        }
-                        Ok(_) => {}
-                        Err(error) => {
-                            failures.push(format!(
-                                "failed to render diagnostic `{}`: {error}",
-                                diagnostic.code
-                            ));
-                        }
-                    }
-                }
-                if !found {
+                if !messages.iter().any(|message| message.contains(text)) {
                     failures.push(format!("expected diagnostic containing `{text}`"));
                 }
             }
