@@ -504,7 +504,7 @@ impl<'catalog> Repl<'catalog> {
             stderr,
             "{} {}",
             self.style.error_label("runtime error:"),
-            error
+            self.renderer.render_call_error(error)?
         )?;
         Ok(())
     }
@@ -649,12 +649,7 @@ impl<'catalog> Repl<'catalog> {
 
         match self.run_turn(&artifacts, SCRATCH_FUNCTION, source, stdout, stderr)? {
             Ok(outcome) => writeln!(stdout, "{}", self.style.value(&outcome.value))?,
-            Err(error) => writeln!(
-                stderr,
-                "{} {}",
-                self.style.error_label("runtime error:"),
-                error
-            )?,
+            Err(error) => self.report_call_error(SCRATCH_FUNCTION, &error, stderr)?,
         }
         Ok(())
     }

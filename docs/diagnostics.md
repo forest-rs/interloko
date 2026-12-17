@@ -139,8 +139,9 @@ for diagnostic in diagnostics {
 }
 ```
 
-Environment selection can return `DiagnosticCatalogError::Read` or
-`DiagnosticCatalogError::UnsupportedLocale`.
+Environment selection can return `DiagnosticCatalogError::Read`,
+`DiagnosticCatalogError::UnsupportedLocale` or
+`DiagnosticCatalogError::InvalidFormatLocale`.
 Catalog verification can return `DiagnosticCatalogError::Load` and formatter
 initialization can return `DiagnosticCatalogError::Formatter`.
 For rendering errors, match `MissingArgument { code, name }` and
@@ -279,6 +280,23 @@ on. Two kinds of error, one that blocks and one that does not, would make
 no errors (refuted checks are warnings), so code written without opting in
 to strictness or an error-severity policy is unaffected.
 
+## Runtime rendering
+
+Use `DiagnosticRenderer::render_runtime` for a session result and
+`render_call_error` for a failed direct call. Lab and the REPL keep successful
+values in source form. Embedding errors with no runtime diagnostic retain
+their existing display text. Trace dumps and the machine-readable data in
+HTML reports remain independent of the selected catalog.
+
+Custom catalogs should provide the `runtime.*` entries used by their programs.
+For `runtime.unhandled-condition`, the renderer supplies `class`, `has_report`
+(`yes` or `no`) and `report`. The catalog controls how the report is joined
+to the condition. A report is itself a message with a `code` argument and
+the type error, dispatch or constant-cycle details. Program-defined codes
+remain data. For example, an unknown type error uses `type-error.custom`.
+Loko-specific traps use `trap.*` entries for the explanation and preserve the
+VM details. Host-provided failure text passes through as data.
+
 ## Runtime Type Errors
 
 A runtime check that fails does not trap. It signals a `<type-error>`
@@ -390,9 +408,9 @@ The corpus runner supports both forms:
 // expect: diagnostic contains unresolved local `missing`
 ```
 
-The runner renders every compiler diagnostic, including labels and notes,
-through both built-in catalogs, even for a case that checks only codes or counts. This catches missing
-arguments in real compiler output. Code expectations are preferred for
+The runner renders compiler diagnostics, labels, notes and runtime outcomes
+through both built-in catalogs, even for cases that check only codes or counts.
+This catches missing arguments in real compiler output. Code expectations are preferred for
 behavior. String expectations check the English rendering. A run's outcome is
 matched by its code too, as in `// expect: runtime code type-error.overflow`,
 and `// expect: run blocked` says compile errors keep `main` from running.

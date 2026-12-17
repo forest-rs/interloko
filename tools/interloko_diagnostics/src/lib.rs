@@ -16,6 +16,7 @@ use message_format::{Catalog, MessageFormatter};
 
 #[cfg(feature = "toml")]
 mod resource;
+mod runtime;
 
 /// Built-in English diagnostic catalog source.
 pub const ENGLISH_CATALOG_TOML: &str = include_str!("../diagnostics/en.mf2.toml");

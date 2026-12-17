@@ -132,17 +132,11 @@ fn command_run(args: &[String], codegen: CodegenPolicy) -> Result<()> {
     let (file, trace) = run_args(args)?;
     let artifacts = compile_path(file, trace.runtime_mode(), codegen)?;
     print_diagnostics(&artifacts.diagnostics)?;
-    match &artifacts.runtime_result {
-        Some(RuntimeResult::Returned(value)) => {
-            println!("{value}");
-            if trace.enabled {
-                print!("{}", artifacts.dump_execution_trace());
-            }
-            Ok(())
-        }
-        Some(result) => Err(LabError::Runtime(result.to_string())),
-        None => Err(missing_runtime_error(&artifacts)),
+    print_runtime_result(&artifacts)?;
+    if trace.enabled {
+        print!("{}", artifacts.dump_execution_trace());
     }
+    Ok(())
 }
 
 fn command_trace(args: &[String], codegen: CodegenPolicy) -> Result<()> {
@@ -1496,7 +1490,15 @@ fn print_runtime_result(artifacts: &SessionArtifacts) -> Result<()> {
             println!("{value}");
             Ok(())
         }
-        Some(result) => Err(LabError::Runtime(result.to_string())),
+        Some(result) => {
+            let catalog = DiagnosticCatalog::from_env().map_err(LabError::DiagnosticCatalog)?;
+            let mut renderer = catalog.renderer().map_err(LabError::DiagnosticCatalog)?;
+            Err(LabError::Runtime(
+                renderer
+                    .render_runtime(result)
+                    .map_err(LabError::DiagnosticRender)?,
+            ))
+        }
         None => Err(missing_runtime_error(artifacts)),
     }
 }
