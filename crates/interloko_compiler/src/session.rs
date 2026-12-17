@@ -2,9 +2,9 @@
 //!
 //! The session layer owns source-file identity, per-stage artifact snapshots,
 //! stable artifact-key reporting, dumps, edit comparisons, and the retained
-//! revision-checked [`Session`] boundary. It explicitly does not own language
-//! semantics, lowering rules, runtime object storage, or `execution_tape`
-//! bytecode internals.
+//! revision-checked [`crate::session::Session`] boundary. It explicitly
+//! does not own language semantics, lowering rules, runtime object storage, or
+//! `execution_tape` bytecode internals.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
