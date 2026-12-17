@@ -79,6 +79,11 @@ fn reserved_name(name: &str, span: Span) -> Diagnostic {
         .with_arg(DiagnosticArg::text("name", name.to_string()))
 }
 
+fn duplicate_local(name: &str, span: Span) -> Diagnostic {
+    Diagnostic::error(span, DiagnosticCode::DuplicateLocal)
+        .with_arg(DiagnosticArg::text("local", name))
+}
+
 /// Durable direct function identifier within a semantic module.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct FunctionId(
@@ -5070,10 +5075,8 @@ impl Lowering {
         let mut specializers = Vec::new();
         for (index, param) in method.params.iter().enumerate() {
             if ctx.find_local(&param.name).is_some() {
-                ctx.diagnostics.push(
-                    Diagnostic::error(param.span, DiagnosticCode::DuplicateLocal)
-                        .with_arg(DiagnosticArg::text("name", param.name.clone())),
-                );
+                ctx.diagnostics
+                    .push(duplicate_local(&param.name, param.span));
             }
             let generic_kind = generic_symbol
                 .as_ref()
@@ -5315,10 +5318,8 @@ impl Lowering {
             .enumerate()
         {
             if ctx.find_local(&param.name).is_some() {
-                ctx.diagnostics.push(
-                    Diagnostic::error(param.span, DiagnosticCode::DuplicateLocal)
-                        .with_arg(DiagnosticArg::text("local", param.name.clone())),
-                );
+                ctx.diagnostics
+                    .push(duplicate_local(&param.name, param.span));
             }
             let kind = symbol
                 .as_ref()
@@ -5610,10 +5611,8 @@ impl Lowering {
                         };
                     let value = self.limit_value(value, local_kind, range);
                     if ctx.find_local(&binding.name).is_some() {
-                        ctx.diagnostics.push(
-                            Diagnostic::error(binding.span, DiagnosticCode::DuplicateLocal)
-                                .with_arg(DiagnosticArg::text("local", binding.name.clone())),
-                        );
+                        ctx.diagnostics
+                            .push(duplicate_local(&binding.name, binding.span));
                     }
                     let id = ctx.add_local(
                         self.local_definition(binding.definition, &binding.name),
@@ -5673,10 +5672,8 @@ impl Lowering {
                     let mut local_ids = Vec::with_capacity(bindings.len());
                     for (index, binding) in bindings.iter().enumerate() {
                         if ctx.find_local(&binding.name).is_some() {
-                            ctx.diagnostics.push(
-                                Diagnostic::error(binding.span, DiagnosticCode::DuplicateLocal)
-                                    .with_arg(DiagnosticArg::text("local", binding.name.clone())),
-                            );
+                            ctx.diagnostics
+                                .push(duplicate_local(&binding.name, binding.span));
                         }
                         let expected_type = expected_kinds.get(index).cloned().flatten();
                         let expected_kind = expected_type.as_ref().map(|resolved| resolved.kind);

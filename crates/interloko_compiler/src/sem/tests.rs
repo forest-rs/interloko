@@ -465,6 +465,22 @@ fn has_diagnostic(module: &Module, code: DiagnosticCode, args: &[(&str, &str)]) 
     })
 }
 
+#[test]
+fn duplicate_generic_and_method_parameters_identify_the_local() {
+    for source in [
+        "define generic g(s, #key k, k);",
+        "define generic g(s, #key k);\ndefine method g(s :: <integer>, #key k, k) s end;",
+        "define generic g(a, b);\ndefine method g(k :: <integer>, k :: <integer>) k end;",
+    ] {
+        let module = lower_source(source);
+        assert!(
+            has_diagnostic(&module, DiagnosticCode::DuplicateLocal, &[("local", "k")]),
+            "{source}: {:?}",
+            module.diagnostics
+        );
+    }
+}
+
 fn class_id(module: &Module, name: &str) -> ClassId {
     class(module, name).id
 }

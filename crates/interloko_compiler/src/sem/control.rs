@@ -775,10 +775,8 @@ impl Lowering {
         let scope_start = ctx.scope_start();
         let condition_local = restart.condition_name.as_ref().map(|name| {
             if ctx.find_local(name).is_some() {
-                ctx.diagnostics.push(
-                    Diagnostic::error(restart.condition_span, DiagnosticCode::DuplicateLocal)
-                        .with_arg(DiagnosticArg::text("local", name.clone())),
-                );
+                ctx.diagnostics
+                    .push(duplicate_local(name, restart.condition_span));
             }
             ctx.add_local(
                 self.restart_condition_definition(restart, name),
@@ -895,10 +893,7 @@ impl Lowering {
             let result_kinds =
                 expected_results.map_or_else(|| vec![ValueKind::Any], <[ValueKind]>::to_vec);
             if ctx.find_local(&exit.name).is_some() {
-                ctx.diagnostics.push(
-                    Diagnostic::error(exit.span, DiagnosticCode::DuplicateLocal)
-                        .with_arg(DiagnosticArg::text("local", exit.name.clone())),
-                );
+                ctx.diagnostics.push(duplicate_local(&exit.name, exit.span));
             }
             let definition = DefinitionId::new(
                 self.source_file,
