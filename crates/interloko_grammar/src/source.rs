@@ -76,8 +76,9 @@ pub fn parse_grammar_source_full(source: &str) -> ParsedGrammarSource<'_> {
 /// Parses grammar source and returns rules alongside structural diagnostics.
 ///
 /// Diagnostics are stable, code-tagged structural reports for malformed lines:
-/// missing `rule` keyword, missing `=`, empty name, empty body, or duplicate
-/// rule names. The first occurrence of a duplicate name wins (matching the
+/// missing `rule` keyword or `=`, empty names or bodies, invalid parameters,
+/// malformed expressions and action descriptors, or duplicate rule names.
+/// The first occurrence of a duplicate name wins (matching the
 /// existing first-wins lookup semantics); subsequent duplicates are reported
 /// and skipped. Empty lines, comments, the `grammar` header, and the trailing
 /// `end` are not reported.
@@ -162,6 +163,17 @@ fn parse_grammar_source_inner(
             ));
             continue;
         };
+        if params
+            .iter()
+            .enumerate()
+            .any(|(i, param)| !valid_name(param) || params[..i].contains(param))
+        {
+            diagnostics.push(GrammarSourceDiagnostic::new(
+                trimmed_span,
+                GrammarSourceDiagnosticCode::InvalidParameters,
+            ));
+            continue;
+        }
         let Some((trivia, annotations)) = parse_rule_modifiers(modifier_remainder) else {
             diagnostics.push(GrammarSourceDiagnostic::new(
                 trimmed_span,
@@ -185,6 +197,10 @@ fn parse_grammar_source_inner(
             continue;
         }
         let parsed = parse_rule_expression(expression);
+        if let Some(code) = expression_error(&parsed) {
+            diagnostics.push(GrammarSourceDiagnostic::new(trimmed_span, code));
+            continue;
+        }
         let action = match &parsed {
             RuleExpression::Transform {
                 output: TransformOutput::Action(action),
@@ -210,6 +226,29 @@ fn parse_grammar_source_inner(
         lookup.validate_references(rule, false, &mut diagnostics);
     }
     (rules, diagnostics, header)
+}
+
+// The standalone expression parser is infallible. Check its fallback
+// references and transform symbols before accepting a source declaration.
+fn expression_error(expression: &RuleExpression<'_>) -> Option<GrammarSourceDiagnosticCode> {
+    use GrammarSourceDiagnosticCode as Code;
+    let mut error = None;
+    expression.visit(&mut |expr| match expr {
+        RuleExpression::Rule(name) if !valid_name(name) => {
+            error.get_or_insert(Code::InvalidExpression);
+        }
+        RuleExpression::Sequence(items) if items.is_empty() => {
+            error.get_or_insert(Code::InvalidExpression);
+        }
+        RuleExpression::Transform {
+            output: TransformOutput::Symbol(symbol),
+            ..
+        } if symbol.is_empty() || symbol.contains(['(', ')']) => {
+            error.get_or_insert(Code::InvalidAction);
+        }
+        _ => {}
+    });
+    error
 }
 
 fn split_rule_definition(input: &str) -> Option<(&str, RuleDefinitionKind, &str)> {
@@ -312,13 +351,13 @@ fn parse_rule_annotation(input: &str) -> Option<RuleAnnotation<'_>> {
         Some((name, value)) => (name.trim(), Some(value.trim())),
         None => (body.trim(), None),
     };
-    if !valid_annotation_name(name) || value.is_some_and(str::is_empty) {
+    if !valid_name(name) || value.is_some_and(str::is_empty) {
         return None;
     }
     Some(RuleAnnotation::new(name, value))
 }
 
-fn valid_annotation_name(name: &str) -> bool {
+fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.chars().all(is_named_binding_char)
 }
 
@@ -373,7 +412,8 @@ fn parse_transform_output<'g>(output: &'g str, bindings: &[&'g str]) -> Transfor
 
 /// Parses an action descriptor.
 ///
-/// Returns `None` when the input is not shaped like `name(arg: value, ...)`.
+/// Returns `None` when the input is not shaped like `name(arg: value, ...)`
+/// or any field is malformed, including inside nested calls and records.
 /// [`parse_grammar_source`] calls this for transform output after `=>`.
 #[must_use]
 pub fn parse_grammar_action(output: &str) -> Option<GrammarAction<'_>> {
@@ -392,86 +432,82 @@ pub fn parse_grammar_action_with_bindings<'g>(
     let trimmed = output.trim();
     let (name, args) = trimmed.split_once('(')?;
     let args = args.strip_suffix(')')?;
+    if !valid_name(name.trim()) {
+        return None;
+    }
     Some(GrammarAction::new(
         name.trim(),
-        split_action_args(args)
-            .into_iter()
-            .filter_map(|arg| parse_grammar_action_arg(arg, bindings))
-            .collect(),
+        parse_action_fields(args, bindings)?,
     ))
 }
 
-fn parse_grammar_action_arg<'g>(
-    arg: &'g str,
+fn parse_action_fields<'g>(
+    input: &'g str,
     bindings: &[&'g str],
-) -> Option<GrammarActionArg<'g>> {
-    let (name, value) = arg.split_once(':')?;
-    Some(GrammarActionArg::new(
-        name.trim(),
-        parse_grammar_action_term(value.trim(), bindings),
-    ))
+) -> Option<Vec<GrammarActionArg<'g>>> {
+    split_action_args(input)?
+        .into_iter()
+        .map(|arg| {
+            let (name, value) = arg.split_once(':')?;
+            if !valid_name(name.trim()) {
+                return None;
+            }
+            Some(GrammarActionArg::new(
+                name.trim(),
+                parse_grammar_action_term(value.trim(), bindings)?,
+            ))
+        })
+        .collect()
 }
 
-fn parse_grammar_action_term<'g>(value: &'g str, bindings: &[&'g str]) -> GrammarActionTerm<'g> {
-    let trimmed = value.trim();
-    if trimmed == "true" {
-        return GrammarActionTerm::Bool(true);
+fn parse_grammar_action_term<'g>(
+    trimmed: &'g str,
+    bindings: &[&'g str],
+) -> Option<GrammarActionTerm<'g>> {
+    use GrammarActionTerm as Term;
+    if trimmed == "true" || trimmed == "false" {
+        return Some(Term::Bool(trimmed == "true"));
     }
-    if trimmed == "false" {
-        return GrammarActionTerm::Bool(false);
-    }
-    if let Some(inner) = trimmed
-        .strip_prefix('"')
-        .and_then(|inner| inner.strip_suffix('"'))
-        .or_else(|| {
-            trimmed
-                .strip_prefix('`')
-                .and_then(|inner| inner.strip_suffix('`'))
-        })
-    {
-        return GrammarActionTerm::Literal(inner);
+    for quote in ['"', '`'] {
+        if let Some(inner) = trimmed.strip_prefix(quote) {
+            return Some(Term::Literal(inner.strip_suffix(quote)?));
+        }
     }
     if let Ok(integer) = trimmed.parse::<i64>() {
-        return GrammarActionTerm::Integer(integer);
+        return Some(Term::Integer(integer));
     }
-    if let Some(inner) = trimmed
-        .strip_prefix('[')
-        .and_then(|inner| inner.strip_suffix(']'))
-    {
-        return GrammarActionTerm::List(
-            split_action_args(inner)
-                .into_iter()
-                .map(|item| parse_grammar_action_term(item, bindings))
-                .collect(),
-        );
+    if let Some(inner) = trimmed.strip_prefix('[') {
+        let items = split_action_args(inner.strip_suffix(']')?)?
+            .into_iter()
+            .map(|item| parse_grammar_action_term(item, bindings))
+            .collect::<Option<_>>()?;
+        return Some(Term::List(items));
     }
-    if let Some(inner) = trimmed
-        .strip_prefix('{')
-        .and_then(|inner| inner.strip_suffix('}'))
-    {
-        return GrammarActionTerm::Record(
-            split_action_args(inner)
-                .into_iter()
-                .filter_map(|arg| parse_grammar_action_arg(arg, bindings))
-                .collect(),
-        );
+    if let Some(inner) = trimmed.strip_prefix('{') {
+        return Some(Term::Record(parse_action_fields(
+            inner.strip_suffix('}')?,
+            bindings,
+        )?));
     }
-    if trimmed.ends_with(')')
-        && trimmed.contains('(')
-        && let Some(action) = parse_grammar_action_with_bindings(trimmed, bindings)
-    {
-        return GrammarActionTerm::Call(Box::new(action));
+    if trimmed.contains('(') {
+        return Some(Term::Call(Box::new(parse_grammar_action_with_bindings(
+            trimmed, bindings,
+        )?)));
     }
     if let Some(rule) = trimmed.strip_suffix('*') {
-        return GrammarActionTerm::CaptureAll { rule: rule.trim() };
+        let rule = rule.trim();
+        return valid_name(rule).then_some(Term::CaptureAll { rule });
     }
     if bindings.contains(&trimmed) {
-        return GrammarActionTerm::CaptureByName { name: trimmed };
+        return Some(Term::CaptureByName { name: trimmed });
     }
-    GrammarActionTerm::Capture { rule: trimmed }
+    valid_name(trimmed).then_some(Term::Capture { rule: trimmed })
 }
 
-fn split_action_args(input: &str) -> Vec<&str> {
+fn split_action_args(input: &str) -> Option<Vec<&str>> {
+    if input.trim().is_empty() {
+        return Some(Vec::new());
+    }
     let mut parts = Vec::new();
     let mut start = 0;
     let mut in_string = false;
@@ -502,7 +538,16 @@ fn split_action_args(input: &str) -> Vec<&str> {
         }
     }
     parts.push(input[start..].trim());
-    parts.into_iter().filter(|part| !part.is_empty()).collect()
+    if in_string
+        || in_literal
+        || paren_depth != 0
+        || bracket_depth != 0
+        || brace_depth != 0
+        || parts.iter().any(|part| part.is_empty())
+    {
+        return None;
+    }
+    Some(parts)
 }
 
 /// Recognizes a `name:rest` binding prefix on a rule term.
@@ -665,11 +710,7 @@ fn extract_rule_name_header(name: &str) -> Option<(&str, Vec<&str>, &str)> {
         let end_index = end_index?;
         let params_body = &inside[..end_index];
         let after = inside[end_index + 1..].trim_start();
-        let params: Vec<&str> = params_body
-            .split(',')
-            .map(str::trim)
-            .filter(|param| !param.is_empty())
-            .collect();
+        let params: Vec<&str> = params_body.split(',').map(str::trim).collect();
         Some((base, params, after))
     } else {
         Some((base, Vec::new(), rest))
@@ -702,6 +743,9 @@ fn parse_apply_term(input: &str) -> Option<(&str, Vec<RuleExpression<'_>>)> {
     let name = &trimmed[..name_end];
     // Strip the closing `>` (the final byte) and the opening `<`.
     let body = &trimmed[name_end + 1..trimmed.len() - 1];
+    if body.trim().is_empty() {
+        return Some((name, Vec::new()));
+    }
     let args = split_top_level(body, ',')
         .into_iter()
         .map(parse_rule_expression)
@@ -747,27 +791,27 @@ fn top_level_chars(input: &str) -> impl Iterator<Item = (usize, char)> + '_ {
 }
 
 fn split_top_level(input: &str, delimiter: char) -> Vec<&str> {
-    split_on(input, |ch| ch == delimiter)
+    split_on(input, |ch| ch == delimiter, true)
 }
 
 fn split_whitespace_top_level(input: &str) -> Vec<&str> {
-    split_on(input, char::is_whitespace)
+    split_on(input, char::is_whitespace, false)
 }
 
-fn split_on(input: &str, separator: impl Fn(char) -> bool) -> Vec<&str> {
+fn split_on(input: &str, separator: impl Fn(char) -> bool, keep_empty: bool) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut start = 0;
     for (index, ch) in top_level_chars(input) {
         if separator(ch) {
             let part = input[start..index].trim();
-            if !part.is_empty() {
+            if keep_empty || !part.is_empty() {
                 parts.push(part);
             }
             start = index + ch.len_utf8();
         }
     }
     let last = input[start..].trim();
-    if !last.is_empty() {
+    if keep_empty || !last.is_empty() {
         parts.push(last);
     }
     parts

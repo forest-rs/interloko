@@ -73,6 +73,15 @@ nesting such as `id<id<digit>>` works.
 
 ## Grammar Source
 
+Use [`parse_grammar_source_with_diagnostics`] or [`parse_grammar_source_full`]
+to report rejected declarations. The convenience [`parse_grammar_source`]
+keeps only the accepted rules. When migrating existing grammars, check for
+`invalid-parameters` (missing or repeated formal names), `invalid-expression`
+(for example, an empty choice branch), and `invalid-action` (a malformed
+descriptor). Action parsing now rejects the whole descriptor if an argument
+is malformed, including nested fields. Use an explicit empty literal when
+an alternative should consume nothing.
+
 The source format is intentionally small:
 
 ```text
