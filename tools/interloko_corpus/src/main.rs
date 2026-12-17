@@ -15,7 +15,7 @@ use interloko_compiler::session::{
     RunLimits, RuntimeMode, RuntimeResult, TurnStats,
 };
 use interloko_compiler::typing::TypingConfig;
-use interloko_diagnostics::DiagnosticRenderer;
+use interloko_diagnostics::{DiagnosticCatalog, DiagnosticCatalogError, DiagnosticRenderer};
 
 type Result<T> = std::result::Result<T, CorpusError>;
 
@@ -49,8 +49,10 @@ fn check_command(root: Option<&str>) -> Result<Outcome> {
     let mut passed = 0_usize;
     let mut failed = 0_usize;
 
+    let catalog = DiagnosticCatalog::english().map_err(CorpusError::DiagnosticCatalog)?;
+    let mut renderer = catalog.renderer().map_err(CorpusError::DiagnosticCatalog)?;
     for case in &cases {
-        let failures = check_case(case);
+        let failures = check_case(case, &mut renderer);
         if failures.is_empty() {
             passed += 1;
             println!("ok {}", case.display_path);
@@ -656,7 +658,7 @@ fn parse_expectation(path: &Path, line: usize, input: &str) -> Result<Expectatio
     Err(invalid_header(path, line, "unknown expectation"))
 }
 
-fn check_case(case: &Case) -> Vec<String> {
+fn check_case(case: &Case, renderer: &mut DiagnosticRenderer<'_>) -> Vec<String> {
     let mode = if case.expectations.iter().any(|expectation| {
         matches!(
             expectation,
@@ -672,7 +674,6 @@ fn check_case(case: &Case) -> Vec<String> {
     };
     let artifacts = compile_case(case, mode);
     let mut failures = Vec::new();
-    let renderer = DiagnosticRenderer::english();
 
     for expectation in &case.expectations {
         match expectation {
@@ -730,10 +731,6 @@ fn check_case(case: &Case) -> Vec<String> {
                 }
             }
             Expectation::DiagnosticContains(text) => {
-                let Ok(renderer) = &renderer else {
-                    failures.push("failed to compile English diagnostic catalog".into());
-                    continue;
-                };
                 let mut found = false;
                 for diagnostic in &artifacts.diagnostics {
                     match renderer.render(diagnostic) {
@@ -984,6 +981,7 @@ struct Case {
 
 #[derive(Debug)]
 enum CorpusError {
+    DiagnosticCatalog(DiagnosticCatalogError),
     Usage(String),
     Io {
         path: String,
@@ -1000,7 +998,7 @@ impl CorpusError {
     const fn exit_code(&self) -> i32 {
         match self {
             Self::Usage(_) | Self::InvalidHeader { .. } => 2,
-            Self::Io { .. } => 1,
+            Self::Io { .. } | Self::DiagnosticCatalog(_) => 1,
         }
     }
 }
@@ -1009,6 +1007,7 @@ impl fmt::Display for CorpusError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Usage(message) => write!(f, "{message}"),
+            Self::DiagnosticCatalog(error) => write!(f, "{error}"),
             Self::Io { path, error } => write!(f, "failed to read {path}: {error}"),
             Self::InvalidHeader {
                 path,

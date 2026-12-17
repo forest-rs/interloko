@@ -94,12 +94,32 @@ resource TOML:
   "missing required init keyword { $keyword } for slot { $slot }"
 ```
 
-Tools can add or override a diagnostic catalog by compiling their own resource
-TOML with `interloko_diagnostics::DiagnosticCatalog::from_toml_source` and passing
-it to `DiagnosticRenderer::new`. Override catalogs do not change diagnostics,
-artifact identity, or cache behavior; they only change presentation text. A
-partial override can omit entries only if the caller is prepared for rendering
-to fail when an omitted diagnostic is emitted.
+Tools can compile a custom catalog with `DiagnosticCatalog::from_toml_source`.
+An override replaces the entire catalog. Rendering an omitted code fails.
+The built-in ICU host uses English number and plural rules for English,
+pseudo-English and overrides. Plain-text output disables implicit bidirectional
+isolation so that copied identifiers and corpus comparisons retain their exact
+text. Explicit MF2 direction annotations still apply.
+
+### Migrating to message-format 0.1.0
+
+Replace `DiagnosticRenderer::english()`, `::pseudo()` and `::new(catalog)` with
+a catalog and a mutable renderer that borrows it. Reuse the renderer across
+the batch. Create a separate renderer for each worker.
+
+```rust
+let catalog = DiagnosticCatalog::english()?;
+let mut renderer = catalog.renderer()?;
+for diagnostic in diagnostics {
+    eprintln!("{}", renderer.render(diagnostic)?);
+}
+```
+
+Formatter initialization can return `DiagnosticCatalogError::Formatter`.
+For rendering errors, match `MissingArgument { code, name }` and
+`Format { code, message }` in place of the old string-only
+`FormatDiagnostics` and `Format` variants. Strict rendering reports the first
+formatting diagnostic and discards partial output.
 
 Artifact identity must stay language-neutral. Fingerprints and cache keys mix
 diagnostic codes, spans, labels, and args, but not rendered catalog output.
