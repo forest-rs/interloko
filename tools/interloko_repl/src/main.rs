@@ -1,6 +1,5 @@
 //! Plain-stdio REPL for Interloko compiler sessions.
 
-use std::env;
 use std::error::Error;
 use std::fmt::{self, Write as _};
 use std::fs;
@@ -24,7 +23,7 @@ use interloko_compiler::session::{
 };
 use interloko_compiler::syntax::{self, TokenKind};
 use interloko_compiler::typing::{self, TypingConfig};
-use interloko_diagnostics::DiagnosticCatalog;
+use interloko_diagnostics::{DiagnosticCatalog, DiagnosticRenderer};
 use nu_ansi_term::{Color, Style as AnsiStyle};
 use reedline::{
     ColumnarMenu, Completer, EditCommand, Emacs, Highlighter, KeyCode, KeyModifiers, Keybindings,
@@ -106,7 +105,8 @@ where
     W: Write,
     E: Write,
 {
-    let mut repl = Repl::new(OutputStyle::Plain)?;
+    let catalog = DiagnosticCatalog::from_env()?;
+    let mut repl = Repl::new(OutputStyle::Plain, catalog.renderer()?);
 
     let mut lines = BufLines(input.lines());
     while let Some(line) = lines.next_line(false)? {
@@ -127,7 +127,8 @@ where
     W: Write,
     E: Write,
 {
-    let mut repl = Repl::new(style)?;
+    let catalog = DiagnosticCatalog::from_env()?;
+    let mut repl = Repl::new(style, catalog.renderer()?);
     let completion_state = Arc::new(Mutex::new(CompletionState::default()));
     let mut line_editor = reedline_editor(completion_state.clone(), style);
 
@@ -206,7 +207,7 @@ fn add_menu_keybindings(keybindings: &mut Keybindings) {
     );
 }
 
-struct Repl {
+struct Repl<'catalog> {
     session: IncrementalCompilerSession,
     source_file: SourceFileId,
     source_buffer: ReplSourceBuffer,
@@ -219,16 +220,16 @@ struct Repl {
     last_loaded_path: Option<PathBuf>,
     last_checkpoint: Option<BufferCheckpoint>,
     dirty: bool,
-    catalog: DiagnosticCatalog,
+    renderer: DiagnosticRenderer<'catalog>,
     style: OutputStyle,
 }
 
-impl Repl {
-    fn new(style: OutputStyle) -> Result<Self> {
+impl<'catalog> Repl<'catalog> {
+    fn new(style: OutputStyle, renderer: DiagnosticRenderer<'catalog>) -> Self {
         let source_file = SourceFileId::from_path(SOURCE_NAME);
         let mut session = IncrementalCompilerSession::new();
         session.add_source_with_id(source_file, SOURCE_NAME, "");
-        Ok(Self {
+        Self {
             session,
             source_file,
             source_buffer: ReplSourceBuffer::default(),
@@ -239,9 +240,9 @@ impl Repl {
             last_loaded_path: None,
             last_checkpoint: None,
             dirty: false,
-            catalog: diagnostic_catalog()?,
+            renderer,
             style,
-        })
+        }
     }
 
     fn has_pending_definition(&self) -> bool {
@@ -478,7 +479,7 @@ impl Repl {
     /// running, such as a strict definition's after `:typing strict`, lists
     /// those errors with their notes (reasons and fixes) first.
     fn report_call_error<E>(
-        &self,
+        &mut self,
         name: &str,
         error: &FunctionCallError,
         stderr: &mut E,
@@ -810,14 +811,13 @@ impl Repl {
         Ok(())
     }
 
-    fn print_diagnostics<E>(&self, diagnostics: &[Diagnostic], stderr: &mut E) -> Result<()>
+    fn print_diagnostics<E>(&mut self, diagnostics: &[Diagnostic], stderr: &mut E) -> Result<()>
     where
         E: Write,
     {
         if diagnostics.is_empty() {
             return Ok(());
         }
-        let mut renderer = self.catalog.renderer()?;
         writeln!(stderr, "{}", self.style.error_label("diagnostics:"))?;
         for diagnostic in diagnostics {
             let severity = format!("{:?}", diagnostic.severity);
@@ -828,7 +828,7 @@ impl Repl {
                 diagnostic.code,
                 diagnostic.span.start,
                 diagnostic.span.end,
-                renderer.render(diagnostic)?
+                self.renderer.render(diagnostic)?
             )?;
             // Notes are facts, such as a strict error's reasons and fixes.
             for note in &diagnostic.notes {
@@ -1492,7 +1492,7 @@ impl Repl {
     }
 
     fn run_environment_object<W, E>(
-        &self,
+        &mut self,
         artifacts: &SessionArtifacts,
         object: &EnvironmentObject,
         stdout: &mut W,
@@ -3428,26 +3428,6 @@ fn codegen_policy_labels() -> String {
         .join("|")
 }
 
-fn diagnostic_catalog() -> Result<DiagnosticCatalog> {
-    if let Ok(path) = env::var("INTERLOKO_DIAGNOSTIC_CATALOG") {
-        let source = fs::read_to_string(&path).map_err(|error| ReplError::Io {
-            path: path.clone(),
-            error,
-        })?;
-        let catalog = DiagnosticCatalog::from_toml_source(path, &source)?;
-        return Ok(catalog);
-    }
-
-    match env::var("INTERLOKO_DIAGNOSTIC_LOCALE")
-        .unwrap_or_else(|_| "en".into())
-        .as_str()
-    {
-        "en" => DiagnosticCatalog::english().map_err(ReplError::from),
-        "pseudo" => DiagnosticCatalog::pseudo().map_err(ReplError::from),
-        locale => Err(ReplError::UnsupportedLocale(locale.into())),
-    }
-}
-
 fn help_text() -> &'static str {
     "session:
   :help                         show this help
@@ -3745,7 +3725,7 @@ struct CompletionState {
 }
 
 impl CompletionState {
-    fn from_repl(repl: &Repl) -> Self {
+    fn from_repl(repl: &Repl<'_>) -> Self {
         let mut object_ids: Vec<String> = repl.source_buffer.form_ids().collect();
         let mut affordances_by_object: Vec<(String, Vec<String>)> = repl
             .source_buffer
@@ -3800,7 +3780,7 @@ impl CompletionState {
     }
 }
 
-fn refresh_completion_state(state: &Arc<Mutex<CompletionState>>, repl: &Repl) {
+fn refresh_completion_state(state: &Arc<Mutex<CompletionState>>, repl: &Repl<'_>) {
     if let Ok(mut state) = state.lock() {
         *state = CompletionState::from_repl(repl);
     }
@@ -4000,7 +3980,6 @@ enum ReplError {
     DiagnosticCatalog(interloko_diagnostics::DiagnosticCatalogError),
     DiagnosticRender(interloko_diagnostics::DiagnosticRenderError),
     LineEditor(ReedlineError),
-    UnsupportedLocale(String),
     MissingSource,
 }
 
@@ -4012,9 +3991,6 @@ impl fmt::Display for ReplError {
             Self::DiagnosticCatalog(error) => write!(formatter, "{error}"),
             Self::DiagnosticRender(error) => write!(formatter, "{error}"),
             Self::LineEditor(error) => write!(formatter, "{error}"),
-            Self::UnsupportedLocale(locale) => {
-                write!(formatter, "unsupported diagnostic locale `{locale}`")
-            }
             Self::MissingSource => write!(formatter, "internal error: missing REPL source file"),
         }
     }
@@ -4027,7 +4003,7 @@ impl Error for ReplError {
             Self::DiagnosticCatalog(error) => Some(error),
             Self::DiagnosticRender(error) => Some(error),
             Self::LineEditor(error) => Some(error),
-            Self::UnsupportedLocale(_) | Self::MissingSource => None,
+            Self::MissingSource => None,
         }
     }
 }
@@ -4090,7 +4066,8 @@ mod tests {
 
     #[test]
     fn form_records_summarize_accepted_definitions() {
-        let mut repl = Repl::new(OutputStyle::Plain).expect("create repl");
+        let catalog = DiagnosticCatalog::english().unwrap();
+        let mut repl = Repl::new(OutputStyle::Plain, catalog.renderer().unwrap());
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         for line in [
@@ -4167,7 +4144,8 @@ mod tests {
 
     #[test]
     fn completes_object_and_dispatch_ids_from_last_artifacts() {
-        let mut repl = Repl::new(OutputStyle::Plain).expect("create repl");
+        let catalog = DiagnosticCatalog::english().unwrap();
+        let mut repl = Repl::new(OutputStyle::Plain, catalog.renderer().unwrap());
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         for line in [

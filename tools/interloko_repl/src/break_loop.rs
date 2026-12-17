@@ -32,8 +32,8 @@ use crate::{
 };
 
 /// A suspended run's chooser, reading commands from the REPL's input.
-pub(crate) struct BreakLoop<'a, W, E> {
-    pub(crate) repl: &'a mut Repl,
+pub(crate) struct BreakLoop<'a, 'catalog, W, E> {
+    pub(crate) repl: &'a mut Repl<'catalog>,
     pub(crate) source: &'a mut dyn LineSource,
     pub(crate) stdout: &'a mut W,
     pub(crate) stderr: &'a mut E,
@@ -50,10 +50,10 @@ pub(crate) struct BreakLoop<'a, W, E> {
     pub(crate) error: Option<ReplError>,
 }
 
-impl<'a, W: Write, E: Write> BreakLoop<'a, W, E> {
+impl<'a, 'catalog, W: Write, E: Write> BreakLoop<'a, 'catalog, W, E> {
     /// A break loop for a run of `running`.
     pub(crate) fn new(
-        repl: &'a mut Repl,
+        repl: &'a mut Repl<'catalog>,
         running: Option<Arc<CodeUnit>>,
         source: &'a mut dyn LineSource,
         stdout: &'a mut W,
@@ -384,7 +384,7 @@ impl<'a, W: Write, E: Write> BreakLoop<'a, W, E> {
     }
 }
 
-impl<W: Write, E: Write> ConditionChooser for BreakLoop<'_, W, E> {
+impl<W: Write, E: Write> ConditionChooser for BreakLoop<'_, '_, W, E> {
     fn choose(&mut self, condition: &UnhandledCondition<'_>) -> Choice {
         match self.session(condition) {
             Ok(choice) => choice,
@@ -447,7 +447,7 @@ fn restart_name(restart: &OfferedRestart<'_>) -> String {
     }
 }
 
-impl<W: Write, E: Write> BreakLoop<'_, W, E> {
+impl<W: Write, E: Write> BreakLoop<'_, '_, W, E> {
     fn restart_line(
         &self,
         condition: &UnhandledCondition<'_>,

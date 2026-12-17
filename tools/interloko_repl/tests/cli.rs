@@ -6,7 +6,14 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 fn run_repl(input: &str) -> (String, String) {
+    run_repl_with_env(input, &[])
+}
+
+fn run_repl_with_env(input: &str, vars: &[(&str, &str)]) -> (String, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_interloko_repl"))
+        .env_remove("INTERLOKO_DIAGNOSTIC_CATALOG")
+        .env_remove("INTERLOKO_DIAGNOSTIC_LOCALE")
+        .envs(vars.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -92,6 +99,26 @@ fn diagnostics_are_rendered_and_repl_continues() {
     assert!(stderr.contains("diagnostics:"));
     assert!(stderr.contains("sem.unresolved-local"));
     assert!(stderr.contains("unresolved local `missing`"));
+}
+
+#[test]
+fn catalog_override_takes_precedence_across_repl_turns() {
+    let path = temp_loko_path("override.mf2.toml");
+    fs::write(
+        &path,
+        "[messages]\n\"sem.unresolved-local\" = \"custom local { $local }\"\n",
+    )
+    .unwrap();
+    let (_, stderr) = run_repl_with_env(
+        "first_missing\nsecond_missing\n:quit\n",
+        &[
+            ("INTERLOKO_DIAGNOSTIC_CATALOG", path.to_str().unwrap()),
+            ("INTERLOKO_DIAGNOSTIC_LOCALE", "unsupported"),
+        ],
+    );
+    fs::remove_file(path).unwrap();
+    assert!(stderr.contains("custom local first_missing"), "{stderr}");
+    assert!(stderr.contains("custom local second_missing"), "{stderr}");
 }
 
 #[test]

@@ -23,7 +23,7 @@ use interloko_compiler::session::{
     SessionArtifacts, SessionMutation, SourceFacet,
 };
 use interloko_compiler::typing;
-use interloko_diagnostics::DiagnosticCatalog;
+use interloko_diagnostics::{DiagnosticCatalog, DiagnosticCatalogError, DiagnosticRenderError};
 
 mod report;
 
@@ -1735,40 +1735,12 @@ fn invalid_host_eop_header(path: &Path, line: usize, message: &str) -> LabError 
     }
 }
 
-fn diagnostic_catalog() -> Result<DiagnosticCatalog> {
-    if let Ok(path) = env::var("INTERLOKO_DIAGNOSTIC_CATALOG") {
-        let source = fs::read_to_string(&path).map_err(|error| LabError::Io {
-            path: path.clone(),
-            error,
-        })?;
-        let catalog = DiagnosticCatalog::from_toml_source(path, &source)
-            .map_err(|error| LabError::DiagnosticCatalog(error.to_string()))?;
-        return Ok(catalog);
-    }
-
-    match env::var("INTERLOKO_DIAGNOSTIC_LOCALE")
-        .unwrap_or_else(|_| "en".into())
-        .as_str()
-    {
-        "en" => DiagnosticCatalog::english(),
-        "pseudo" => DiagnosticCatalog::pseudo(),
-        locale => {
-            return Err(LabError::DiagnosticCatalog(format!(
-                "unsupported diagnostic locale `{locale}`"
-            )));
-        }
-    }
-    .map_err(|error| LabError::DiagnosticCatalog(error.to_string()))
-}
-
 fn print_diagnostics(diagnostics: &[interloko_compiler::diagnostic::Diagnostic]) -> Result<()> {
     if diagnostics.is_empty() {
         return Ok(());
     }
-    let catalog = diagnostic_catalog()?;
-    let mut renderer = catalog
-        .renderer()
-        .map_err(|error| LabError::DiagnosticCatalog(error.to_string()))?;
+    let catalog = DiagnosticCatalog::from_env().map_err(LabError::DiagnosticCatalog)?;
+    let mut renderer = catalog.renderer().map_err(LabError::DiagnosticCatalog)?;
     eprintln!("diagnostics:");
     for diagnostic in diagnostics {
         eprintln!(
@@ -1779,7 +1751,7 @@ fn print_diagnostics(diagnostics: &[interloko_compiler::diagnostic::Diagnostic])
             diagnostic.span.end,
             renderer
                 .render(diagnostic)
-                .map_err(|error| LabError::DiagnosticCatalog(error.to_string()))?
+                .map_err(LabError::DiagnosticRender)?
         );
         // Notes are facts, such as a strict error's reasons and fixes.
         for note in &diagnostic.notes {
@@ -1850,7 +1822,8 @@ enum LabError {
     Runtime(String),
     /// Compilation errors kept `main` from running.
     RunBlocked(String),
-    DiagnosticCatalog(String),
+    DiagnosticCatalog(DiagnosticCatalogError),
+    DiagnosticRender(DiagnosticRenderError),
 }
 
 impl LabError {
@@ -1869,7 +1842,8 @@ impl LabError {
             Self::Io { .. }
             | Self::Runtime(_)
             | Self::RunBlocked(_)
-            | Self::DiagnosticCatalog(_) => 1,
+            | Self::DiagnosticCatalog(_)
+            | Self::DiagnosticRender(_) => 1,
         }
     }
 }
@@ -1929,7 +1903,8 @@ impl fmt::Display for LabError {
             }
             Self::Runtime(message) => write!(f, "runtime failed: {message}"),
             Self::RunBlocked(message) => f.write_str(message),
-            Self::DiagnosticCatalog(message) => write!(f, "diagnostic catalog failed: {message}"),
+            Self::DiagnosticCatalog(error) => write!(f, "diagnostic catalog failed: {error}"),
+            Self::DiagnosticRender(error) => write!(f, "diagnostic catalog failed: {error}"),
         }
     }
 }

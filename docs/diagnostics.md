@@ -42,7 +42,9 @@ to an argument the diagnostic did not provide, or if MessageFormat formatting
 fails, the renderer returns an error. `interloko_lab` reports that error instead of
 silently falling back to English.
 
-Select a built-in diagnostic locale with:
+The lab and REPL use `DiagnosticCatalog::from_env()`. English is the default.
+An explicit catalog path takes precedence over locale selection. An unreadable
+file or unsupported built-in locale fails when the tool loads the catalog.
 
 ```sh
 INTERLOKO_DIAGNOSTIC_LOCALE=pseudo cargo run -p interloko_lab -- run program.loko
@@ -124,6 +126,8 @@ for diagnostic in diagnostics {
 }
 ```
 
+Environment selection can return `DiagnosticCatalogError::Read` or
+`DiagnosticCatalogError::UnsupportedLocale`.
 Catalog verification can return `DiagnosticCatalogError::Load` and formatter
 initialization can return `DiagnosticCatalogError::Formatter`.
 For rendering errors, match `MissingArgument { code, name }` and
