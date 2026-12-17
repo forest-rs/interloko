@@ -4,10 +4,11 @@ use alloc::vec::Vec;
 
 use interloko_grammar::ExpectedFragment;
 
-use crate::diagnostic::{Diagnostic, DiagnosticArg, DiagnosticCode};
+use crate::diagnostic::{Diagnostic, DiagnosticArg, DiagnosticArgValue, DiagnosticCode};
 use crate::identity::SourceFileId;
 use crate::syntax::{self, CstElement, CstKind, CstNode, Span, SyntaxTree, Token, TokenKind};
 
+use super::expected_message;
 use super::interpreter::{
     CompiledGrammar, InterpretedParseError, InterpretedRuleNode, interpret_rule_error,
 };
@@ -175,7 +176,7 @@ fn grammar_parse_diagnostic(error: InterpretedParseError) -> Diagnostic {
     let mut expression = false;
     let mut type_expected = false;
     let mut name_expected = false;
-    let mut alternatives: Vec<alloc::string::String> = Vec::new();
+    let mut alternatives: Vec<DiagnosticArgValue> = Vec::new();
     for fragment in &error.expected {
         match fragment {
             ExpectedFragment::Rule(rule) if is_expression_rule(rule) => expression = true,
@@ -184,48 +185,48 @@ fn grammar_parse_diagnostic(error: InterpretedParseError) -> Diagnostic {
             ) => type_expected = true,
             ExpectedFragment::Rule("name") => name_expected = true,
             ExpectedFragment::Literal(text) if !continues_operand(text) => {
-                let text = alloc::format!("`{text}`");
-                if !alternatives.contains(&text) {
-                    alternatives.push(text);
+                let value = DiagnosticArgValue::Text(alloc::format!("`{text}`"));
+                if !alternatives.contains(&value) {
+                    alternatives.push(value);
                 }
             }
             _ => {}
         }
     }
     if type_expected && !expression {
-        alternatives.retain(|text| {
+        alternatives.retain(|value| {
             !matches!(
-                text.as_str(),
-                "`callable`" | "`limited`" | "`class`" | "`<`"
+                value,
+                DiagnosticArgValue::Text(text)
+                    if matches!(text.as_str(), "`callable`" | "`limited`" | "`class`" | "`<`")
             )
         });
-        alternatives.insert(0, "type".to_string());
+        alternatives.insert(0, expected_message("grammar.expected-type"));
     }
     if name_expected && !expression {
-        alternatives.insert(0, "name".to_string());
+        alternatives.insert(0, expected_message("grammar.expected-name"));
     }
     if expression {
-        alternatives.retain(|text| !starts_expression(text.trim_matches('`')));
+        alternatives.retain(|value| match value {
+            DiagnosticArgValue::Text(text) => !starts_expression(text.trim_matches('`')),
+            _ => true,
+        });
         if alternatives.is_empty() {
             return Diagnostic::error(error.span.into(), DiagnosticCode::SyntaxExpectedExpression)
-                .with_arg(DiagnosticArg::text("expected", "expression"));
+                .with_arg(DiagnosticArg::new(
+                    "expected",
+                    expected_message("grammar.expected-expression"),
+                ));
         }
-        alternatives.insert(0, "expression".to_string());
+        alternatives.insert(0, expected_message("grammar.expected-expression"));
     }
     let expected = if !alternatives.is_empty() {
-        alternatives.join(" or ")
-    } else if error.expected.is_empty() {
-        "base Loko grammar".to_string()
+        DiagnosticArgValue::Alternatives(alternatives)
     } else {
-        error
-            .expected
-            .iter()
-            .map(|expected| alloc::format!("{expected}"))
-            .collect::<Vec<_>>()
-            .join(" or ")
+        expected_message("grammar.expected-base-loko")
     };
     Diagnostic::error(error.span.into(), DiagnosticCode::SyntaxExpectedToken)
-        .with_arg(DiagnosticArg::text("expected", expected))
+        .with_arg(DiagnosticArg::new("expected", expected))
 }
 
 /// Whether `text` is an operator or accessor that continues the operand

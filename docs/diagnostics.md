@@ -166,6 +166,13 @@ using the catalog's `list.or` pattern with `left` and `right` arguments.
 The English and pseudo catalogs provide examples of the `label.*` and
 `note.*` entries required by strict typing.
 
+For syntax diagnostics, `expected` can carry `grammar.*` messages, literal
+tokens and lists of choices. Override catalogs must define the nested entries
+used by their inputs. Parse traces expose IDs such as
+`grammar.expected-expression` and separate alternatives with ` |`.
+Staged parse data identifies fragments as `rule:…`, `literal:…` and
+`character-class:…`.
+
 Fingerprints mix diagnostic codes, spans, label roles, message IDs, typed
 arguments and notes. Catalog output stays outside the fingerprint.
 That keeps incremental reuse stable when a user switches from `en` to

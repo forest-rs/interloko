@@ -3,10 +3,11 @@ use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Diagnostic, DiagnosticArgValue};
 use crate::source_data::{self, SourceData};
 
 use super::actions::{GrammarActionValue, evaluate_rule_action};
+use super::expected_message;
 use super::interpreter::{
     InterpretedParse, InterpretedParseError, interpret_region_result,
     interpreted_rule_applications, interpreted_rule_counts, interpreted_rule_node_source_data,
@@ -15,8 +16,8 @@ use super::interpreter::{
 use super::{
     CALCULATOR_GRAMMAR_NAME, GrammarId, GrammarProjection, GrammarRule, GrammarRuleId,
     ProjectionOrigin, StagedParseDriver, StagedParseOracle, StagedRegionEmission,
-    grammar_rule_expression_data_from_expr, source_span_data, staged_action_error_diagnostic,
-    staged_expected_diagnostic,
+    expected_fragment_dump, expected_fragments_value, grammar_rule_expression_data_from_expr,
+    source_span_data, staged_action_error_diagnostic, staged_expected_diagnostic,
 };
 
 const CALCULATOR_GRAMMAR_RESOURCE: &str = "grammars/calculator.grammar";
@@ -60,13 +61,13 @@ fn emission_from_interpreted_parse(
                 _ => diagnostics.push(staged_expected_diagnostic(
                     function.span.into(),
                     "calculator",
-                    "frontend function action output",
+                    expected_message("grammar.calculator.frontend-function-action-output"),
                 )),
             },
             Ok(None) => diagnostics.push(staged_expected_diagnostic(
                 function.span.into(),
                 "calculator",
-                "calculator action",
+                expected_message("grammar.calculator.action"),
             )),
             Err(error) => diagnostics.push(staged_action_error_diagnostic(error, "calculator")),
         }
@@ -75,7 +76,7 @@ fn emission_from_interpreted_parse(
         diagnostics.push(staged_expected_diagnostic(
             parse.root.span.into(),
             "calculator",
-            "`name = expression`",
+            DiagnosticArgValue::Text("`name = expression`".to_string()),
         ));
     }
     StagedRegionEmission {
@@ -138,7 +139,9 @@ fn calculator_parse_error_emission(
                                     error
                                         .expected
                                         .iter()
-                                        .map(|item| SourceData::string(format!("{item}")))
+                                        .map(|item| {
+                                            SourceData::string(expected_fragment_dump(item))
+                                        })
                                         .collect(),
                                 ),
                             ),
@@ -160,16 +163,11 @@ fn calculator_parse_error_diagnostic(
     error: &InterpretedParseError,
 ) -> Diagnostic {
     let expected = if error.expected.is_empty() {
-        "calculator grammar".to_string()
+        expected_message("grammar.expected-calculator")
     } else {
-        error
-            .expected
-            .iter()
-            .map(|expected| format!("{expected}"))
-            .collect::<Vec<_>>()
-            .join(" or ")
+        expected_fragments_value(&error.expected)
     };
-    staged_expected_diagnostic(error.span.into(), "calculator", &expected)
+    staged_expected_diagnostic(error.span.into(), "calculator", expected)
 }
 
 pub(super) fn rules(grammar: GrammarId, grammar_slug: &str) -> Vec<GrammarRule> {

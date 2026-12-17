@@ -6,11 +6,12 @@ use alloc::vec::Vec;
 
 use interloko_grammar::{GrammarAction, GrammarActionTerm};
 
+use crate::diagnostic::{DiagnosticArg, DiagnosticArgValue, DiagnosticMessage};
 use crate::source_data::{self, SourceData};
 use crate::syntax::Span;
 
 use super::{
-    FrontendBinaryOp, FrontendExpression, FrontendForm, FrontendSlot,
+    FrontendBinaryOp, FrontendExpression, FrontendForm, FrontendSlot, expected_message,
     frontend_expression_source_data, frontend_form_source_data, frontend_slot_source_data,
     grammar_action_source_data,
     interpreter::{InterpretedRuleNode, SourceAuthoredRule},
@@ -45,7 +46,7 @@ pub(super) struct GrammarActionOutput {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct GrammarActionError {
     pub(super) span: Span,
-    pub(super) expected: Box<str>,
+    pub(super) expected: DiagnosticArgValue,
     pub(super) field: Option<Box<str>>,
     pub(super) action: Option<Box<str>>,
     pub(super) arg: Option<Box<str>>,
@@ -53,10 +54,10 @@ pub(super) struct GrammarActionError {
 }
 
 impl GrammarActionError {
-    fn new(span: impl Into<Span>, expected: impl Into<String>) -> Self {
+    fn new(span: impl Into<Span>, expected: DiagnosticArgValue) -> Self {
         Self {
             span: span.into(),
-            expected: expected.into().into_boxed_str(),
+            expected,
             field: None,
             action: None,
             arg: None,
@@ -81,6 +82,10 @@ impl GrammarActionError {
             .get_or_insert_with(|| rule.to_string().into_boxed_str());
         self
     }
+}
+
+fn expected_message_arg(id: &'static str, name: &'static str, value: &str) -> DiagnosticArgValue {
+    DiagnosticArgValue::Message(DiagnosticMessage::new(id).with_arg(DiagnosticArg::id(name, value)))
 }
 
 pub(super) fn evaluate_rule_action(
@@ -129,7 +134,11 @@ pub(super) fn evaluate_rule_action(
             let rhs = action_expression_arg(rules, node, &action, "rhs")?;
             Ok(GrammarActionValue::BinaryTail {
                 op: binary_op_from_text(&op.value).ok_or_else(|| {
-                    GrammarActionError::new(op.span, "binary operator").with_arg("op")
+                    GrammarActionError::new(
+                        op.span,
+                        expected_message("grammar.action.binary-operator"),
+                    )
+                    .with_arg("op")
                 })?,
                 span: Span::new(op.span.start, expr_span(&rhs).end),
                 rhs,
@@ -140,7 +149,7 @@ pub(super) fn evaluate_rule_action(
         }
         _ => Err(GrammarActionError::new(
             node.span,
-            format!("known grammar action `{}`", action.name),
+            expected_message_arg("grammar.action.known-action", "action", action.name),
         )),
     }
     .map_err(|error| {
@@ -159,8 +168,13 @@ fn evaluate_emit_class(
     action: &GrammarAction<'_>,
 ) -> Result<FrontendForm, GrammarActionError> {
     let name = action_text_arg(node, action, "name")?;
-    let class_name = class_name_from_action_text(&name.value)
-        .ok_or_else(|| GrammarActionError::new(name.span, "valid class name").with_arg("name"))?;
+    let class_name = class_name_from_action_text(&name.value).ok_or_else(|| {
+        GrammarActionError::new(
+            name.span,
+            expected_message("grammar.action.valid-class-name"),
+        )
+        .with_arg("name")
+    })?;
     let superclass = action_text_arg(node, action, "superclass")
         .map(|value| value.value)
         .unwrap_or_else(|_| "<object>".to_string());
@@ -168,15 +182,19 @@ fn evaluate_emit_class(
         .into_iter()
         .map(|value| match value {
             GrammarActionValue::FrontendSlot(slot) => Ok(slot),
-            _ => Err(GrammarActionError::new(node.span, "slot action output")),
+            _ => Err(GrammarActionError::new(
+                node.span,
+                expected_message("grammar.action.slot-action-output"),
+            )),
         })
         .collect::<Result<Vec<_>, _>>()?;
     for (index, slot) in slots.iter().enumerate() {
         if slots[..index].iter().any(|prior| prior.name == slot.name) {
-            return Err(
-                GrammarActionError::new(slot.source_span, "unique record field")
-                    .with_field(slot.name.clone()),
-            );
+            return Err(GrammarActionError::new(
+                slot.source_span,
+                expected_message("grammar.records.unique-field"),
+            )
+            .with_field(slot.name.clone()));
         }
     }
     Ok(FrontendForm::class(
@@ -194,14 +212,20 @@ fn evaluate_emit_slot(
     let name = action_text_arg(node, action, "name")?;
     let type_name = action_text_arg(node, action, "type")?;
     if !valid_record_field_name(name.value.trim()) {
-        return Err(GrammarActionError::new(name.span, "valid record field")
-            .with_arg("name")
-            .with_field(name.value.clone()));
+        return Err(GrammarActionError::new(
+            name.span,
+            expected_message("grammar.records.valid-field"),
+        )
+        .with_arg("name")
+        .with_field(name.value.clone()));
     }
     if !valid_type_name(type_name.value.trim()) {
-        return Err(GrammarActionError::new(type_name.span, "field type name")
-            .with_arg("type")
-            .with_field(name.value.clone()));
+        return Err(GrammarActionError::new(
+            type_name.span,
+            expected_message("grammar.action.field-type-name"),
+        )
+        .with_arg("type")
+        .with_field(name.value.clone()));
     }
     let init_keyword = action_text_arg(node, action, "init-keyword")
         .map(|value| value.value)
@@ -221,7 +245,11 @@ fn evaluate_emit_function(
 ) -> Result<FrontendForm, GrammarActionError> {
     let name = action_text_arg(node, action, "name")?;
     if !valid_calculator_function_name(name.value.trim()) {
-        return Err(GrammarActionError::new(name.span, "`name = expression`").with_arg("name"));
+        return Err(GrammarActionError::new(
+            name.span,
+            expected_message("grammar.action.calculator-definition"),
+        )
+        .with_arg("name"));
     }
     let body = action_expression_arg(rules, node, action, "body")?;
     Ok(FrontendForm::function(
@@ -238,7 +266,11 @@ fn evaluate_emit_integer(
     let value = action_text_arg(node, action, "value")?;
     Ok(FrontendExpression::Integer {
         value: value.value.parse().map_err(|_| {
-            GrammarActionError::new(value.span, "integer literal").with_arg("value")
+            GrammarActionError::new(
+                value.span,
+                expected_message("grammar.action.integer-literal"),
+            )
+            .with_arg("value")
         })?,
         source_span: node.span.into(),
     })
@@ -255,7 +287,11 @@ fn evaluate_emit_float(
         .ok()
         .filter(|parsed| parsed.is_finite())
         .ok_or_else(|| {
-            GrammarActionError::new(value.span, "finite float literal").with_arg("value")
+            GrammarActionError::new(
+                value.span,
+                expected_message("grammar.action.finite-float-literal"),
+            )
+            .with_arg("value")
         })?;
     Ok(FrontendExpression::Float {
         value: interloko_model::FloatBits::from_f64(parsed),
@@ -324,7 +360,7 @@ fn action_text_arg(
     let Some(arg) = action.args.iter().find(|arg| arg.name == name) else {
         return Err(GrammarActionError::new(
             node.span,
-            format!("grammar action argument `{name}`"),
+            expected_message_arg("grammar.action.grammar-argument", "argument", name),
         )
         .with_arg(name));
     };
@@ -338,15 +374,21 @@ fn action_text_arg(
                 span: child.span.into(),
             })
             .ok_or_else(|| {
-                GrammarActionError::new(node.span, format!("capture `{rule}`")).with_arg(name)
+                GrammarActionError::new(
+                    node.span,
+                    expected_message_arg("grammar.action.missing-capture", "rule", rule),
+                )
+                .with_arg(name)
             }),
         GrammarActionTerm::Literal(value) => Ok(TextValue {
             value: (*value).to_string(),
             span: node.span.into(),
         }),
-        _ => Err(
-            GrammarActionError::new(node.span, format!("text argument `{name}`")).with_arg(name),
-        ),
+        _ => Err(GrammarActionError::new(
+            node.span,
+            expected_message_arg("grammar.action.text-argument", "argument", name),
+        )
+        .with_arg(name)),
     }
 }
 
@@ -359,10 +401,11 @@ fn action_expression_arg(
     let value = action_capture_value(rules, node, action, name)?;
     match value {
         GrammarActionValue::FrontendExpression(expression) => Ok(expression),
-        _ => Err(
-            GrammarActionError::new(node.span, format!("expression argument `{name}`"))
-                .with_arg(name),
-        ),
+        _ => Err(GrammarActionError::new(
+            node.span,
+            expected_message_arg("grammar.action.expression-argument", "argument", name),
+        )
+        .with_arg(name)),
     }
 }
 
@@ -381,7 +424,11 @@ fn action_expression_list_arg(
             _ => {
                 return Err(GrammarActionError::new(
                     node.span,
-                    format!("expression list argument `{name}`"),
+                    expected_message_arg(
+                        "grammar.action.expression-list-argument",
+                        "argument",
+                        name,
+                    ),
                 )
                 .with_arg(name));
             }
@@ -400,10 +447,11 @@ fn action_binary_tails_arg(
         .into_iter()
         .map(|value| match value {
             GrammarActionValue::BinaryTail { op, rhs, span } => Ok(BinaryTail { op, rhs, span }),
-            _ => Err(
-                GrammarActionError::new(node.span, format!("binary tail argument `{name}`"))
-                    .with_arg(name),
-            ),
+            _ => Err(GrammarActionError::new(
+                node.span,
+                expected_message_arg("grammar.action.binary-tail-argument", "argument", name),
+            )
+            .with_arg(name)),
         })
         .collect()
 }
@@ -417,21 +465,27 @@ fn action_capture_value(
     let Some(arg) = action.args.iter().find(|arg| arg.name == name) else {
         return Err(GrammarActionError::new(
             node.span,
-            format!("grammar action argument `{name}`"),
+            expected_message_arg("grammar.action.grammar-argument", "argument", name),
         )
         .with_arg(name));
     };
     let GrammarActionTerm::Capture { rule } = &arg.value else {
-        return Err(
-            GrammarActionError::new(node.span, format!("capture argument `{name}`")).with_arg(name),
-        );
+        return Err(GrammarActionError::new(
+            node.span,
+            expected_message_arg("grammar.action.capture-argument", "argument", name),
+        )
+        .with_arg(name));
     };
     let child = node
         .children
         .iter()
         .find(|child| child.is_rule(rule))
         .ok_or_else(|| {
-            GrammarActionError::new(node.span, format!("capture `{rule}`")).with_arg(name)
+            GrammarActionError::new(
+                node.span,
+                expected_message_arg("grammar.action.missing-capture", "rule", rule),
+            )
+            .with_arg(name)
         })?;
     evaluate_node_value(rules, child)
 }
@@ -485,14 +539,16 @@ fn action_list_arg(
     let Some(arg) = action.args.iter().find(|arg| arg.name == name) else {
         return Err(GrammarActionError::new(
             node.span,
-            format!("grammar action argument `{name}`"),
+            expected_message_arg("grammar.action.grammar-argument", "argument", name),
         )
         .with_arg(name));
     };
     let GrammarActionTerm::CaptureAll { rule } = &arg.value else {
-        return Err(
-            GrammarActionError::new(node.span, format!("list argument `{name}`")).with_arg(name),
-        );
+        return Err(GrammarActionError::new(
+            node.span,
+            expected_message_arg("grammar.action.list-argument", "argument", name),
+        )
+        .with_arg(name));
     };
     node.children
         .iter()
