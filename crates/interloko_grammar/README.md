@@ -41,7 +41,14 @@ fits host thread stacks in debug builds. Supported direct left recursion uses
 seed-and-grow matching. An ordinary rule cycle revisiting the same grammar scope,
 rule and input position fails that path; a surrounding choice may still match a
 noncyclic alternative. This does not add indirect-left-recursion support or an
-unbounded-depth guarantee. Parametric applications retain their existing behavior.
+unbounded-depth guarantee.
+
+Parametric applications take exactly the declared arguments. They inline
+their children and respect the target rule's trivia mode, excluded text and
+cut boundary. Argument expressions resolve in the caller's grammar. Re-entering
+the same application site without consuming input on a chain of calls fails
+that path. Forwarding a parameter returns to its original caller, so finite
+nesting such as `id<id<digit>>` works.
 
 - **Grammar source**: a compact line-oriented format passed to
   [`parse_grammar_source`] with `grammar`, `rule`, and `end` lines.

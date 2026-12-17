@@ -184,6 +184,7 @@ struct ParseContext<'a, 'g, 's> {
     arena: MatchArena<'g>,
     memo: PositionMemo<MemoKey<'g>, Result<NodeId, ParseFailure<'g>>>,
     apply_memo: PositionMemo<ApplyMemoKey<'g>, Result<ApplyMatch, ParseFailure<'g>>>,
+    next_frame_id: usize,
     active_rules: Vec<(usize, MemoKey<'g>)>,
     metrics: ParseMetrics,
     /// The failure that got farthest into the source, when the parse
@@ -213,6 +214,7 @@ impl<'a, 'g, 's> ParseContext<'a, 'g, 's> {
             arena: MatchArena::new(),
             memo: PositionMemo::new(),
             apply_memo: PositionMemo::new(),
+            next_frame_id: 0,
             active_rules: Vec::new(),
             metrics: ParseMetrics::default(),
             farthest: None,
@@ -464,16 +466,8 @@ struct ApplyMemoKey<'g> {
     caller_scope: usize,
     name: &'g str,
     args: Vec<RuleExpression<'g>>,
-    params: Vec<ParamBindingMemoKey<'g>>,
+    caller_frame: Option<usize>,
     in_trivia: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct ParamBindingMemoKey<'g> {
-    name: &'g str,
-    arg: RuleExpression<'g>,
-    caller_scope: usize,
-    caller_bindings: Vec<ParamBindingMemoKey<'g>>,
 }
 
 /// Interprets `root_rule` over a complete source region.
@@ -818,6 +812,13 @@ fn interpret_rule<'g>(
     context.metrics.rule_attempts = context.metrics.rule_attempts.saturating_add(1);
     let in_trivia = context.in_trivia();
     if let Some((rule, active)) = lookup.resolve_rule(name) {
+        if !rule.params.is_empty() {
+            return Err(context.expected_at_source(
+                position,
+                ExpectedFragment::Rule(name),
+                in_trivia,
+            ));
+        }
         let key = MemoKey {
             scope: active.memo_scope(),
             name,
@@ -919,7 +920,7 @@ fn interpret_rule_definition<'g>(
         );
     }
     let children_from = context.arena.pending.len();
-    let matched = interpret_expression(context, lookup, &[], &rule.expression, start, raw)?;
+    let matched = interpret_expression(context, lookup, None, &rule.expression, start, raw)?;
     let end = matched.end;
     if rule
         .excluded_text
@@ -1032,7 +1033,7 @@ fn interpret_left_recursive_rule<'g>(
     let mut seed: Option<ExpressionMatch> = None;
     let children_from = context.arena.pending.len();
     for alt in non_lr_alts {
-        match interpret_expression(context, lookup, &[], alt, start, raw) {
+        match interpret_expression(context, lookup, None, alt, start, raw) {
             Ok(matched) => {
                 seed = Some(matched);
                 break;
@@ -1070,7 +1071,7 @@ fn interpret_left_recursive_rule<'g>(
             let mut tail_end = current_end;
             let mut tail_ok = true;
             for item in tail {
-                match interpret_expression(context, lookup, &[], item, tail_end, raw) {
+                match interpret_expression(context, lookup, None, item, tail_end, raw) {
                     Ok(matched) => tail_end = matched.end,
                     Err(_) => {
                         tail_ok = false;
@@ -1106,37 +1107,19 @@ fn interpret_left_recursive_rule<'g>(
     Ok(current_node)
 }
 
-/// Parameter binding active while interpreting a parametric rule body.
-///
-/// Each binding remembers the argument expression plus the *caller's*
-/// execution context (its lookup and its own active bindings) at the
-/// moment the parametric `Apply` was invoked. When the body refers to
-/// a parameter, the argument is interpreted in that caller frame so
-/// references inside the argument resolve through the caller's
-/// grammar and through the caller's own parameter scope — important
-/// for chained parametric calls like
-/// `trailing-list-of<elem, sep> = list-of<elem, sep> sep?` where the
-/// inner `Apply`'s argument expressions are themselves parameter
-/// references from the outer frame.
-#[derive(Clone, Copy)]
-struct ParamBinding<'a, 'g> {
-    name: &'g str,
-    arg: &'a RuleExpression<'g>,
+/// One lexical environment per application. A memo key needs only its
+/// parse-local ID, even when several parameters forward the same environment.
+struct CallFrame<'a, 'g> {
+    id: usize,
+    position: usize,
+    call: &'a RuleExpression<'g>,
+    names: &'a [&'g str],
+    args: &'a [RuleExpression<'g>],
     caller_lookup: RuleLookup<'a, 'g>,
-    caller_bindings: &'a [ParamBinding<'a, 'g>],
+    caller: Bindings<'a, 'g>,
 }
 
-fn params_memo_key<'g>(params: &[ParamBinding<'_, 'g>]) -> Vec<ParamBindingMemoKey<'g>> {
-    params
-        .iter()
-        .map(|param| ParamBindingMemoKey {
-            name: param.name,
-            arg: param.arg.clone(),
-            caller_scope: param.caller_lookup.memo_scope(),
-            caller_bindings: params_memo_key(param.caller_bindings),
-        })
-        .collect()
-}
+type Bindings<'a, 'g> = Option<&'a CallFrame<'a, 'g>>;
 
 /// Matches `expression` at `position`.
 ///
@@ -1147,7 +1130,7 @@ fn params_memo_key<'g>(params: &[ParamBinding<'_, 'g>]) -> Vec<ParamBindingMemoK
 fn interpret_expression<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     lookup: RuleLookup<'_, 'g>,
-    params: &[ParamBinding<'_, 'g>],
+    params: Bindings<'_, 'g>,
     expression: &RuleExpression<'g>,
     position: usize,
     raw: bool,
@@ -1166,7 +1149,7 @@ fn interpret_expression<'g>(
 fn match_expression<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     lookup: RuleLookup<'_, 'g>,
-    params: &[ParamBinding<'_, 'g>],
+    params: Bindings<'_, 'g>,
     expression: &RuleExpression<'g>,
     position: usize,
     raw: bool,
@@ -1207,26 +1190,22 @@ fn match_expression<'g>(
 fn interpret_reference<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     lookup: RuleLookup<'_, 'g>,
-    params: &[ParamBinding<'_, 'g>],
+    params: Bindings<'_, 'g>,
     expression: &RuleExpression<'g>,
     position: usize,
     raw: bool,
 ) -> Result<ExpressionMatch, ParseFailure<'g>> {
     match expression {
         RuleExpression::Rule(name) => {
-            // Inside a parametric body, a rule name that matches a
-            // parameter dispatches to the bound argument expression
-            // — interpreted in the *caller's* lookup so anything the
-            // caller wrote (e.g. `Rule("digit")` for a child rule)
-            // still resolves in the caller's grammar. The parameter
-            // binding does not propagate into the recursive call,
-            // so nested parametric invocations get a fresh frame.
-            if let Some(binding) = params.iter().find(|b| b.name == *name) {
+            // Substitution returns to the caller's lexical environment.
+            if let Some(frame) = params
+                && let Some(index) = frame.names.iter().position(|param| param == name)
+            {
                 return interpret_expression(
                     context,
-                    binding.caller_lookup,
-                    binding.caller_bindings,
-                    binding.arg,
+                    frame.caller_lookup,
+                    frame.caller,
+                    &frame.args[index],
                     position,
                     raw,
                 );
@@ -1277,7 +1256,7 @@ fn interpret_reference<'g>(
 fn interpret_atom<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     _lookup: RuleLookup<'_, 'g>,
-    _params: &[ParamBinding<'_, 'g>],
+    _params: Bindings<'_, 'g>,
     expression: &RuleExpression<'g>,
     position: usize,
     raw: bool,
@@ -1356,7 +1335,7 @@ fn interpret_atom<'g>(
 fn interpret_sequence<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     lookup: RuleLookup<'_, 'g>,
-    params: &[ParamBinding<'_, 'g>],
+    params: Bindings<'_, 'g>,
     expression: &RuleExpression<'g>,
     position: usize,
     raw: bool,
@@ -1386,7 +1365,7 @@ fn interpret_sequence<'g>(
 fn interpret_choice<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     lookup: RuleLookup<'_, 'g>,
-    params: &[ParamBinding<'_, 'g>],
+    params: Bindings<'_, 'g>,
     expression: &RuleExpression<'g>,
     position: usize,
     raw: bool,
@@ -1424,7 +1403,7 @@ fn interpret_choice<'g>(
 fn interpret_repetition<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     lookup: RuleLookup<'_, 'g>,
-    params: &[ParamBinding<'_, 'g>],
+    params: Bindings<'_, 'g>,
     expression: &RuleExpression<'g>,
     position: usize,
     raw: bool,
@@ -1476,7 +1455,7 @@ fn interpret_repetition<'g>(
 fn interpret_modifier<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     lookup: RuleLookup<'_, 'g>,
-    params: &[ParamBinding<'_, 'g>],
+    params: Bindings<'_, 'g>,
     expression: &RuleExpression<'g>,
     position: usize,
     raw: bool,
@@ -1537,86 +1516,107 @@ fn interpret_modifier<'g>(
 fn interpret_application<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     lookup: RuleLookup<'_, 'g>,
-    params: &[ParamBinding<'_, 'g>],
+    params: Bindings<'_, 'g>,
     expression: &RuleExpression<'g>,
     position: usize,
     raw: bool,
 ) -> Result<ExpressionMatch, ParseFailure<'g>> {
-    let children_from = context.arena.pending.len();
-    match expression {
-        RuleExpression::Apply { rule, args } => {
-            // Switch the active lookup to the parametric target's
-            // authoring ancestor (so any `Rule(...)` / `Super(...)`
-            // refs in the target's body resolve in the body's own
-            // grammar), but remember the caller's lookup on each
-            // parameter binding so argument expressions — which were
-            // written in the caller's grammar — still resolve through
-            // the caller's scope when the body references them by
-            // parameter name. This is the kernel's analogue of "args
-            // are evaluated by the caller, bodies are evaluated by
-            // the callee."
-            let Some((target, active)) = lookup.resolve_rule(rule) else {
-                return Err(context.expected_at_source(
-                    position,
-                    ExpectedFragment::Rule(rule),
-                    raw,
-                ));
-            };
-            let key = ApplyMemoKey {
-                scope: active.memo_scope(),
-                caller_scope: lookup.memo_scope(),
-                name: rule,
-                args: args.clone(),
-                params: params_memo_key(params),
-                in_trivia: context.in_trivia(),
-            };
-            if let Some(result) =
-                context
-                    .apply_memo
-                    .get(position, &key, &mut context.metrics.memo_probes)
-            {
-                context.metrics.memo_hits = context.metrics.memo_hits.saturating_add(1);
-                return match result {
-                    Ok(applied) => {
-                        let ApplyMatch { matched, children } = applied.clone();
-                        context.arena.push_stored_links(children);
-                        Ok(matched)
-                    }
-                    Err(failure) => Err(failure.clone()),
-                };
-            }
-            context.metrics.memo_misses = context.metrics.memo_misses.saturating_add(1);
-            let bindings: Vec<ParamBinding<'_, 'g>> = target
-                .params
-                .iter()
-                .zip(args.iter())
-                .map(|(name, arg)| ParamBinding {
-                    name,
-                    arg,
-                    caller_lookup: lookup,
-                    caller_bindings: params,
-                })
-                .collect();
-            let result = interpret_expression(
-                context,
-                active,
-                &bindings,
-                &target.expression,
-                position,
-                raw,
-            );
-            let memoized = match &result {
-                Ok(matched) => Ok(ApplyMatch {
-                    matched: *matched,
-                    children: context.arena.store_links(children_from),
-                }),
-                Err(failure) => Err(failure.clone()),
-            };
-            context.apply_memo.insert(position, key, memoized);
-            result
-        }
-        _ => unreachable!("expression dispatched to the matching interpreter"),
+    let RuleExpression::Apply { rule, args } = expression else {
+        unreachable!("expression dispatched to the matching interpreter");
+    };
+    let Some((target, active)) = lookup.resolve_rule(rule) else {
+        return Err(context.expected_at_source(position, ExpectedFragment::Rule(rule), raw));
+    };
+    let raw = matches!(target.trivia, TriviaMode::Raw) || context.in_trivia();
+    if target.params.len() != args.len() {
+        return Err(context.expected_at_source(position, ExpectedFragment::Rule(rule), raw));
     }
+    // The same application site cannot expand itself again without progress,
+    // even if each expansion wraps the arguments in a new expression.
+    // Following lexical callers permits finite nesting such as id<id<digit>>.
+    let mut ancestor = params;
+    while let Some(frame) = ancestor {
+        if frame.position != position {
+            break;
+        }
+        if core::ptr::eq(frame.call, expression) {
+            return Err(context.expected_at_source(position, ExpectedFragment::Rule(rule), raw));
+        }
+        ancestor = frame.caller;
+    }
+    let key = ApplyMemoKey {
+        scope: active.memo_scope(),
+        caller_scope: lookup.memo_scope(),
+        name: rule,
+        args: args.clone(),
+        caller_frame: params.map(|frame| frame.id),
+        in_trivia: context.in_trivia(),
+    };
+    if let Some(result) = context
+        .apply_memo
+        .get(position, &key, &mut context.metrics.memo_probes)
+    {
+        context.metrics.memo_hits = context.metrics.memo_hits.saturating_add(1);
+        let applied = result.as_ref().map_err(Clone::clone)?;
+        context.arena.push_stored_links(applied.children.clone());
+        return Ok(applied.matched);
+    }
+    context.metrics.memo_misses = context.metrics.memo_misses.saturating_add(1);
+    let frame = CallFrame {
+        id: context.next_frame_id,
+        position,
+        call: expression,
+        names: &target.params,
+        args,
+        caller_lookup: lookup,
+        caller: params,
+    };
+    context.next_frame_id += 1;
+    let children_from = context.arena.pending.len();
+    let start = if raw {
+        position
+    } else {
+        context.skip_trivia(position)
+    };
+    context.lookahead_depth += usize::from(raw);
+    let result = interpret_expression(
+        context,
+        active,
+        Some(&frame),
+        &target.expression,
+        start,
+        raw,
+    );
+    context.lookahead_depth -= usize::from(raw);
+    // Applied rules inline their children, but contain cuts like any named rule.
+    let result = match result {
+        Ok(matched)
+            if target
+                .excluded_text
+                .contains(&&context.source[start..matched.end]) =>
+        {
+            context.arena.pending.truncate(children_from);
+            Err(context.expected_at_source(start, ExpectedFragment::Rule(rule), raw))
+        }
+        Ok(matched) => Ok(ExpressionMatch {
+            committed: false,
+            ..matched
+        }),
+        Err(mut failure) => {
+            failure.committed = false;
+            context.note_rule_failure(rule, position, failure.position(), raw);
+            Err(failure)
+        }
+    };
+    let memoized = match &result {
+        Ok(matched) => Ok(ApplyMatch {
+            matched: *matched,
+            children: context.arena.store_links(children_from),
+        }),
+        Err(failure) => Err(failure.clone()),
+    };
+    context.apply_memo.insert(position, key, memoized);
+    result
 }
 
 /// Matches `item` repeatedly from `position` until it fails or stops
@@ -1625,7 +1625,7 @@ fn interpret_application<'g>(
 fn repeat_expression<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     lookup: RuleLookup<'_, 'g>,
-    params: &[ParamBinding<'_, 'g>],
+    params: Bindings<'_, 'g>,
     item: &RuleExpression<'g>,
     position: usize,
     raw: bool,

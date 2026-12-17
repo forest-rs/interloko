@@ -2560,3 +2560,67 @@ fn resolve_stack_reports_inheritance_errors_and_preserves_order() {
         other => panic!("expected ValidationFailed, got {other:?}"),
     }
 }
+
+#[test]
+fn parametric_calls_require_the_declared_arity_even_without_validation() {
+    for definition in ["take<`a`, `b`>", "take<>", "take"] {
+        let source = alloc::format!("rule root = {definition}\nrule take<x> = `a`\n");
+        let rules = parse_grammar_source(&source);
+        assert!(
+            interpret_region(&rules, "root", "a", 0).is_err(),
+            "{definition}"
+        );
+        assert!(interpret_region(&rules, "take", "a", 0).is_err());
+    }
+}
+
+#[test]
+fn parametric_calls_respect_rule_boundaries() {
+    // An inner cut cannot suppress the caller's fallback, on either success or failure.
+    for body in ["^x", "^x `!`"] {
+        let grammar = alloc::format!("rule root = token<`a`> `?` | `a`\nrule token<x> = {body}\n");
+        let rules = parse_grammar_source(&grammar);
+        assert!(interpret_region(&rules, "root", "a", 0).is_ok(), "{body}");
+    }
+}
+
+#[test]
+fn parametric_calls_use_the_targets_trivia_and_exclusions() {
+    let rules = parse_grammar_source("rule root = pair<[0-9]>\nrule pair<x> raw = x `!`\n");
+    assert!(interpret_region(&rules, "root", "1 !", 0).is_err());
+
+    let mut rules = parse_grammar_source("rule root raw = pair<[0-9]>\nrule pair<x> = x `!`\n");
+    assert!(interpret_region(&rules, "root", " 1 !", 0).is_ok());
+    rules[1].excluded_text.push("1 !");
+    assert!(interpret_region(&rules, "root", " 1 !", 0).is_err());
+}
+
+#[test]
+fn parametric_memo_separates_same_inner_call_with_different_bindings() {
+    let rules = parse_grammar_source(
+        "rule root = wrap<`!`> | wrap<`?`>\nrule wrap<x> = inner<x>\nrule inner<y> = y\n",
+    );
+    assert!(interpret_region(&rules, "root", "?", 0).is_ok());
+}
+
+#[test]
+fn parametric_cycles_fail_only_the_recursive_path() {
+    for body in ["loop<x>", "other<x>", "loop<(x x)>"] {
+        let grammar = alloc::format!(
+            "rule root = loop<`!`> | `?`\nrule loop<x> = {body}\nrule other<y> = loop<y>\n"
+        );
+        let rules = parse_grammar_source(&grammar);
+        let error = interpret_region(&rules, "root", "!", 17).unwrap_err();
+        assert_eq!(error.span, Span::new(17, 18));
+        assert!(interpret_region(&rules, "root", "?", 0).is_ok());
+    }
+}
+
+#[test]
+fn parametric_recursion_can_consume_input_and_nest_finite_arguments() {
+    let rules = parse_grammar_source(
+        "rule root = chain<id<id<[0-9]>>, `,`>\nrule chain<x, sep> = x (sep chain<x, sep>)?\nrule id<t> = t\n",
+    );
+    let input = "1,2,3,4,5,6,7,8,9,1,2,3,4,5,6,7,8,9,1,2,3,4,5,6,7,8";
+    assert!(interpret_region(&rules, "root", input, 0).is_ok());
+}
