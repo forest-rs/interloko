@@ -545,7 +545,9 @@ pub fn inspect_region_compiled<'g, 's>(
 /// whole input plus a list of every recovered failure, each reported as
 /// [`interpret_rule_error`] reports it: where the source stopped matching.
 ///
-/// For non-repetition root rules this falls back to
+/// A required first item is checked even at EOF. Only consuming matches can
+/// resynchronize the parser. For other root shapes, including unapplied
+/// parameterized rules and rules with whole-text exclusions, this falls back to
 /// [`inspect_region_compiled`] and wraps the result in a
 /// [`RecoveryReport`] — the report's root may be missing if the root
 /// rule itself failed to match at all.
@@ -556,111 +558,88 @@ pub fn interpret_region_recovering<'g, 's>(
     source: &'s str,
     source_offset: usize,
 ) -> RecoveryReport<'g, 's> {
-    let Some(rule) = grammar.rule(root_rule) else {
-        let report = inspect_region_compiled(grammar, root_rule, source, source_offset);
-        return RecoveryReport::from_inspect(report);
+    let entry = grammar.lookup();
+    let fallback = || {
+        RecoveryReport::from_inspect(inspect_region_compiled(
+            grammar,
+            root_rule,
+            source,
+            source_offset,
+        ))
     };
-    let iteration_target = match &rule.expression {
-        RuleExpression::ZeroOrMore(inner) | RuleExpression::OneOrMore(inner) => {
-            match inner.as_ref() {
-                RuleExpression::Rule(name) => Some(*name),
-                _ => None,
-            }
-        }
-        _ => None,
+    let Some((rule, lookup)) = entry.resolve_rule(root_rule) else {
+        return fallback();
     };
-    let Some(iteration_target) = iteration_target else {
-        let report = inspect_region_compiled(grammar, root_rule, source, source_offset);
-        return RecoveryReport::from_inspect(report);
+    if !rule.params.is_empty() || !rule.excluded_text.is_empty() {
+        return fallback();
+    }
+    let (inner, required) = match &rule.expression {
+        RuleExpression::ZeroOrMore(inner) => (inner, false),
+        RuleExpression::OneOrMore(inner) => (inner, true),
+        _ => return fallback(),
     };
-
-    let lookup = grammar.lookup();
+    let RuleExpression::Rule(item) = inner.as_ref() else {
+        return fallback();
+    };
+    // Resolve the body in its author's scope, while the entry grammar
+    // supplies the trivia policy for the whole parse.
     let raw = matches!(rule.trivia, TriviaMode::Raw);
-    let mut context = ParseContext::new(source, source_offset, lookup);
-    let mut children: Vec<RuleNode<'g, 's>> = Vec::new();
-    let mut errors: Vec<ParseError<'g>> = Vec::new();
-    let mut position = 0_usize;
-
-    while position < source.len() {
-        let try_position = if raw {
-            position
-        } else {
-            context.skip_trivia(position)
-        };
-        if try_position >= source.len() {
+    let item_raw = lookup
+        .rule(item)
+        .is_some_and(|rule| matches!(rule.trivia, TriviaMode::Raw));
+    let mut context = ParseContext::new(source, source_offset, entry);
+    let mut children = Vec::new();
+    let mut errors = Vec::new();
+    let mut position = if raw { 0 } else { context.skip_trivia(0) };
+    let mut skipped = None;
+    loop {
+        if !raw && !item_raw {
+            position = context.skip_trivia(position);
+        }
+        let needs_first = required && children.is_empty() && skipped.is_none();
+        if position == source.len() && !needs_first {
             break;
         }
-        match interpret_rule(&mut context, lookup, iteration_target, try_position) {
-            Ok(node) => {
-                let advance = context.node_end(node);
-                if advance <= position {
-                    // Zero-width match — avoid an infinite loop by
-                    // treating it as a failure and skipping forward.
-                    errors.push(
-                        context
-                            .expected_at_source(
-                                try_position,
-                                ExpectedFragment::Rule(iteration_target),
-                                raw,
-                            )
-                            .into_error(source_offset),
-                    );
-                    position = next_char_boundary(source, try_position);
-                    continue;
-                }
-                children.push(context.rule_node(node));
-                position = advance;
-            }
-            Err(_) => {
-                // Report where the source stopped matching, which needs a
-                // tracking parse; failures are rare, so only they pay.
-                errors.push(interpret_rule_error_with(
-                    lookup,
-                    iteration_target,
+        let result = interpret_rule(&mut context, lookup, item, position);
+        if let Ok(node) = result
+            && (context.node_end(node) > position || position == source.len())
+        {
+            if let Some(start) = skipped.take() {
+                children.push(recovery_node(
                     source,
-                    try_position,
                     source_offset,
+                    start,
+                    context.arena.nodes[node].start,
                 ));
-                let recovery_start = try_position;
-                let mut scan = next_char_boundary(source, try_position);
-                let mut recovered: Option<NodeId> = None;
-                while scan < source.len() {
-                    let scan_position = if raw { scan } else { context.skip_trivia(scan) };
-                    if scan_position >= source.len() {
-                        break;
-                    }
-                    if let Ok(node) =
-                        interpret_rule(&mut context, lookup, iteration_target, scan_position)
-                    {
-                        recovered = Some(node);
-                        break;
-                    }
-                    scan = next_char_boundary(source, scan);
-                }
-                let recovery_end = match recovered {
-                    Some(node) => context.arena.nodes[node].start,
-                    None => source.len(),
-                };
-                if recovery_end > recovery_start {
-                    children.push(RuleNode {
-                        kind: RuleNodeKind::RecoveryError,
-                        span: Span::new(
-                            source_offset + recovery_start,
-                            source_offset + recovery_end,
-                        ),
-                        text: &source[recovery_start..recovery_end],
-                        children: Vec::new(),
-                        binding_name: None,
-                    });
-                }
-                if let Some(node) = recovered {
-                    position = context.node_end(node);
-                    children.push(context.rule_node(node));
-                } else {
-                    position = source.len();
-                }
             }
+            children.push(context.rule_node(node));
+            position = context.node_end(node);
+            continue;
         }
+        // A raw item gets first chance to consume trailing whitespace.
+        if item_raw && !raw && !needs_first && context.skip_trivia(position) == source.len() {
+            break;
+        }
+        if skipped.is_none() {
+            // Only the first failure of a skipped region needs a tracking parse.
+            let error = match result {
+                Ok(_) => context
+                    .expected_at_source(position, ExpectedFragment::Rule(item), item_raw)
+                    .into_error(source_offset),
+                Err(_) => {
+                    interpret_rule_error_with(entry, lookup, item, source, position, source_offset)
+                }
+            };
+            errors.push(error);
+            if position == source.len() {
+                break;
+            }
+            skipped = Some(position);
+        }
+        position = next_char_boundary(source, position);
+    }
+    if let Some(start) = skipped {
+        children.push(recovery_node(source, source_offset, start, source.len()));
     }
 
     let root = RuleNode {
@@ -674,6 +653,21 @@ pub fn interpret_region_recovering<'g, 's>(
         root: Some(root),
         errors,
         metrics: context.finish_metrics(),
+    }
+}
+
+fn recovery_node<'s>(
+    source: &'s str,
+    offset: usize,
+    start: usize,
+    end: usize,
+) -> RuleNode<'static, 's> {
+    RuleNode {
+        kind: RuleNodeKind::RecoveryError,
+        span: Span::new(offset + start, offset + end),
+        text: &source[start..end],
+        children: Vec::new(),
+        binding_name: None,
     }
 }
 
@@ -746,7 +740,8 @@ fn inspect_region_with<'g, 's>(
 /// statement's own failure is inside it. A rule that failed there without
 /// consuming anything is expected there as a whole
 /// ([`ExpectedFragment::Rule`]), alongside its first fragments; failures
-/// inside a lookahead are not counted.
+/// inside a lookahead are not counted. Positions beyond the region refer
+/// to its end. A position within a UTF-8 scalar refers to its first byte.
 #[must_use]
 pub fn interpret_rule_error<'g>(
     rules: &[SourceAuthoredRule<'g>],
@@ -755,13 +750,8 @@ pub fn interpret_rule_error<'g>(
     position: usize,
     source_offset: usize,
 ) -> ParseError<'g> {
-    interpret_rule_error_with(
-        RuleLookup::from_slice(rules),
-        rule_name,
-        source,
-        position,
-        source_offset,
-    )
+    let lookup = RuleLookup::from_slice(rules);
+    interpret_rule_error_with(lookup, lookup, rule_name, source, position, source_offset)
 }
 
 /// Same as [`interpret_rule_error`] but accepts a pre-built [`CompiledGrammar`].
@@ -773,10 +763,18 @@ pub fn interpret_rule_error_compiled<'g>(
     position: usize,
     source_offset: usize,
 ) -> ParseError<'g> {
-    interpret_rule_error_with(grammar.lookup(), rule_name, source, position, source_offset)
+    interpret_rule_error_with(
+        grammar.lookup(),
+        grammar.lookup(),
+        rule_name,
+        source,
+        position,
+        source_offset,
+    )
 }
 
 fn interpret_rule_error_with<'g>(
+    entry: RuleLookup<'_, 'g>,
     lookup: RuleLookup<'_, 'g>,
     rule_name: &'g str,
     source: &str,
@@ -786,7 +784,8 @@ fn interpret_rule_error_with<'g>(
     let raw = lookup
         .rule(rule_name)
         .is_some_and(|rule| matches!(rule.trivia, TriviaMode::Raw));
-    let mut context = ParseContext::tracking_farthest(source, source_offset, lookup);
+    let position = source.floor_char_boundary(position);
+    let mut context = ParseContext::tracking_farthest(source, source_offset, entry);
     let Err(failure) = interpret_rule(&mut context, lookup, rule_name, position) else {
         return context
             .expected_at_source(position, ExpectedFragment::Rule(rule_name), raw)
