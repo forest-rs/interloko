@@ -25,6 +25,7 @@ pub const PSEUDO_CATALOG_TOML: &str = include_str!("../diagnostics/pseudo.mf2.to
 #[derive(Clone, Debug)]
 pub struct DiagnosticCatalog {
     catalog: Catalog,
+    format_locale: message_format::Locale,
 }
 
 impl DiagnosticCatalog {
@@ -41,33 +42,43 @@ impl DiagnosticCatalog {
     fn embedded(bytes: &'static [u8]) -> Result<Self, DiagnosticCatalogError> {
         let catalog = Catalog::from_static(bytes)
             .map_err(|error| DiagnosticCatalogError::Load(error.to_string()))?;
-        Ok(Self { catalog })
+        Ok(Self {
+            catalog,
+            format_locale: "en".parse().expect("valid English locale"),
+        })
     }
 
     /// Loads the catalog selected by the Interloko command-line environment.
     ///
     /// `INTERLOKO_DIAGNOSTIC_CATALOG` specifies a TOML file and takes precedence
     /// over `INTERLOKO_DIAGNOSTIC_LOCALE` (`en` by default, or `pseudo`).
+    /// `INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE` separately selects ICU formatting
+    /// rules (English by default), regardless of which catalog is selected.
     /// An invalid selection is an error, with no fallback to another catalog.
     #[cfg(feature = "toml")]
     pub fn from_env() -> Result<Self, DiagnosticCatalogError> {
         use std::{env, fs, path::PathBuf};
 
-        if let Some(path) = env::var_os("INTERLOKO_DIAGNOSTIC_CATALOG") {
+        let mut catalog = if let Some(path) = env::var_os("INTERLOKO_DIAGNOSTIC_CATALOG") {
             let path = PathBuf::from(path);
             let source = fs::read_to_string(&path).map_err(|error| {
                 DiagnosticCatalogError::Read(format!("{}: {error}", path.display()))
             })?;
-            return Self::from_toml_source(path.display().to_string(), &source);
+            Self::from_toml_source(path.display().to_string(), &source)?
+        } else {
+            let locale = env::var_os("INTERLOKO_DIAGNOSTIC_LOCALE").unwrap_or_else(|| "en".into());
+            match locale.to_str() {
+                Some("en") => Self::english(),
+                Some("pseudo") => Self::pseudo(),
+                _ => Err(DiagnosticCatalogError::UnsupportedLocale(
+                    locale.to_string_lossy().into_owned(),
+                )),
+            }?
+        };
+        if let Some(locale) = env::var_os("INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE") {
+            catalog.format_locale = parse_format_locale(&locale.to_string_lossy())?;
         }
-        let locale = env::var_os("INTERLOKO_DIAGNOSTIC_LOCALE").unwrap_or_else(|| "en".into());
-        match locale.to_str() {
-            Some("en") => Self::english(),
-            Some("pseudo") => Self::pseudo(),
-            _ => Err(DiagnosticCatalogError::UnsupportedLocale(
-                locale.to_string_lossy().into_owned(),
-            )),
-        }
+        Ok(catalog)
     }
 
     /// Compiles a diagnostic catalog from a MessageFormat resource TOML source.
@@ -86,7 +97,10 @@ impl DiagnosticCatalog {
             .map_err(|error| DiagnosticCatalogError::Compile(error.to_string()))?;
         let catalog = Catalog::from_vec(bytes)
             .map_err(|error| DiagnosticCatalogError::Load(error.to_string()))?;
-        Ok(Self { catalog })
+        Ok(Self {
+            catalog,
+            format_locale: "en".parse().expect("valid English locale"),
+        })
     }
 
     /// Returns true when this catalog contains a message for `code`.
@@ -97,16 +111,39 @@ impl DiagnosticCatalog {
 
     /// Creates a reusable formatter borrowing this catalog.
     ///
-    /// English and pseudo-English use English number and plural rules. The same
-    /// rules apply to TOML overrides, which carry no locale information.
+    /// Uses English number and plural rules unless the CLI environment
+    /// explicitly selected another formatting locale.
     pub fn renderer(&self) -> Result<DiagnosticRenderer<'_>, DiagnosticCatalogError> {
-        let locale = "en".parse().expect("valid English locale");
+        self.renderer_for_parsed_locale(&self.format_locale)
+    }
+
+    /// Creates a reusable formatter using the supplied ICU formatting locale.
+    pub fn renderer_for_locale(
+        &self,
+        locale: &str,
+    ) -> Result<DiagnosticRenderer<'_>, DiagnosticCatalogError> {
+        self.renderer_for_parsed_locale(&parse_format_locale(locale)?)
+    }
+
+    fn renderer_for_parsed_locale(
+        &self,
+        locale: &message_format::Locale,
+    ) -> Result<DiagnosticRenderer<'_>, DiagnosticCatalogError> {
         let formatter = self
             .catalog
-            .formatter_for_locale(&locale)
+            .formatter_for_locale(locale)
             .map_err(|error| DiagnosticCatalogError::Formatter(error.to_string()))?;
         Ok(DiagnosticRenderer { formatter })
     }
+}
+
+fn parse_format_locale(locale: &str) -> Result<message_format::Locale, DiagnosticCatalogError> {
+    locale.parse::<message_format::Locale>().map_err(|error| {
+        DiagnosticCatalogError::InvalidFormatLocale {
+            locale: locale.to_owned(),
+            message: error.to_string(),
+        }
+    })
 }
 
 /// Reusable MessageFormat state for one diagnostic catalog.
@@ -168,6 +205,13 @@ pub enum DiagnosticCatalogError {
     Load(String),
     /// The formatter could not initialize its locale data.
     Formatter(String),
+    /// The requested MessageFormat formatting locale is malformed or unsupported.
+    InvalidFormatLocale {
+        /// Locale identifier supplied by the caller.
+        locale: String,
+        /// Locale parser's explanation.
+        message: String,
+    },
 }
 
 impl fmt::Display for DiagnosticCatalogError {
@@ -182,6 +226,12 @@ impl fmt::Display for DiagnosticCatalogError {
             }
             Self::Load(message) => write!(formatter, "diagnostic catalog load error: {message}"),
             Self::Formatter(message) => write!(formatter, "diagnostic formatter error: {message}"),
+            Self::InvalidFormatLocale { locale, message } => {
+                write!(
+                    formatter,
+                    "invalid diagnostic format locale `{locale}`: {message}"
+                )
+            }
             Self::Compile(message) => {
                 write!(formatter, "diagnostic catalog compile error: {message}")
             }
@@ -338,6 +388,36 @@ mod tests {
                     .starts_with("[ps] compiler bug:")
             );
         }
+    }
+
+    #[test]
+    #[cfg(feature = "toml")]
+    fn formatting_locale_is_independent_from_catalog_language() {
+        let catalog = DiagnosticCatalog::from_toml_source(
+            "number",
+            r#"[messages]
+"lower.invalid-semantic" = "{ $count :number }"
+"#,
+        )
+        .unwrap();
+        let diagnostic = Diagnostic::error(Span::new(0, 1), DiagnosticCode::LowerInvalidSemantic)
+            .with_arg(DiagnosticArg::unsigned("count", 1234));
+        assert_eq!(
+            catalog.renderer().unwrap().render(&diagnostic).unwrap(),
+            "1,234"
+        );
+        assert_eq!(
+            catalog
+                .renderer_for_locale("fr")
+                .unwrap()
+                .render(&diagnostic)
+                .unwrap(),
+            "1\u{202f}234"
+        );
+        assert!(matches!(
+            catalog.renderer_for_locale("not a locale"),
+            Err(DiagnosticCatalogError::InvalidFormatLocale { .. })
+        ));
     }
 }
 

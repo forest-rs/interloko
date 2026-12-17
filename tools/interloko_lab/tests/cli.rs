@@ -95,6 +95,7 @@ fn run_lab_failure(args: &[&str]) -> String {
 fn run_lab_failure_with_env(args: &[&str], envs: &[(&str, &str)]) -> String {
     let mut command = Command::new(bin());
     command.env_remove("INTERLOKO_DIAGNOSTIC_CATALOG");
+    command.env_remove("INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE");
     command.args(args);
     for (name, value) in envs {
         command.env(name, value);
@@ -153,6 +154,46 @@ fn diagnostics_reject_unsupported_locales() {
         stderr.contains("unsupported diagnostic locale `unknown`"),
         "{stderr}"
     );
+}
+
+#[test]
+fn diagnostics_reject_malformed_format_locale_override() {
+    let diagnostic = fixture("diagnostic_unknown_local.loko");
+    let path = diagnostic.to_str().unwrap();
+    let stderr = run_lab_failure_with_env(
+        &["dump", path, "--stage", "sem"],
+        &[("INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE", "not a locale")],
+    );
+    assert!(
+        stderr.contains("invalid diagnostic format locale `not a locale`"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn diagnostics_use_format_locale_override_with_custom_catalog() {
+    let catalog_path = std::env::temp_dir().join(format!(
+        "interloko-format-locale-{}.mf2.toml",
+        std::process::id()
+    ));
+    fs::write(
+        &catalog_path,
+        "[messages]\n\"sem.function-arity-mismatch\" = \"got { $actual_count :number minimumFractionDigits=2 }, expected { $expected_count :number minimumFractionDigits=2 }\"\n",
+    )
+    .expect("formatting catalog should be written");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../corpus/fail/diagnostics/function_arity.loko");
+    let path = fixture.to_str().expect("fixture path should be utf8");
+    let catalog = catalog_path.to_str().expect("catalog path should be utf8");
+    let (_stdout, stderr) = run_lab_success_with_env(
+        &["dump", path, "--stage", "sem"],
+        &[
+            ("INTERLOKO_DIAGNOSTIC_CATALOG", catalog),
+            ("INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE", "fr"),
+        ],
+    );
+    let _ = fs::remove_file(catalog_path);
+    assert!(stderr.contains("1,00"), "{stderr}");
 }
 
 #[test]
