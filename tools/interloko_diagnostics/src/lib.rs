@@ -2,16 +2,18 @@
 //!
 //! `interloko_compiler` emits structured diagnostic facts. This crate owns the
 //! presentation step that turns those facts into user-facing text through
-//! MessageFormat catalogs.
+//! MessageFormat catalogs. The default `toml` feature supports compiling override
+//! catalogs at runtime. Disable it to use only the embedded catalogs.
 
 use std::error::Error;
 use std::fmt;
 
 use interloko_compiler::diagnostic::{Diagnostic, DiagnosticArgValue, DiagnosticCode};
-use message_format::compiler::CompileOptions;
 use message_format::runtime::{FormatError, Value};
 use message_format::{Catalog, MessageFormatter};
-use message_format_resource_toml::parse_resource_toml;
+
+#[cfg(feature = "toml")]
+mod resource;
 
 /// Built-in English diagnostic catalog source.
 pub const ENGLISH_CATALOG_TOML: &str = include_str!("../diagnostics/en.mf2.toml");
@@ -26,35 +28,38 @@ pub struct DiagnosticCatalog {
 }
 
 impl DiagnosticCatalog {
-    /// Compiles the built-in English diagnostic catalog.
+    /// Loads the embedded English diagnostic catalog.
     pub fn english() -> Result<Self, DiagnosticCatalogError> {
-        Self::from_toml_source("interloko-diagnostics/en", ENGLISH_CATALOG_TOML)
+        Self::embedded(include_bytes!(concat!(env!("OUT_DIR"), "/en.mfcat")))
     }
 
-    /// Compiles the built-in pseudo-localized diagnostic catalog.
+    /// Loads the embedded pseudo-localized diagnostic catalog.
     pub fn pseudo() -> Result<Self, DiagnosticCatalogError> {
-        Self::from_toml_source("interloko-diagnostics/pseudo", PSEUDO_CATALOG_TOML)
+        Self::embedded(include_bytes!(concat!(env!("OUT_DIR"), "/pseudo.mfcat")))
+    }
+
+    fn embedded(bytes: &'static [u8]) -> Result<Self, DiagnosticCatalogError> {
+        let catalog = Catalog::from_static(bytes)
+            .map_err(|error| DiagnosticCatalogError::Load(error.to_string()))?;
+        Ok(Self { catalog })
     }
 
     /// Compiles a diagnostic catalog from a MessageFormat resource TOML source.
     ///
     /// Message IDs should match [`DiagnosticCode::as_str`].
+    #[cfg(feature = "toml")]
     pub fn from_toml_source(
         name: impl Into<String>,
         source: &str,
     ) -> Result<Self, DiagnosticCatalogError> {
         let name = name.into();
-        let input = parse_resource_toml(&name, source)
+        let input = message_format_resource_toml::parse_resource_toml(&name, source)
             .map_err(|err| DiagnosticCatalogError::ResourceToml(format!("{name}: {err}")))?;
-        let (catalog, _source_map) = Catalog::compile_resources(
-            [input],
-            CompileOptions {
-                // Keep CLI output and corpus comparisons free of implicit controls.
-                default_bidi_isolation: false,
-                ..CompileOptions::default()
-            },
-        )
-        .map_err(|err| DiagnosticCatalogError::Compile(err.to_string()))?;
+        let bytes = resource::builder(input)
+            .and_then(|builder| builder.compile_bytes())
+            .map_err(|error| DiagnosticCatalogError::Compile(error.to_string()))?;
+        let catalog = Catalog::from_vec(bytes)
+            .map_err(|error| DiagnosticCatalogError::Load(error.to_string()))?;
         Ok(Self { catalog })
     }
 
@@ -129,6 +134,8 @@ pub enum DiagnosticCatalogError {
     ResourceToml(String),
     /// MessageFormat compilation rejected the catalog source.
     Compile(String),
+    /// MessageFormat rejected the compiled catalog bytes.
+    Load(String),
     /// The formatter could not initialize its locale data.
     Formatter(String),
 }
@@ -139,6 +146,7 @@ impl fmt::Display for DiagnosticCatalogError {
             Self::ResourceToml(message) => {
                 write!(formatter, "diagnostic catalog resource error: {message}")
             }
+            Self::Load(message) => write!(formatter, "diagnostic catalog load error: {message}"),
             Self::Formatter(message) => write!(formatter, "diagnostic formatter error: {message}"),
             Self::Compile(message) => {
                 write!(formatter, "diagnostic catalog compile error: {message}")
@@ -203,7 +211,7 @@ mod tests {
 
     #[test]
     fn english_catalog_covers_all_diagnostic_codes() {
-        let catalog = DiagnosticCatalog::english().expect("english catalog compiles");
+        let catalog = DiagnosticCatalog::english().expect("english catalog loads");
 
         for code in DiagnosticCode::ALL {
             assert!(
@@ -216,7 +224,7 @@ mod tests {
 
     #[test]
     fn pseudo_catalog_covers_all_diagnostic_codes() {
-        let catalog = DiagnosticCatalog::pseudo().expect("pseudo catalog compiles");
+        let catalog = DiagnosticCatalog::pseudo().expect("pseudo catalog loads");
 
         for code in DiagnosticCode::ALL {
             assert!(
@@ -225,6 +233,106 @@ mod tests {
                 code.as_str()
             );
         }
+    }
+
+    #[test]
+    fn apply_target_uses_the_compilers_expected_type_in_both_catalogs() {
+        let diagnostic =
+            Diagnostic::error(Span::new(0, 1), DiagnosticCode::ApplyTargetTypeMismatch)
+                .with_arg(DiagnosticArg::text("expected", "<callable>"))
+                .with_arg(DiagnosticArg::text("actual", "<integer>"));
+        for (catalog, expected) in [
+            (
+                DiagnosticCatalog::english().unwrap(),
+                "apply calls a function, generic or <callable> value, not <integer>",
+            ),
+            (
+                DiagnosticCatalog::pseudo().unwrap(),
+                "[ps] apply target got <integer>, need <callable>",
+            ),
+        ] {
+            assert_eq!(
+                catalog.renderer().unwrap().render(&diagnostic).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn uncategorized_diagnostics_render_through_catalog() {
+        let catalog = DiagnosticCatalog::english().unwrap();
+        let mut renderer = catalog.renderer().unwrap();
+        let diagnostic = Diagnostic::error(Span::new(0, 7), DiagnosticCode::Uncategorized);
+
+        assert_eq!(
+            renderer.render(&diagnostic).expect("diagnostic renders"),
+            "uncategorized diagnostic"
+        );
+    }
+
+    #[test]
+    fn internal_compiler_errors_render_their_detail() {
+        let lowering = interloko_compiler::lower::LowerError::InvalidSemantic {
+            message: "if condition is not bool".into(),
+            span: None,
+        }
+        .diagnostic()
+        .expect("an internal lowering failure is reported");
+        let emission = interloko_compiler::tape::TapeError::Build {
+            message: "verifier rejected f0".into(),
+        }
+        .diagnostic()
+        .expect("an internal emission failure is reported");
+
+        let catalog = DiagnosticCatalog::english().unwrap();
+        let mut english = catalog.renderer().unwrap();
+        assert_eq!(
+            english.render(&lowering).expect("diagnostic renders"),
+            "internal compiler error: lowering rejected a checked program: if condition is not bool"
+        );
+        assert_eq!(
+            english.render(&emission).expect("diagnostic renders"),
+            "internal compiler error: execution tape builder rejected the emitted program: verifier rejected f0"
+        );
+        let catalog = DiagnosticCatalog::pseudo().unwrap();
+        let mut pseudo = catalog.renderer().unwrap();
+        for diagnostic in [&lowering, &emission] {
+            assert!(
+                pseudo
+                    .render(diagnostic)
+                    .expect("diagnostic renders")
+                    .starts_with("[ps] compiler bug:")
+            );
+        }
+    }
+}
+
+#[cfg(all(test, feature = "toml"))]
+mod override_tests {
+    use interloko_compiler::diagnostic::DiagnosticArg;
+    use interloko_compiler::syntax::Span;
+
+    use super::*;
+
+    #[test]
+    fn invalid_overrides_identify_the_source_and_message() {
+        let resource = DiagnosticCatalog::from_toml_source("bad.toml", "[messages").unwrap_err();
+        assert!(
+            matches!(resource, DiagnosticCatalogError::ResourceToml(ref detail) if detail.contains("bad.toml"))
+        );
+        let message = DiagnosticCatalog::from_toml_source(
+            "broken.toml",
+            r#"
+[messages]
+"sem.unresolved-local" = "local {"
+"#,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(message, DiagnosticCatalogError::Compile(ref detail)
+            if detail.contains("broken.toml") && detail.contains("sem.unresolved-local")),
+            "{message}"
+        );
     }
 
     #[test]
@@ -331,53 +439,5 @@ mod tests {
             renderer.render(&diagnostic).expect("diagnostic renders"),
             "art1 -1 2 18446744073709551615"
         );
-    }
-
-    #[test]
-    fn uncategorized_diagnostics_render_through_catalog() {
-        let catalog = DiagnosticCatalog::english().unwrap();
-        let mut renderer = catalog.renderer().unwrap();
-        let diagnostic = Diagnostic::error(Span::new(0, 7), DiagnosticCode::Uncategorized);
-
-        assert_eq!(
-            renderer.render(&diagnostic).expect("diagnostic renders"),
-            "uncategorized diagnostic"
-        );
-    }
-
-    #[test]
-    fn internal_compiler_errors_render_their_detail() {
-        let lowering = interloko_compiler::lower::LowerError::InvalidSemantic {
-            message: "if condition is not bool".into(),
-            span: None,
-        }
-        .diagnostic()
-        .expect("an internal lowering failure is reported");
-        let emission = interloko_compiler::tape::TapeError::Build {
-            message: "verifier rejected f0".into(),
-        }
-        .diagnostic()
-        .expect("an internal emission failure is reported");
-
-        let catalog = DiagnosticCatalog::english().unwrap();
-        let mut english = catalog.renderer().unwrap();
-        assert_eq!(
-            english.render(&lowering).expect("diagnostic renders"),
-            "internal compiler error: lowering rejected a checked program: if condition is not bool"
-        );
-        assert_eq!(
-            english.render(&emission).expect("diagnostic renders"),
-            "internal compiler error: execution tape builder rejected the emitted program: verifier rejected f0"
-        );
-        let catalog = DiagnosticCatalog::pseudo().unwrap();
-        let mut pseudo = catalog.renderer().unwrap();
-        for diagnostic in [&lowering, &emission] {
-            assert!(
-                pseudo
-                    .render(diagnostic)
-                    .expect("diagnostic renders")
-                    .starts_with("[ps] compiler bug:")
-            );
-        }
     }
 }

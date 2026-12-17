@@ -94,7 +94,16 @@ resource TOML:
   "missing required init keyword { $keyword } for slot { $slot }"
 ```
 
-Tools can compile a custom catalog with `DiagnosticCatalog::from_toml_source`.
+Cargo compiles the English and pseudo-English resources into embedded catalogs.
+The build checks that pseudo-English uses only arguments present in the
+corresponding English message. Tests check both catalogs against
+`DiagnosticCode::ALL`.
+
+The default `toml` feature enables `DiagnosticCatalog::from_toml_source` for
+runtime overrides. Tools that only use embedded messages can disable default
+features, as `interloko_corpus` does, to keep the TOML parser and MessageFormat
+compiler out of their runtime dependencies.
+
 An override replaces the entire catalog. Rendering an omitted code fails.
 The built-in ICU host uses English number and plural rules for English,
 pseudo-English and overrides. Plain-text output disables implicit bidirectional
@@ -115,7 +124,8 @@ for diagnostic in diagnostics {
 }
 ```
 
-Formatter initialization can return `DiagnosticCatalogError::Formatter`.
+Catalog verification can return `DiagnosticCatalogError::Load` and formatter
+initialization can return `DiagnosticCatalogError::Formatter`.
 For rendering errors, match `MissingArgument { code, name }` and
 `Format { code, message }` in place of the old string-only
 `FormatDiagnostics` and `Format` variants. Strict rendering reports the first
