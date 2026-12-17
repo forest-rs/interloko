@@ -1,13 +1,14 @@
 use alloc::format;
-use alloc::string::{String, ToString};
+use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Diagnostic, DiagnosticArgValue};
 use crate::source_data::{self, SourceData};
 use crate::syntax::Span;
 
 use super::actions::{GrammarActionValue, evaluate_rule_action};
+use super::expected_message;
 use super::interpreter::{
     InterpretedParse, InterpretedParseError, interpret_region_result,
     interpreted_rule_applications, interpreted_rule_counts, interpreted_rule_node_source_data,
@@ -16,8 +17,8 @@ use super::interpreter::{
 use super::{
     GrammarId, GrammarProjection, GrammarRule, GrammarRuleId, ProjectionOrigin,
     RECORDS_GRAMMAR_NAME, StagedParseDriver, StagedParseOracle, StagedRegionEmission,
-    grammar_rule_expression_data_from_expr, source_span_data, staged_action_error_diagnostic,
-    staged_expected_diagnostic,
+    expected_fragment_dump, expected_fragments_value, grammar_rule_expression_data_from_expr,
+    source_span_data, staged_action_error_diagnostic, staged_expected_diagnostic,
 };
 
 const RECORDS_GRAMMAR_RESOURCE: &str = "grammars/records.grammar";
@@ -61,13 +62,13 @@ fn emission_from_interpreted_parse(
                 _ => diagnostics.push(staged_expected_diagnostic(
                     record.span.into(),
                     "records",
-                    "frontend class action output",
+                    expected_message("grammar.records.frontend-class-action-output"),
                 )),
             },
             Ok(None) => diagnostics.push(staged_expected_diagnostic(
                 record.span.into(),
                 "records",
-                "record action",
+                expected_message("grammar.records.action"),
             )),
             Err(error) => diagnostics.push(staged_action_error_diagnostic(error, "records")),
         }
@@ -76,7 +77,7 @@ fn emission_from_interpreted_parse(
         diagnostics.push(staged_expected_diagnostic(
             parse.root.span.into(),
             "records",
-            "`record name`",
+            DiagnosticArgValue::Text("`record name`".to_string()),
         ));
     }
     StagedRegionEmission {
@@ -139,7 +140,9 @@ fn records_parse_error_emission(
                                     error
                                         .expected
                                         .iter()
-                                        .map(|item| SourceData::string(format!("{item}")))
+                                        .map(|item| {
+                                            SourceData::string(expected_fragment_dump(item))
+                                        })
                                         .collect(),
                                 ),
                             ),
@@ -160,25 +163,16 @@ fn records_parse_error_diagnostic(
     source_offset: usize,
     error: &InterpretedParseError,
 ) -> Diagnostic {
-    let expected = joined_expected(error);
+    let expected = if error.expected.is_empty() {
+        expected_message("grammar.expected-records")
+    } else {
+        expected_fragments_value(&error.expected)
+    };
     staged_expected_diagnostic(
         parse_error_span(body, source_offset, error.span),
         "records",
-        &expected,
+        expected,
     )
-}
-
-fn joined_expected(error: &InterpretedParseError) -> String {
-    if error.expected.is_empty() {
-        "records grammar".to_string()
-    } else {
-        error
-            .expected
-            .iter()
-            .map(|expected| format!("{expected}"))
-            .collect::<Vec<_>>()
-            .join(" or ")
-    }
 }
 
 fn parse_error_span(body: &str, source_offset: usize, span: interloko_grammar::Span) -> Span {

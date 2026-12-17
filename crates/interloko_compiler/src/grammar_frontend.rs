@@ -17,13 +17,16 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
+use interloko_grammar::ExpectedFragment;
 
 pub use interloko_grammar::{
     GrammarAction, GrammarActionArg, GrammarActionTerm, RuleAnnotation, RuleExpression,
     TransformOutput,
 };
 
-use crate::diagnostic::{Diagnostic, DiagnosticArg, DiagnosticCode};
+use crate::diagnostic::{
+    Diagnostic, DiagnosticArg, DiagnosticArgValue, DiagnosticCode, DiagnosticMessage,
+};
 use crate::identity::{SourceFileId, StableIdBuilder};
 use crate::source_data::{self, SourceData};
 use crate::syntax::{CstElement, CstKind, CstNode, Span, SyntaxTree};
@@ -2600,7 +2603,10 @@ fn find_staged_region_end(
         offset = line.end;
     }
     let span = Span::new(source.len(), source.len());
-    diagnostics.push(expected_syntax_diagnostic(span, STAGED_LOKO_END));
+    diagnostics.push(expected_syntax_diagnostic(
+        span,
+        DiagnosticArgValue::Text(STAGED_LOKO_END.to_string()),
+    ));
     (source.len(), span, source.len())
 }
 
@@ -2615,26 +2621,79 @@ fn staged_adapter_names(regions: &[DiscoveredStagedRegion<'_>]) -> Vec<&'static 
     names
 }
 
+fn expected_fragments_value(expected: &[ExpectedFragment<'_>]) -> DiagnosticArgValue {
+    let mut alternatives = Vec::new();
+    for fragment in expected {
+        let value = expected_fragment_value(fragment);
+        if !alternatives.contains(&value) {
+            alternatives.push(value);
+        }
+    }
+    DiagnosticArgValue::Alternatives(alternatives)
+}
+
+fn expected_fragment_value(fragment: &ExpectedFragment<'_>) -> DiagnosticArgValue {
+    match fragment {
+        ExpectedFragment::Rule("expression") => expected_message("grammar.expected-expression"),
+        ExpectedFragment::Rule("name") => expected_message("grammar.expected-name"),
+        ExpectedFragment::Rule("type") => expected_message("grammar.expected-type"),
+        ExpectedFragment::Rule(rule) => DiagnosticArgValue::Message(
+            DiagnosticMessage::new("grammar.expected-rule")
+                .with_arg(DiagnosticArg::id("rule", *rule)),
+        ),
+        ExpectedFragment::Literal(token) => DiagnosticArgValue::Text(format!("`{token}`")),
+        ExpectedFragment::CharacterClass(class) => DiagnosticArgValue::Text(format!("[{class}]")),
+        ExpectedFragment::EndOfRegion => expected_message("grammar.expected-end-of-region"),
+        ExpectedFragment::Choice => expected_message("grammar.expected-choice"),
+        ExpectedFragment::NegativeLookahead => {
+            expected_message("grammar.expected-nonmatching-form")
+        }
+        _ => expected_message("grammar.expected-syntax"),
+    }
+}
+
+fn expected_fragment_dump(fragment: &ExpectedFragment<'_>) -> String {
+    match fragment {
+        ExpectedFragment::Rule(rule) => format!("rule:{rule}"),
+        ExpectedFragment::Literal(token) => format!("literal:{token}"),
+        ExpectedFragment::CharacterClass(class) => format!("character-class:{class}"),
+        ExpectedFragment::EndOfRegion => "end-of-region".to_string(),
+        ExpectedFragment::Choice => "choice".to_string(),
+        ExpectedFragment::NegativeLookahead => "negative-lookahead".to_string(),
+        _ => "other".to_string(),
+    }
+}
+
+fn expected_message(id: &'static str) -> DiagnosticArgValue {
+    DiagnosticArgValue::Message(DiagnosticMessage::new(id))
+}
+
 fn unknown_staged_grammar_diagnostic(span: Span, registry: &GrammarFrontendRegistry) -> Diagnostic {
+    let adapters = registry
+        .staged_adapter_names()
+        .into_iter()
+        .map(|adapter| DiagnosticArgValue::Id(adapter.to_string()))
+        .collect();
     expected_syntax_diagnostic(
         span,
-        &format!(
-            "registered staged grammar ({})",
-            registry.staged_adapter_names().join(", ")
+        DiagnosticArgValue::Message(
+            DiagnosticMessage::new("grammar.expected-registered-staged-grammar").with_arg(
+                DiagnosticArg::new("adapters", DiagnosticArgValue::Alternatives(adapters)),
+            ),
         ),
     )
 }
 
 fn missing_activation_diagnostic(span: Span, name: &str) -> Diagnostic {
-    Diagnostic::error(span, DiagnosticCode::SyntaxExpectedToken).with_arg(DiagnosticArg::text(
-        "expected",
-        format!("{GRAMMAR_ACTIVATE_PREFIX} {name}"),
-    ))
+    expected_syntax_diagnostic(
+        span,
+        DiagnosticArgValue::Text(format!("{GRAMMAR_ACTIVATE_PREFIX} {name}")),
+    )
 }
 
-fn expected_syntax_diagnostic(span: Span, expected: &str) -> Diagnostic {
+fn expected_syntax_diagnostic(span: Span, expected: DiagnosticArgValue) -> Diagnostic {
     Diagnostic::error(span, DiagnosticCode::SyntaxExpectedToken)
-        .with_arg(DiagnosticArg::text("expected", expected))
+        .with_arg(DiagnosticArg::new("expected", expected))
 }
 
 fn unknown_environment_diagnostic(
@@ -2642,31 +2701,43 @@ fn unknown_environment_diagnostic(
     environment: &str,
     registry: &GrammarFrontendRegistry,
 ) -> Diagnostic {
-    Diagnostic::error(span, DiagnosticCode::SyntaxExpectedToken)
-        .with_arg(DiagnosticArg::text(
-            "expected",
-            format!(
-                "registered grammar environment ({})",
-                registry.environment_slugs().join(", ")
+    let environments = registry
+        .environment_slugs()
+        .into_iter()
+        .map(|environment| DiagnosticArgValue::Id(environment.to_string()))
+        .collect();
+    expected_syntax_diagnostic(
+        span,
+        DiagnosticArgValue::Message(
+            DiagnosticMessage::new("grammar.expected-registered-environment").with_arg(
+                DiagnosticArg::new(
+                    "environments",
+                    DiagnosticArgValue::Alternatives(environments),
+                ),
             ),
-        ))
-        .with_arg(DiagnosticArg::text("environment", environment))
+        ),
+    )
+    .with_arg(DiagnosticArg::id("environment", environment))
 }
 
-fn staged_expected_diagnostic(span: Span, adapter: &str, expected: &str) -> Diagnostic {
-    expected_syntax_diagnostic(span, expected).with_arg(DiagnosticArg::text("adapter", adapter))
+fn staged_expected_diagnostic(
+    span: Span,
+    adapter: &str,
+    expected: DiagnosticArgValue,
+) -> Diagnostic {
+    expected_syntax_diagnostic(span, expected).with_arg(DiagnosticArg::id("adapter", adapter))
 }
 
 fn staged_action_error_diagnostic(error: actions::GrammarActionError, adapter: &str) -> Diagnostic {
-    let mut diagnostic = staged_expected_diagnostic(error.span, adapter, error.expected.as_ref());
+    let mut diagnostic = staged_expected_diagnostic(error.span, adapter, error.expected);
     if let Some(rule) = error.rule {
-        diagnostic = diagnostic.with_arg(DiagnosticArg::text("rule", rule.to_string()));
+        diagnostic = diagnostic.with_arg(DiagnosticArg::id("rule", rule.to_string()));
     }
     if let Some(action) = error.action {
-        diagnostic = diagnostic.with_arg(DiagnosticArg::text("action", action.to_string()));
+        diagnostic = diagnostic.with_arg(DiagnosticArg::id("action", action.to_string()));
     }
     if let Some(arg) = error.arg {
-        diagnostic = diagnostic.with_arg(DiagnosticArg::text("argument", arg.to_string()));
+        diagnostic = diagnostic.with_arg(DiagnosticArg::id("argument", arg.to_string()));
     }
     if let Some(field) = error.field {
         diagnostic = diagnostic.with_arg(DiagnosticArg::text("field", field.to_string()));
@@ -4069,11 +4140,18 @@ fn diagnostic_rule_context(
 }
 
 fn diagnostic_arg(diagnostic: &Diagnostic, name: &str) -> Option<String> {
+    diagnostic_arg_value(diagnostic, name).map(DiagnosticArgValue::render)
+}
+
+fn diagnostic_arg_value<'a>(
+    diagnostic: &'a Diagnostic,
+    name: &str,
+) -> Option<&'a DiagnosticArgValue> {
     diagnostic
         .args
         .iter()
         .find(|arg| arg.name == name)
-        .map(|arg| arg.value.render())
+        .map(|arg| &arg.value)
 }
 
 fn span_contains(outer: Span, inner: Span) -> bool {
@@ -4541,6 +4619,39 @@ mod tests {
         );
     }
 
+    fn expected_diagnostic<'a>(report: &'a GrammarParseReport, id: &str) -> &'a Diagnostic {
+        report
+            .diagnostics
+            .iter()
+            .find(|diagnostic| {
+                matches!(
+                    diagnostic_arg_value(diagnostic, "expected"),
+                    Some(DiagnosticArgValue::Message(message)) if message.id == id
+                )
+            })
+            .unwrap_or_else(|| panic!("missing expectation {id} in {:?}", report.diagnostics))
+    }
+
+    fn assert_expected_names(diagnostic: &Diagnostic, key: &str, names: &[&str]) {
+        let Some(DiagnosticArgValue::Message(message)) =
+            diagnostic_arg_value(diagnostic, "expected")
+        else {
+            panic!("expected a structured grammar message");
+        };
+        assert_eq!(
+            message.args,
+            [DiagnosticArg::new(
+                key,
+                DiagnosticArgValue::Alternatives(
+                    names
+                        .iter()
+                        .map(|name| DiagnosticArgValue::Id((*name).into()))
+                        .collect()
+                )
+            )]
+        );
+    }
+
     #[test]
     fn unknown_environment_selection_reports_registry_expectation() {
         let report = parse_file_with_registry(
@@ -4550,23 +4661,12 @@ mod tests {
             &GrammarFrontendRegistry::builtin(),
         );
 
-        let diagnostic = report
-            .diagnostics
-            .iter()
-            .find(|diagnostic| diagnostic.args.iter().any(|arg| arg.name == "environment"))
-            .expect("unknown grammar environment diagnostic");
-        assert!(
-            diagnostic
-                .args
-                .iter()
-                .any(|arg| arg.value.render().contains("base-loko, derived-host"))
-        );
-        assert!(
-            diagnostic
-                .args
-                .iter()
-                .any(|arg| arg.value.render() == "missing-grammar")
-        );
+        let diagnostic = expected_diagnostic(&report, "grammar.expected-registered-environment");
+        assert!(matches!(
+            diagnostic_arg_value(diagnostic, "environment"),
+            Some(DiagnosticArgValue::Id(environment)) if environment == "missing-grammar"
+        ));
+        assert_expected_names(diagnostic, "environments", &["base-loko", "derived-host"]);
     }
 
     #[test]
@@ -4991,13 +5091,28 @@ mod tests {
 
         assert_eq!(diagnostic.code, DiagnosticCode::SyntaxExpectedToken);
         assert_eq!(diagnostic.span, Span::new(7, 13));
+        let Some(DiagnosticArgValue::Alternatives(expected)) =
+            diagnostic_arg_value(diagnostic, "expected")
+        else {
+            panic!("expected syntax choices should remain structured alternatives");
+        };
         assert_eq!(
-            diagnostic_arg(diagnostic, "expected"),
-            Some(
-                "`sealed` or `open` or `abstract` or `concrete` or `class` or `strict` or \
-                 `generic` or `method` or `function` or `constant`"
-                    .to_string()
-            )
+            expected
+                .iter()
+                .map(DiagnosticArgValue::render)
+                .collect::<Vec<_>>(),
+            [
+                "`sealed`",
+                "`open`",
+                "`abstract`",
+                "`concrete`",
+                "`class`",
+                "`strict`",
+                "`generic`",
+                "`method`",
+                "`function`",
+                "`constant`"
+            ]
         );
         let fact = report
             .grammar_diagnostics
@@ -5061,7 +5176,7 @@ mod tests {
         // `1(…)` would call the value of `1`, as any operand may be called.
         assert_eq!(
             diagnostic_arg(diagnostic, "expected").as_deref(),
-            Some("`(` or `,` or `)`")
+            Some("`(` | `,` | `)`")
         );
     }
 
@@ -5182,13 +5297,8 @@ mod tests {
                       define function main()\n  1\nend\n";
         let report = parse_file(SourceFileId::from_path("staged.loko"), source);
 
-        assert!(
-            report
-                .diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic_arg(diagnostic, "expected")
-                    == Some("registered staged grammar (calculator, records)".to_string()))
-        );
+        let diagnostic = expected_diagnostic(&report, "grammar.expected-registered-staged-grammar");
+        assert_expected_names(diagnostic, "adapters", &["calculator", "records"]);
     }
 
     #[test]
@@ -5291,14 +5401,14 @@ mod tests {
                       // end-staged-loko\n";
         let report = parse_file(SourceFileId::from_path("records.loko"), source);
 
-        assert!(
-            report
-                .diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic_arg(diagnostic, "expected")
-                    == Some("unique record field".to_string())
-                    && diagnostic_arg(diagnostic, "adapter") == Some("records".to_string())
-                    && diagnostic_arg(diagnostic, "field") == Some("radius".to_string()))
+        let diagnostic = expected_diagnostic(&report, "grammar.records.unique-field");
+        assert_eq!(
+            diagnostic_arg(diagnostic, "adapter").as_deref(),
+            Some("records")
+        );
+        assert_eq!(
+            diagnostic_arg(diagnostic, "field").as_deref(),
+            Some("radius")
         );
     }
 
@@ -5332,18 +5442,24 @@ mod tests {
                       // end-staged-loko\n";
         let report = parse_file(SourceFileId::from_path("records.loko"), source);
 
-        assert!(
-            report
-                .diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic_arg(diagnostic, "expected")
-                    == Some("valid record field".to_string())
-                    && diagnostic_arg(diagnostic, "adapter") == Some("records".to_string())
-                    && diagnostic_arg(diagnostic, "rule") == Some("record-field".to_string())
-                    && diagnostic_arg(diagnostic, "action") == Some("emit-slot".to_string())
-                    && diagnostic_arg(diagnostic, "argument") == Some("name".to_string())
-                    && diagnostic_arg(diagnostic, "field") == Some("123".to_string()))
+        let diagnostic = expected_diagnostic(&report, "grammar.records.valid-field");
+        assert_eq!(
+            diagnostic_arg(diagnostic, "adapter").as_deref(),
+            Some("records")
         );
+        assert_eq!(
+            diagnostic_arg(diagnostic, "rule").as_deref(),
+            Some("record-field")
+        );
+        assert_eq!(
+            diagnostic_arg(diagnostic, "action").as_deref(),
+            Some("emit-slot")
+        );
+        assert_eq!(
+            diagnostic_arg(diagnostic, "argument").as_deref(),
+            Some("name")
+        );
+        assert_eq!(diagnostic_arg(diagnostic, "field").as_deref(), Some("123"));
     }
 
     #[test]
