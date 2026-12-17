@@ -20,15 +20,21 @@ use interloko_compiler::session::{
     TracedLocation, TracedStack,
 };
 use interloko_compiler::syntax::Span;
+use interloko_diagnostics::DiagnosticCatalog;
 
 use super::CompiledWorkbench;
 
 /// Writes a self-contained HTML report for a compiled workbench.
 pub(crate) fn write_report(path: &Path, workbench: &CompiledWorkbench) -> std::io::Result<()> {
-    fs::write(path, render_report(workbench))
+    let catalog = DiagnosticCatalog::from_env().map_err(std::io::Error::other)?;
+    let mut renderer = catalog.renderer().map_err(std::io::Error::other)?;
+    fs::write(path, render_report(workbench, &mut renderer)?)
 }
 
-fn render_report(workbench: &CompiledWorkbench) -> String {
+fn render_report(
+    workbench: &CompiledWorkbench,
+    renderer: &mut interloko_diagnostics::DiagnosticRenderer<'_>,
+) -> std::io::Result<String> {
     let artifacts = &workbench.artifacts;
     let objects = workbench.environment_objects();
     let related_objects = related_objects_by_id(artifacts);
@@ -53,7 +59,7 @@ fn render_report(workbench: &CompiledWorkbench) -> String {
     out.push_str(&render_grammar_environment_section(artifacts, &objects));
     out.push_str(&render_staged_section(artifacts, &objects));
     out.push_str(&render_model_section(artifacts, &objects, &related_objects));
-    out.push_str(&render_diagnostics_section(artifacts));
+    out.push_str(&render_diagnostics_section(artifacts, renderer)?);
     out.push_str(&render_artifacts_section(artifacts));
     out.push_str(&render_trace_section(artifacts));
     out.push_str(&render_ir_section(artifacts));
@@ -67,7 +73,7 @@ fn render_report(workbench: &CompiledWorkbench) -> String {
     out.push_str("  <script>\n");
     out.push_str(REPORT_JS);
     out.push_str("  </script>\n</body>\n</html>\n");
-    out
+    Ok(out)
 }
 
 fn render_hero(artifacts: &SessionArtifacts) -> String {
@@ -1870,7 +1876,10 @@ fn value_kind_list_label(module: &sem::Module, kinds: &[ValueKind]) -> String {
     }
 }
 
-fn render_diagnostics_section(artifacts: &SessionArtifacts) -> String {
+fn render_diagnostics_section(
+    artifacts: &SessionArtifacts,
+    renderer: &mut interloko_diagnostics::DiagnosticRenderer<'_>,
+) -> std::io::Result<String> {
     let mut out = String::new();
     out.push_str("      <section class=\"section\" id=\"diagnostics\">\n");
     out.push_str(&render_section_heading(
@@ -1883,21 +1892,27 @@ fn render_diagnostics_section(artifacts: &SessionArtifacts) -> String {
     } else {
         out.push_str("        <div class=\"diagnostic-list\">\n");
         for (index, diagnostic) in artifacts.diagnostics.iter().enumerate() {
-            out.push_str(&render_diagnostic(index, diagnostic));
+            out.push_str(&render_diagnostic(index, diagnostic, renderer)?);
         }
         out.push_str("        </div>\n");
     }
     out.push_str("      </section>\n");
-    out
+    Ok(out)
 }
 
-fn render_diagnostic(index: usize, diagnostic: &Diagnostic) -> String {
+fn render_diagnostic(
+    index: usize,
+    diagnostic: &Diagnostic,
+    renderer: &mut interloko_diagnostics::DiagnosticRenderer<'_>,
+) -> std::io::Result<String> {
     let mut out = String::new();
     let _ = writeln!(
         out,
         "          <article class=\"diagnostic-card\" data-node=\"diagnostic:{}\" data-rel=\"diagnostic:{}\">",
         index, index
     );
+    let message = renderer.render(diagnostic).map_err(std::io::Error::other)?;
+    let _ = writeln!(out, "            <p>{}</p>", escape_html(&message));
     let _ = writeln!(
         out,
         "            <div><strong>{:?}</strong><code>{}</code><span>{}..{}</span></div>",
@@ -1925,20 +1940,36 @@ fn render_diagnostic(index: usize, diagnostic: &Diagnostic) -> String {
                 DiagnosticLabelStyle::Primary => "primary",
                 DiagnosticLabelStyle::Secondary => "secondary",
             };
-            let message = label.message.as_deref().unwrap_or("");
+            let message = label
+                .message
+                .as_ref()
+                .map(|message| renderer.render_message(message))
+                .transpose()
+                .map_err(std::io::Error::other)?
+                .unwrap_or_default();
             let _ = writeln!(
                 out,
                 "              <li>{} {}..{} {}</li>",
                 style,
                 label.span.start,
                 label.span.end,
-                escape_html(message)
+                escape_html(&message)
             );
         }
         out.push_str("            </ul>\n");
     }
+    for note in &diagnostic.notes {
+        let message = renderer
+            .render_message(&note.message)
+            .map_err(std::io::Error::other)?;
+        let _ = writeln!(
+            out,
+            "            <p class=\"diagnostic-note\">{}</p>",
+            escape_html(&message)
+        );
+    }
     out.push_str("          </article>\n");
-    out
+    Ok(out)
 }
 
 fn render_artifacts_section(artifacts: &SessionArtifacts) -> String {
@@ -2346,7 +2377,12 @@ fn diagnostic_json(diagnostic: &Diagnostic) -> String {
                 DiagnosticLabelStyle::Secondary => "secondary",
             }),
             span_json(label.span),
-            json_string(label.message.as_deref().unwrap_or(""))
+            json_string(
+                &label
+                    .message
+                    .as_ref()
+                    .map_or_else(String::new, ToString::to_string)
+            )
         );
     }
     out.push_str("]}");

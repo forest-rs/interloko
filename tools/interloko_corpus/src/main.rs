@@ -692,6 +692,19 @@ fn check_case(
         if let Err(error) = pseudo.render(diagnostic) {
             failures.push(format!("pseudo catalog: {error}"));
         }
+        for message in diagnostic.notes.iter().map(|note| &note.message).chain(
+            diagnostic
+                .labels
+                .iter()
+                .filter_map(|label| label.message.as_ref()),
+        ) {
+            if let Err(error) = english.render_message(message) {
+                failures.push(format!("English catalog: {error}"));
+            }
+            if let Err(error) = pseudo.render_message(message) {
+                failures.push(format!("pseudo catalog: {error}"));
+            }
+        }
     }
 
     for expectation in &case.expectations {

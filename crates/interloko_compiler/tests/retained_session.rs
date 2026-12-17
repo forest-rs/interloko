@@ -331,7 +331,8 @@ end;
         error
             .notes
             .iter()
-            .any(|note| note.message.starts_with("fix: annotate parameter n as")),
+            .any(|note| note.message.id == "note.fix-annotate"
+                && note.message.args[0].value.render() == "n"),
         "{error:?}"
     );
     assert_eq!(session.revision(), 0);

@@ -830,9 +830,23 @@ impl<'catalog> Repl<'catalog> {
                 diagnostic.span.end,
                 self.renderer.render(diagnostic)?
             )?;
-            // Notes are facts, such as a strict error's reasons and fixes.
+            for label in &diagnostic.labels {
+                if let Some(message) = &label.message {
+                    writeln!(
+                        stderr,
+                        "    {}..{} {}",
+                        label.span.start,
+                        label.span.end,
+                        self.renderer.render_message(message)?
+                    )?;
+                }
+            }
             for note in &diagnostic.notes {
-                writeln!(stderr, "    {}", note.message)?;
+                writeln!(
+                    stderr,
+                    "    {}",
+                    self.renderer.render_message(&note.message)?
+                )?;
             }
         }
         Ok(())
@@ -1413,7 +1427,9 @@ impl<'catalog> Repl<'catalog> {
             EnvironmentAffordance::PreviewStrict => write_optional_affordance(
                 stdout,
                 stderr,
-                artifacts.preview_strict(object.id.as_str()),
+                artifacts.preview_strict_with(object.id.as_str(), |message| {
+                    self.renderer.render_message(message)
+                })?,
                 affordance,
                 object.id.as_str(),
             )?,
