@@ -356,29 +356,9 @@ pub fn parse_rule_expression(expression: &str) -> RuleExpression<'_> {
 }
 
 fn split_transform_top_level(input: &str) -> Option<(&str, &str)> {
-    let mut depth = 0_i32;
-    let mut angle_depth = 0_i32;
-    let mut in_literal = false;
-    let mut chars = input.char_indices().peekable();
-    while let Some((index, ch)) = chars.next() {
-        match ch {
-            '`' => in_literal = !in_literal,
-            '(' if !in_literal => depth += 1,
-            ')' if !in_literal => depth -= 1,
-            '<' if !in_literal => angle_depth += 1,
-            '>' if !in_literal && angle_depth > 0 => angle_depth -= 1,
-            '=' if !in_literal
-                && depth == 0
-                && angle_depth == 0
-                && matches!(chars.peek(), Some((_, '>'))) =>
-            {
-                let output_start = index + "=>".len();
-                return Some((input[..index].trim(), input[output_start..].trim()));
-            }
-            _ => {}
-        }
-    }
-    None
+    let (index, _) = top_level_chars(input)
+        .find(|(index, ch)| *ch == '=' && input[*index..].starts_with("=>"))?;
+    Some((input[..index].trim(), input[index + 2..].trim()))
 }
 
 fn parse_transform_output<'g>(output: &'g str, bindings: &[&'g str]) -> TransformOutput<'g> {
@@ -729,66 +709,66 @@ fn parse_apply_term(input: &str) -> Option<(&str, Vec<RuleExpression<'_>>)> {
     Some((name, args))
 }
 
-fn split_top_level(input: &str, delimiter: char) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let mut depth = 0_i32;
-    let mut angle_depth = 0_i32;
-    let mut in_literal = false;
-    for (index, ch) in input.char_indices() {
-        match ch {
-            '`' => in_literal = !in_literal,
-            '(' if !in_literal => depth += 1,
-            ')' if !in_literal => depth -= 1,
-            '<' if !in_literal => angle_depth += 1,
-            '>' if !in_literal && angle_depth > 0 => angle_depth -= 1,
-            _ if ch == delimiter && !in_literal && depth == 0 && angle_depth == 0 => {
-                parts.push(input[start..index].trim());
-                start = index + ch.len_utf8();
+/// Only punctuation outside tokens and nested expressions can separate
+/// alternatives, arguments, terms or a transform. In particular, an escaped
+/// closing bracket is data inside a character class.
+fn top_level_chars(input: &str) -> impl Iterator<Item = (usize, char)> + '_ {
+    let mut literal = false;
+    let mut class = false;
+    let mut escaped = false;
+    let mut groups = 0_usize;
+    let mut angles = 0_usize;
+    input.char_indices().filter(move |&(index, ch)| {
+        if class {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == ']' {
+                class = false;
             }
-            _ => {}
+            return false;
         }
-    }
-    parts.push(input[start..].trim());
-    parts.into_iter().filter(|part| !part.is_empty()).collect()
+        if literal {
+            literal = ch != '`';
+            return false;
+        }
+        match ch {
+            '`' => literal = true,
+            '[' => class = true,
+            '(' => groups += 1,
+            ')' => groups = groups.saturating_sub(1),
+            '<' => angles += 1,
+            '>' if !input[..index].ends_with('=') => angles = angles.saturating_sub(1),
+            _ => return groups == 0 && angles == 0,
+        }
+        false
+    })
+}
+
+fn split_top_level(input: &str, delimiter: char) -> Vec<&str> {
+    split_on(input, |ch| ch == delimiter)
 }
 
 fn split_whitespace_top_level(input: &str) -> Vec<&str> {
+    split_on(input, char::is_whitespace)
+}
+
+fn split_on(input: &str, separator: impl Fn(char) -> bool) -> Vec<&str> {
     let mut parts = Vec::new();
-    let mut start = None;
-    let mut depth = 0_i32;
-    let mut angle_depth = 0_i32;
-    let mut in_literal = false;
-    let mut in_class = false;
-    for (index, ch) in input.char_indices() {
-        if start.is_none()
-            && (!ch.is_whitespace() || in_literal || in_class || depth > 0 || angle_depth > 0)
-        {
-            start = Some(index);
-        }
-        match ch {
-            '`' if !in_class => in_literal = !in_literal,
-            '[' if !in_literal => in_class = true,
-            ']' if !in_literal => in_class = false,
-            '(' if !in_literal && !in_class => depth += 1,
-            ')' if !in_literal && !in_class => depth -= 1,
-            '<' if !in_literal && !in_class => angle_depth += 1,
-            '>' if !in_literal && !in_class && angle_depth > 0 => angle_depth -= 1,
-            _ if ch.is_whitespace()
-                && !in_literal
-                && !in_class
-                && depth == 0
-                && angle_depth == 0 =>
-            {
-                if let Some(start_index) = start.take() {
-                    parts.push(input[start_index..index].trim());
-                }
+    let mut start = 0;
+    for (index, ch) in top_level_chars(input) {
+        if separator(ch) {
+            let part = input[start..index].trim();
+            if !part.is_empty() {
+                parts.push(part);
             }
-            _ => {}
+            start = index + ch.len_utf8();
         }
     }
-    if let Some(start_index) = start {
-        parts.push(input[start_index..].trim());
+    let last = input[start..].trim();
+    if !last.is_empty() {
+        parts.push(last);
     }
-    parts.into_iter().filter(|part| !part.is_empty()).collect()
+    parts
 }
