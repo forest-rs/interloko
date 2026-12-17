@@ -12,6 +12,7 @@ fn run_repl(input: &str) -> (String, String) {
 fn run_repl_with_env(input: &str, vars: &[(&str, &str)]) -> (String, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_interloko_repl"))
         .env_remove("INTERLOKO_DIAGNOSTIC_CATALOG")
+        .env_remove("INTERLOKO_DIAGNOSTIC_CATALOG_LOCALE")
         .env_remove("INTERLOKO_DIAGNOSTIC_LOCALE")
         .env_remove("INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE")
         .envs(vars.iter().copied())

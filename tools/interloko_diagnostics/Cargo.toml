@@ -11,7 +11,7 @@ toml = ["message-format/compile", "dep:message-format-resource-toml"]
 
 [dependencies]
 interloko_compiler = { path = "../../crates/interloko_compiler" }
-message-format.workspace = true
+message-format = { workspace = true, features = ["icu"] }
 message-format-resource-toml = { workspace = true, optional = true }
 
 [build-dependencies]
