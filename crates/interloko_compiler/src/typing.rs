@@ -217,7 +217,9 @@ use core::fmt::{self, Write as _};
 use interloko_model::sealing::ClosedWorld;
 use interloko_model::types::{Atom, ClassHierarchy, IntRange, Type};
 
-use crate::diagnostic::{Diagnostic, DiagnosticArg, DiagnosticCode, DiagnosticLabel, Severity};
+use crate::diagnostic::{
+    Diagnostic, DiagnosticArg, DiagnosticCode, DiagnosticLabel, DiagnosticMessage, Severity,
+};
 use crate::identity::{DefinitionId, DefinitionKind};
 use crate::sem::{
     self, CaptureId, ClassId, ClosureId, GenericFunctionId, LocalId, MethodId, SiteId,
@@ -1938,12 +1940,13 @@ fn strict_diagnostic(
         diagnostic = diagnostic.with_label(label);
     }
     for reason in &decision.because {
-        diagnostic =
-            diagnostic.with_note(format!("because {}", typed.reason_chain(module, *reason)));
+        diagnostic = diagnostic.with_note(DiagnosticMessage::new("note.because").with_arg(
+            DiagnosticArg::text("reason", typed.reason_chain(module, *reason)),
+        ));
     }
     if violation == StrictViolation::Unproved {
         for fix in strict::fixes(module, typed, decision) {
-            diagnostic = diagnostic.with_note(format!("fix: {}", fix.describe(module)));
+            diagnostic = diagnostic.with_note(fix.diagnostic_message(module));
         }
     }
     diagnostic
@@ -2076,25 +2079,20 @@ fn provenance_labels(
             ReasonKind::Kept => queue.extend(reason.from.first().copied()),
             _ => queue.extend(reason.from.iter().copied()),
         }
-        let ty = type_name(module, &reason.ty);
-        let message = match &reason.kind {
-            ReasonKind::Declared => format!("declared as {ty} here"),
-            ReasonKind::Literal => format!("literal of type {ty}"),
-            ReasonKind::Constructed => format!("constructed as {ty} here"),
-            ReasonKind::Contract { .. } => format!("result contract gives {ty}"),
-            ReasonKind::Narrowed { branch, .. } => {
-                format!("narrowed to {ty} in the {} branch", branch.as_str())
-            }
-            ReasonKind::Check { .. } => format!("checked as {ty} here"),
-            ReasonKind::Dispatched { .. } => format!("the selected method gives {ty}"),
-            ReasonKind::HandlerCondition { .. } => format!("handler binds {ty}"),
-            ReasonKind::Interval => format!("computed as {ty}"),
-            ReasonKind::Widened => format!("widened to {ty}"),
-            ReasonKind::Exit => "control leaves here".into(),
-            ReasonKind::IndirectEntry => format!("passed indirectly as {ty}"),
-            ReasonKind::Expected { .. } => {
-                format!("takes {ty} from the callable signature its method is expected to have")
-            }
+        let id = match &reason.kind {
+            ReasonKind::Declared => "label.declared",
+            ReasonKind::Literal => "label.literal",
+            ReasonKind::Constructed => "label.constructed",
+            ReasonKind::Contract { .. } => "label.contract",
+            ReasonKind::Narrowed { .. } => "label.narrowed",
+            ReasonKind::Check { .. } => "label.check",
+            ReasonKind::Dispatched { .. } => "label.dispatched",
+            ReasonKind::HandlerCondition { .. } => "label.handler-condition",
+            ReasonKind::Interval => "label.interval",
+            ReasonKind::Widened => "label.widened",
+            ReasonKind::Exit => "label.exit",
+            ReasonKind::IndirectEntry => "label.indirect-entry",
+            ReasonKind::Expected { .. } => "label.expected",
             ReasonKind::Joined | ReasonKind::Kept | ReasonKind::ClosedWorld(_) => continue,
         };
         if reason.span == decision.span
@@ -2102,6 +2100,13 @@ fn provenance_labels(
             || labels.iter().any(|label| label.span == reason.span)
         {
             continue;
+        }
+        let mut message = DiagnosticMessage::new(id);
+        if !matches!(reason.kind, ReasonKind::Exit) {
+            message = message.with_arg(DiagnosticArg::text("type", type_name(module, &reason.ty)));
+        }
+        if let ReasonKind::Narrowed { branch, .. } = &reason.kind {
+            message = message.with_arg(DiagnosticArg::text("branch", branch.as_str()));
         }
         labels.push(DiagnosticLabel::secondary(reason.span, message));
     }

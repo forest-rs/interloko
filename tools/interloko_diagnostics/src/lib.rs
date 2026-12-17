@@ -8,7 +8,9 @@
 use std::error::Error;
 use std::fmt;
 
-use interloko_compiler::diagnostic::{Diagnostic, DiagnosticArgValue, DiagnosticCode};
+use interloko_compiler::diagnostic::{
+    Diagnostic, DiagnosticArg, DiagnosticArgValue, DiagnosticCode, DiagnosticMessage,
+};
 use message_format::runtime::{FormatError, Value};
 use message_format::{Catalog, MessageFormatter};
 
@@ -83,7 +85,8 @@ impl DiagnosticCatalog {
 
     /// Compiles a diagnostic catalog from a MessageFormat resource TOML source.
     ///
-    /// Message IDs should match [`DiagnosticCode::as_str`].
+    /// Primary IDs match [`DiagnosticCode::as_str`]. Include the auxiliary
+    /// entries referenced by labels, notes and structured argument values.
     #[cfg(feature = "toml")]
     pub fn from_toml_source(
         name: impl Into<String>,
@@ -157,13 +160,17 @@ pub struct DiagnosticRenderer<'a> {
 impl DiagnosticRenderer<'_> {
     /// Renders a diagnostic, discarding partial text on any formatting error.
     pub fn render(&mut self, diagnostic: &Diagnostic) -> Result<String, DiagnosticRenderError> {
-        let code = diagnostic.code;
-        let args = diagnostic
-            .args
-            .iter()
-            .map(|arg| (arg.name.as_str(), diagnostic_value(&arg.value)));
+        self.format_message(diagnostic.code, &diagnostic.args)
+    }
+
+    fn format_message(
+        &mut self,
+        code: DiagnosticCode,
+        args: &[DiagnosticArg],
+    ) -> Result<String, DiagnosticRenderError> {
+        let values = self.values(args)?;
         self.formatter
-            .format_named_strict(code.as_str(), args)
+            .format_named_strict(code.as_str(), values)
             .map_err(|error| match error {
                 FormatError::UnknownMessageId(_) => {
                     DiagnosticRenderError::MissingCatalogEntry { code }
@@ -177,16 +184,63 @@ impl DiagnosticRenderer<'_> {
                 },
             })
     }
-}
 
-fn diagnostic_value(value: &DiagnosticArgValue) -> Value<'_> {
-    match value {
-        DiagnosticArgValue::Text(value) | DiagnosticArgValue::Id(value) => value.as_str().into(),
-        DiagnosticArgValue::Number(value) => (*value).into(),
-        // MF2 integers are signed. Preserve larger offsets as exact decimal text.
-        DiagnosticArgValue::Unsigned(value) => i64::try_from(*value)
-            .map(Value::Int)
-            .unwrap_or_else(|_| value.to_string().into()),
+    /// Renders a note, label or other message using the same catalog and locale.
+    pub fn render_message(
+        &mut self,
+        message: &DiagnosticMessage,
+    ) -> Result<String, DiagnosticRenderError> {
+        let values = self.values(&message.args)?;
+        self.formatter
+            .format_named_strict(message.id, values)
+            .map_err(|error| DiagnosticRenderError::Message {
+                id: message.id,
+                message: error.to_string(),
+            })
+    }
+
+    fn values<'a>(
+        &mut self,
+        args: &'a [DiagnosticArg],
+    ) -> Result<Vec<(&'a str, Value<'a>)>, DiagnosticRenderError> {
+        args.iter()
+            .map(|arg| Ok((arg.name.as_str(), self.value(&arg.value)?)))
+            .collect()
+    }
+
+    fn value<'a>(
+        &mut self,
+        value: &'a DiagnosticArgValue,
+    ) -> Result<Value<'a>, DiagnosticRenderError> {
+        Ok(match value {
+            DiagnosticArgValue::Text(value) | DiagnosticArgValue::Id(value) => {
+                value.as_str().into()
+            }
+            DiagnosticArgValue::Number(value) => (*value).into(),
+            // MF2 integers are signed. Preserve larger offsets as exact decimal text.
+            DiagnosticArgValue::Unsigned(value) => i64::try_from(*value)
+                .map(Value::Int)
+                .unwrap_or_else(|_| value.to_string().into()),
+            DiagnosticArgValue::Message(message) => self.render_message(message)?.into(),
+            DiagnosticArgValue::Alternatives(values) => {
+                let Some((first, rest)) = values.split_first() else {
+                    return Ok("".into());
+                };
+                let mut left = self.value(first)?;
+                for alternative in rest {
+                    let right = self.value(alternative)?;
+                    left = self
+                        .formatter
+                        .format_named_strict("list.or", [("left", left), ("right", right)])
+                        .map_err(|error| DiagnosticRenderError::Message {
+                            id: "list.or",
+                            message: error.to_string(),
+                        })?
+                        .into();
+                }
+                left
+            }
+        })
     }
 }
 
@@ -244,6 +298,13 @@ impl Error for DiagnosticCatalogError {}
 /// Error returned when catalog-backed diagnostic rendering fails.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DiagnosticRenderError {
+    /// Rendering an auxiliary catalog entry failed.
+    Message {
+        /// Stable catalog entry ID.
+        id: &'static str,
+        /// MessageFormat error description.
+        message: String,
+    },
     /// The selected catalog does not define the diagnostic code.
     MissingCatalogEntry {
         /// Missing diagnostic code.
@@ -268,6 +329,9 @@ pub enum DiagnosticRenderError {
 impl fmt::Display for DiagnosticRenderError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Message { id, message } => {
+                write!(formatter, "failed to format `{id}`: {message}")
+            }
             Self::MissingCatalogEntry { code } => {
                 write!(formatter, "diagnostic catalog is missing `{code}`")
             }
@@ -427,6 +491,38 @@ mod override_tests {
     use interloko_compiler::syntax::Span;
 
     use super::*;
+
+    #[test]
+    fn nested_messages_and_alternatives_use_the_same_catalog() {
+        let source = r#"[messages]
+"syntax.expected-token" = "attendu { $expected }"
+"grammar.expected-name" = "un nom"
+"list.or" = "{ $left } ou { $right }"
+"#;
+        let catalog = DiagnosticCatalog::from_toml_source("custom", source).unwrap();
+        let diagnostic = Diagnostic::error(Span::new(0, 0), DiagnosticCode::SyntaxExpectedToken)
+            .with_arg(DiagnosticArg::new(
+                "expected",
+                DiagnosticArgValue::Alternatives(vec![
+                    DiagnosticArgValue::Message(DiagnosticMessage::new("grammar.expected-name")),
+                    DiagnosticArgValue::Text("`class`".into()),
+                    DiagnosticArgValue::Text("`end`".into()),
+                ]),
+            ));
+        assert_eq!(
+            catalog.renderer().unwrap().render(&diagnostic).unwrap(),
+            "attendu un nom ou `class` ou `end`"
+        );
+        let incomplete = DiagnosticCatalog::from_toml_source(
+            "missing",
+            source.split("\n\"list.or").next().unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            incomplete.renderer().unwrap().render(&diagnostic),
+            Err(DiagnosticRenderError::Message { id: "list.or", .. })
+        ));
+    }
 
     #[test]
     fn invalid_overrides_identify_the_source_and_message() {

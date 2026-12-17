@@ -47,6 +47,9 @@ fn run_lab_success(args: &[&str]) -> (String, String) {
 
 fn run_lab_success_with_env(args: &[&str], envs: &[(&str, &str)]) -> (String, String) {
     let mut command = Command::new(bin());
+    command.env_remove("INTERLOKO_DIAGNOSTIC_LOCALE");
+    command.env_remove("INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE");
+    command.env_remove("INTERLOKO_DIAGNOSTIC_CATALOG");
     command.args(args);
     for (name, value) in envs {
         command.env(name, value);
@@ -94,8 +97,9 @@ fn run_lab_failure(args: &[&str]) -> String {
 
 fn run_lab_failure_with_env(args: &[&str], envs: &[(&str, &str)]) -> String {
     let mut command = Command::new(bin());
-    command.env_remove("INTERLOKO_DIAGNOSTIC_CATALOG");
+    command.env_remove("INTERLOKO_DIAGNOSTIC_LOCALE");
     command.env_remove("INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE");
+    command.env_remove("INTERLOKO_DIAGNOSTIC_CATALOG");
     command.args(args);
     for (name, value) in envs {
         command.env(name, value);
@@ -140,6 +144,35 @@ fn diagnostics_can_use_pseudo_catalog() {
     assert!(stderr.contains("sem.unresolved-local"));
     assert!(stderr.contains("[ps] local not found: missing"));
     assert!(!stderr.contains("unresolved local `missing`"));
+}
+
+#[test]
+fn pseudo_catalog_renders_strict_labels_and_notes_in_terminal_and_html() {
+    let input = fixture("strict_digits.loko");
+    let path = input.to_str().unwrap();
+    let env = [("INTERLOKO_DIAGNOSTIC_LOCALE", "pseudo")];
+    let stderr = run_lab_failure_with_env(&["run", path], &env);
+    assert!(
+        stderr.contains("[ps] declaration gives <integer>"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("[ps] reason declared@"), "{stderr}");
+    assert!(
+        stderr.contains("[ps] try: give n type limited("),
+        "{stderr}"
+    );
+
+    let output =
+        std::env::temp_dir().join(format!("strict-diagnostics-{}.html", std::process::id()));
+    run_lab_success_with_env(
+        &["report", path, "--output", output.to_str().unwrap()],
+        &env,
+    );
+    let html = fs::read_to_string(&output).unwrap();
+    fs::remove_file(output).unwrap();
+    assert!(html.contains("[ps] declaration gives &lt;integer&gt;"));
+    assert!(html.contains("[ps] try: give n type limited("));
+    assert!(html.contains("label.declared(type="));
 }
 
 #[test]

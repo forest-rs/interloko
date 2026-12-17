@@ -1,7 +1,7 @@
 //! Structured diagnostics for Interloko compiler stages.
 
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -952,8 +952,8 @@ pub struct DiagnosticLabel {
     pub style: DiagnosticLabelStyle,
     /// Labeled source span.
     pub span: Span,
-    /// Optional human-readable label text.
-    pub message: Option<String>,
+    /// Optional catalog message describing this span.
+    pub message: Option<DiagnosticMessage>,
 }
 
 impl DiagnosticLabel {
@@ -969,12 +969,59 @@ impl DiagnosticLabel {
 
     /// Creates a secondary label.
     #[must_use]
-    pub fn secondary(span: Span, message: impl Into<String>) -> Self {
+    pub fn secondary(span: Span, message: DiagnosticMessage) -> Self {
         Self {
             style: DiagnosticLabelStyle::Secondary,
             span,
-            message: Some(message.into()),
+            message: Some(message),
         }
+    }
+}
+
+/// A catalog reference and its facts, without a severity or a source location.
+///
+/// Message IDs are stable, authored by the compiler, and independent of user input.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DiagnosticMessage {
+    /// Stable catalog entry ID.
+    pub id: &'static str,
+    /// Values supplied to this entry.
+    pub args: Vec<DiagnosticArg>,
+}
+
+impl DiagnosticMessage {
+    /// Names a message without arguments.
+    #[must_use]
+    pub const fn new(id: &'static str) -> Self {
+        Self {
+            id,
+            args: Vec::new(),
+        }
+    }
+
+    /// Adds one argument to this message.
+    #[must_use]
+    pub fn with_arg(mut self, arg: DiagnosticArg) -> Self {
+        self.args.push(arg);
+        self
+    }
+}
+
+/// A language-independent representation for inspection and dumps.
+impl fmt::Display for DiagnosticMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.id)?;
+        if !self.args.is_empty() {
+            f.write_str("(")?;
+            for (index, arg) in self.args.iter().enumerate() {
+                if index != 0 {
+                    f.write_str(", ")?;
+                }
+                write!(f, "{}={}", arg.name, arg.value.render())?;
+            }
+            f.write_str(")")?;
+        }
+        Ok(())
     }
 }
 
@@ -989,10 +1036,14 @@ pub enum DiagnosticArgValue {
     Number(i64),
     /// Unsigned numeric value such as a source offset.
     Unsigned(u64),
+    /// A nested message resolved by the presentation catalog.
+    Message(DiagnosticMessage),
+    /// Possible alternatives, in the order the reader should see them.
+    Alternatives(Vec<DiagnosticArgValue>),
 }
 
 impl DiagnosticArgValue {
-    /// Returns a displayable string for this value.
+    /// Returns the language-independent dump representation of this value.
     #[must_use]
     pub fn render(&self) -> String {
         match self {
@@ -1000,6 +1051,12 @@ impl DiagnosticArgValue {
             Self::Id(value) => value.clone(),
             Self::Number(value) => format!("{value}"),
             Self::Unsigned(value) => format!("{value}"),
+            Self::Message(message) => message.to_string(),
+            Self::Alternatives(values) => values
+                .iter()
+                .map(Self::render)
+                .collect::<Vec<_>>()
+                .join(" | "),
         }
     }
 }
@@ -1014,6 +1071,15 @@ pub struct DiagnosticArg {
 }
 
 impl DiagnosticArg {
+    /// Creates an argument from a structured value.
+    #[must_use]
+    pub fn new(name: impl Into<String>, value: DiagnosticArgValue) -> Self {
+        Self {
+            name: name.into(),
+            value,
+        }
+    }
+
     /// Creates a text argument.
     #[must_use]
     pub fn text(name: impl Into<String>, value: impl Into<String>) -> Self {
@@ -1054,8 +1120,8 @@ impl DiagnosticArg {
 /// Extra diagnostic note for renderers.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DiagnosticNote {
-    /// Stable note text or fact identifier for presentation renderers.
-    pub message: String,
+    /// Catalog message describing the note.
+    pub message: DiagnosticMessage,
 }
 
 /// A compiler diagnostic with a primary source span.
@@ -1127,10 +1193,8 @@ impl Diagnostic {
 
     /// Adds a note.
     #[must_use]
-    pub fn with_note(mut self, message: impl Into<String>) -> Self {
-        self.notes.push(DiagnosticNote {
-            message: message.into(),
-        });
+    pub fn with_note(mut self, message: DiagnosticMessage) -> Self {
+        self.notes.push(DiagnosticNote { message });
         self
     }
 }

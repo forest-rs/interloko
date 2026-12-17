@@ -246,7 +246,7 @@ fn preview_strict_reports_what_would_fail_without_changing_anything() {
         "{preview}"
     );
     assert!(
-        preview.contains("    fix: declare <shape> sealed abstract\n"),
+        preview.contains("    note.fix-seal-abstract(class=<shape>)\n"),
         "{preview}"
     );
     // A generic previews each of its methods.

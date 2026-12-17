@@ -5,7 +5,9 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::annotation;
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{
+    Diagnostic, DiagnosticArg, DiagnosticArgValue, DiagnosticLabelStyle, DiagnosticMessage,
+};
 use crate::grammar_frontend::{GrammarEnvironmentSelection, GrammarFrontendRegistry};
 use crate::identity::{ArtifactKey, DefinitionId, DefinitionKind, SourceFileId, StableIdBuilder};
 use crate::incremental::{ArtifactEdge, ArtifactReport, QueryArtifact};
@@ -1024,17 +1026,67 @@ pub(super) fn mix_diagnostics(builder: &mut StableIdBuilder, diagnostics: &[Diag
         builder.mix_str(diagnostic.severity.as_str());
         builder.mix_u64(u64::try_from(diagnostic.span.start).unwrap_or(u64::MAX));
         builder.mix_u64(u64::try_from(diagnostic.span.end).unwrap_or(u64::MAX));
-        builder.mix_u64(u64::try_from(diagnostic.args.len()).unwrap_or(u64::MAX));
-        for arg in &diagnostic.args {
-            builder.mix_str(&arg.name);
-            builder.mix_str(&arg.value.render());
-        }
+        mix_diagnostic_args(builder, &diagnostic.args);
         builder.mix_u64(u64::try_from(diagnostic.labels.len()).unwrap_or(u64::MAX));
         for label in &diagnostic.labels {
             builder.mix_u64(u64::try_from(label.span.start).unwrap_or(u64::MAX));
             builder.mix_u64(u64::try_from(label.span.end).unwrap_or(u64::MAX));
+            builder.mix_str(match label.style {
+                DiagnosticLabelStyle::Primary => "primary",
+                DiagnosticLabelStyle::Secondary => "secondary",
+            });
+            builder.mix_u64(u64::from(label.message.is_some()));
             if let Some(message) = &label.message {
-                builder.mix_str(message);
+                mix_message(builder, message);
+            }
+        }
+        builder.mix_u64(u64::try_from(diagnostic.notes.len()).unwrap_or(u64::MAX));
+        for note in &diagnostic.notes {
+            mix_message(builder, &note.message);
+        }
+    }
+}
+
+fn mix_message(builder: &mut StableIdBuilder, message: &DiagnosticMessage) {
+    builder.mix_str(message.id);
+    mix_diagnostic_args(builder, &message.args);
+}
+
+fn mix_diagnostic_args(builder: &mut StableIdBuilder, args: &[DiagnosticArg]) {
+    builder.mix_u64(u64::try_from(args.len()).unwrap_or(u64::MAX));
+    for arg in args {
+        builder.mix_str(&arg.name);
+        mix_diagnostic_value(builder, &arg.value);
+    }
+}
+
+fn mix_diagnostic_value(builder: &mut StableIdBuilder, value: &DiagnosticArgValue) {
+    match value {
+        DiagnosticArgValue::Text(text) => {
+            builder.mix_str("text");
+            builder.mix_str(text);
+        }
+        DiagnosticArgValue::Id(id) => {
+            builder.mix_str("id");
+            builder.mix_str(id);
+        }
+        DiagnosticArgValue::Number(n) => {
+            builder.mix_str("number");
+            builder.mix_u64(n.cast_unsigned());
+        }
+        DiagnosticArgValue::Unsigned(n) => {
+            builder.mix_str("unsigned");
+            builder.mix_u64(*n);
+        }
+        DiagnosticArgValue::Message(message) => {
+            builder.mix_str("message");
+            mix_message(builder, message);
+        }
+        DiagnosticArgValue::Alternatives(items) => {
+            builder.mix_str("alternatives");
+            builder.mix_u64(u64::try_from(items.len()).unwrap_or(u64::MAX));
+            for item in items {
+                mix_diagnostic_value(builder, item);
             }
         }
     }

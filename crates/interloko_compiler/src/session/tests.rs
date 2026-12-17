@@ -19,6 +19,38 @@ use super::incremental::artifacts_for_mode;
 use super::*;
 
 #[test]
+fn diagnostic_fingerprints_distinguish_message_structure_and_note_arguments() {
+    use crate::diagnostic::{DiagnosticArg, DiagnosticArgValue, DiagnosticMessage};
+    use crate::identity::StableIdBuilder;
+
+    let fingerprint = |diagnostic| {
+        let mut builder = StableIdBuilder::new(0);
+        super::incremental::mix_diagnostics(&mut builder, &[diagnostic]);
+        builder.finish()
+    };
+    let base = Diagnostic::error(Span::new(0, 0), DiagnosticCode::SyntaxExpectedToken);
+    let choices = DiagnosticArgValue::Alternatives(alloc::vec![
+        DiagnosticArgValue::Text("a".into()),
+        DiagnosticArgValue::Text("b".into())
+    ]);
+    let text = base
+        .clone()
+        .with_arg(DiagnosticArg::text("expected", choices.render()));
+    let structured = base
+        .clone()
+        .with_arg(DiagnosticArg::new("expected", choices));
+    assert_ne!(fingerprint(text), fingerprint(structured));
+
+    let note = |reason| {
+        DiagnosticMessage::new("note.because").with_arg(DiagnosticArg::text("reason", reason))
+    };
+    assert_ne!(
+        fingerprint(base.clone().with_note(note("x"))),
+        fingerprint(base.with_note(note("y")))
+    );
+}
+
+#[test]
 fn internal_lowering_failures_reach_the_session_diagnostics() {
     let mut artifacts = CompilerSession::compile_source(
         "ice.loko",

@@ -14,6 +14,7 @@ use super::{
     Binding, CheckOrigin, DefinitionTyping, TypingCheck, TypingDecision, TypingExpectation,
     TypingRule, TypingVerdict, class_name, generic_name, specializer_type, type_name,
 };
+use crate::diagnostic::{DiagnosticArg, DiagnosticArgValue, DiagnosticMessage};
 use crate::identity::DefinitionId;
 use crate::sem::{self, ClassId, GenericFunctionId, LocalId};
 use crate::syntax::Span;
@@ -322,6 +323,43 @@ impl StrictFix {
             Self::Narrow { .. } => "narrow",
             Self::Seal { .. } => "seal",
             Self::Explicit { .. } => "explicit",
+        }
+    }
+
+    pub(super) fn diagnostic_message(&self, module: &sem::Module) -> DiagnosticMessage {
+        let ty_arg = |ty| {
+            DiagnosticArg::text(
+                "type",
+                type_source(module, ty).unwrap_or_else(|| type_name(module, ty)),
+            )
+        };
+        match self {
+            Self::Annotate { name, ty, .. } => DiagnosticMessage::new("note.fix-annotate")
+                .with_arg(DiagnosticArg::text("name", name))
+                .with_arg(ty_arg(ty)),
+            Self::Narrow { name, classes } => DiagnosticMessage::new("note.fix-narrow")
+                .with_arg(DiagnosticArg::text("name", name))
+                .with_arg(DiagnosticArg::new(
+                    "classes",
+                    DiagnosticArgValue::Alternatives(
+                        classes
+                            .iter()
+                            .map(|class| DiagnosticArgValue::Text(class_name(module, *class)))
+                            .collect(),
+                    ),
+                )),
+            Self::Seal {
+                class,
+                make_abstract,
+            } => DiagnosticMessage::new(if *make_abstract {
+                "note.fix-seal-abstract"
+            } else {
+                "note.fix-seal"
+            })
+            .with_arg(DiagnosticArg::text("class", class_name(module, *class))),
+            Self::Explicit { ty } => {
+                DiagnosticMessage::new("note.fix-explicit").with_arg(ty_arg(ty))
+            }
         }
     }
 

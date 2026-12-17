@@ -133,6 +133,9 @@ let catalog = DiagnosticCatalog::english()?;
 let mut renderer = catalog.renderer()?;
 for diagnostic in diagnostics {
     eprintln!("{}", renderer.render(diagnostic)?);
+    for note in &diagnostic.notes {
+        eprintln!("    {}", renderer.render_message(&note.message)?);
+    }
 }
 ```
 
@@ -149,8 +152,22 @@ Custom catalogs and diagnostic consumers should read `local` for every
 `sem.duplicate-local` diagnostic. Duplicate method parameters and repeated
 generic or method keywords previously supplied `name` instead.
 
-Artifact identity must stay language-neutral. Fingerprints and cache keys mix
-diagnostic codes, spans, labels, and args, but not rendered catalog output.
+Replace strings passed to `DiagnosticLabel::secondary` and
+`Diagnostic::with_note` with `DiagnosticMessage::new(id).with_arg(...)`.
+The `message` fields now contain that structure (optional on labels).
+Use `renderer.render_message` for presentation. Its errors identify the
+auxiliary entry in `DiagnosticRenderError::Message`. Inspection and
+`preview_strict` show stable IDs and arguments. Use `preview_strict_with`
+to supply a note renderer for interactive output.
+
+Consumers matching `DiagnosticArgValue` should handle `Message` and
+`Alternatives` recursively. The renderer formats a sequence of alternatives
+using the catalog's `list.or` pattern with `left` and `right` arguments.
+The English and pseudo catalogs provide examples of the `label.*` and
+`note.*` entries required by strict typing.
+
+Fingerprints mix diagnostic codes, spans, label roles, message IDs, typed
+arguments and notes. Catalog output stays outside the fingerprint.
 That keeps incremental reuse stable when a user switches from `en` to
 `pseudo`, or from a built-in catalog to a project-specific override catalog.
 
@@ -211,8 +228,9 @@ came from; and notes:
   instance? against <circle> or <square> first`, `declare <shape> sealed
   abstract`, or `write as(<circle>, ...) to check deliberately`.
 
-Notes are facts for renderers, not catalog messages; `interloko_lab` and
-the REPL print them under the diagnostic. The EOP offers the fixes an
+Lab, its HTML reports and the REPL resolve notes and secondary labels through
+the same catalog as the primary diagnostic. Reason chains keep the technical
+notation of the typing dump. The EOP offers the fixes an
 annotation makes as `preview-fix` and `apply-fix` (see
 [`eop_workbench.md`](eop_workbench.md#strict-typing)).
 
@@ -365,8 +383,8 @@ The corpus runner supports both forms:
 // expect: diagnostic contains unresolved local `missing`
 ```
 
-The runner renders every compiler diagnostic through both built-in catalogs,
-even for a case that checks only codes or counts. This catches missing
+The runner renders every compiler diagnostic, including labels and notes,
+through both built-in catalogs, even for a case that checks only codes or counts. This catches missing
 arguments in real compiler output. Code expectations are preferred for
 behavior. String expectations check the English rendering. A run's outcome is
 matched by its code too, as in `// expect: runtime code type-error.overflow`,
@@ -381,7 +399,7 @@ and `// expect: run blocked` says compile errors keep `main` from running.
 - **Rendered message:** catalog-produced text for humans.
 - **MF2 renderer:** adapter that formats diagnostics through
   MessageFormat 2 catalogs.
-- **Catalog:** MessageFormat resource whose message IDs are diagnostic codes.
+- **Catalog:** MessageFormat resource keyed by diagnostic codes and auxiliary message IDs.
 
 ## Deferred
 

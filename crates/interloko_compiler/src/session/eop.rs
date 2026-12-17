@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::annotation::{self, AnnotationSite, AnnotationTarget, DeclarationOrigin};
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Diagnostic, DiagnosticMessage};
 use crate::grammar_frontend::{self, GrammarActivation, GrammarRule, LanguageEnvironment};
 use crate::identity::{ArtifactKey, DefinitionId, SourceFileId};
 use crate::incremental::QueryArtifact;
@@ -3570,10 +3570,28 @@ impl SessionArtifacts {
     /// Returns `None` when `id` names no such definition.
     #[must_use]
     pub fn preview_strict(&self, id: &str) -> Option<String> {
+        self.preview_strict_with(id, |message| {
+            Ok::<_, core::convert::Infallible>(message.to_string())
+        })
+        .unwrap_or_else(|error| match error {})
+    }
+
+    /// Like [`Self::preview_strict`], rendering each note with the caller's catalog.
+    ///
+    /// # Errors
+    ///
+    /// Propagates failures from the supplied note renderer.
+    pub fn preview_strict_with<E>(
+        &self,
+        id: &str,
+        mut render_note: impl FnMut(&DiagnosticMessage) -> Result<String, E>,
+    ) -> Result<Option<String>, E> {
         let module = &self.sem;
         let definitions = match object_index(id, "generic:g") {
             Some(index) => {
-                let generic = module.generics.get(index)?;
+                let Some(generic) = module.generics.get(index) else {
+                    return Ok(None);
+                };
                 module
                     .methods
                     .iter()
@@ -3581,7 +3599,12 @@ impl SessionArtifacts {
                     .map(|method| method.definition)
                     .collect()
             }
-            None => alloc::vec![self.definition_object(id)?],
+            None => {
+                let Some(definition) = self.definition_object(id) else {
+                    return Ok(None);
+                };
+                alloc::vec![definition]
+            }
         };
         let mut out = String::new();
         for definition in definitions {
@@ -3605,11 +3628,11 @@ impl SessionArtifacts {
                     render_diagnostic_args(diagnostic)
                 );
                 for note in &diagnostic.notes {
-                    let _ = writeln!(out, "    {}", note.message);
+                    let _ = writeln!(out, "    {}", render_note(&note.message)?);
                 }
             }
         }
-        Some(out)
+        Ok(Some(out))
     }
 
     /// Returns the flow type of a binding, check site, or source span, with

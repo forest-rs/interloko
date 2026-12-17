@@ -1,3 +1,4 @@
+use alloc::string::ToString;
 use alloc::vec;
 
 use interloko_model::types::ClassHierarchy;
@@ -1141,8 +1142,8 @@ fn refutations_label_the_sources_of_their_operands() {
     assert_eq!(secondary.len(), 1, "{secondary:?}");
     assert_eq!(secondary[0].span.start, make);
     assert_eq!(
-        secondary[0].message.as_deref(),
-        Some("constructed as exactly <shape> here")
+        secondary[0].message.as_ref().unwrap().to_string(),
+        "label.constructed(type=exactly <shape>)"
     );
     assert!(artifact.dump(&module).contains("because=constructed@"));
 }
@@ -1940,22 +1941,24 @@ fn strict_reports_each_unproved_check_with_its_code_reasons_and_fixes() {
     let notes = range
         .notes
         .iter()
-        .map(|note| note.message.as_str())
+        .map(|note| note.message.to_string())
         .collect::<Vec<_>>();
     assert!(
         notes
             .iter()
-            .any(|note| note.starts_with("because declared@")),
+            .any(|note| note.starts_with("note.because(reason=declared@")),
         "{notes:?}"
     );
     assert!(
-        notes.contains(&"fix: annotate parameter n as limited(<integer>, min: 0, max: 9)"),
-        "{notes:?}"
-    );
-    assert!(
-        notes.contains(
-            &"fix: write as(limited(<integer>, min: 0, max: 9), ...) to check deliberately"
+        notes.iter().any(
+            |note| note == "note.fix-annotate(name=n, type=limited(<integer>, min: 0, max: 9))"
         ),
+        "{notes:?}"
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|note| note == "note.fix-explicit(type=limited(<integer>, min: 0, max: 9))"),
         "{notes:?}"
     );
 
@@ -1969,14 +1972,18 @@ fn strict_reports_each_unproved_check_with_its_code_reasons_and_fixes() {
     let notes = dispatch
         .notes
         .iter()
-        .map(|note| note.message.as_str())
+        .map(|note| note.message.to_string())
         .collect::<Vec<_>>();
     assert!(
-        notes.contains(&"fix: test s with instance? against <circle> or <square> first"),
+        notes
+            .iter()
+            .any(|note| note == "note.fix-narrow(name=s, classes=<circle> | <square>)"),
         "{notes:?}"
     );
     assert!(
-        notes.contains(&"fix: declare <shape> sealed abstract"),
+        notes
+            .iter()
+            .any(|note| note == "note.fix-seal-abstract(class=<shape>)"),
         "{notes:?}"
     );
     // The secondary labels point at where the operand types came from.
@@ -2001,10 +2008,12 @@ fn a_strict_constants_fixes_name_its_initializers_locals() {
     let notes = dispatch
         .notes
         .iter()
-        .map(|note| note.message.as_str())
+        .map(|note| note.message.to_string())
         .collect::<Vec<_>>();
     assert!(
-        notes.contains(&"fix: test t with instance? against <string> first"),
+        notes
+            .iter()
+            .any(|note| note == "note.fix-narrow(name=t, classes=<string>)"),
         "{notes:?}"
     );
 }
@@ -2677,7 +2686,7 @@ fn a_refutation_labels_only_the_paths_that_gave_the_value() {
     let labels = refuted
         .labels
         .iter()
-        .filter_map(|label| label.message.as_deref())
+        .filter_map(|label| label.message.as_ref().map(|message| message.id))
         .collect::<Vec<_>>();
     assert!(
         labels.iter().all(|label| !label.contains("narrowed")),

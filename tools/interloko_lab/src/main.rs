@@ -986,11 +986,15 @@ fn invoke_affordance(
             Ok(())
         }
         EnvironmentAffordance::PreviewStrict => {
+            let catalog = DiagnosticCatalog::from_env().map_err(LabError::DiagnosticCatalog)?;
+            let mut renderer = catalog.renderer().map_err(LabError::DiagnosticCatalog)?;
             print!(
                 "{}",
                 workbench
                     .artifacts
-                    .preview_strict(object.id.as_str())
+                    .preview_strict_with(object.id.as_str(), |message| renderer
+                        .render_message(message))
+                    .map_err(LabError::DiagnosticRender)?
                     .ok_or_else(|| LabError::UnsupportedAffordance {
                         name: affordance.as_str().into(),
                     })?
@@ -1753,9 +1757,25 @@ fn print_diagnostics(diagnostics: &[interloko_compiler::diagnostic::Diagnostic])
                 .render(diagnostic)
                 .map_err(LabError::DiagnosticRender)?
         );
-        // Notes are facts, such as a strict error's reasons and fixes.
+        for label in &diagnostic.labels {
+            if let Some(message) = &label.message {
+                eprintln!(
+                    "    {}..{} {}",
+                    label.span.start,
+                    label.span.end,
+                    renderer
+                        .render_message(message)
+                        .map_err(LabError::DiagnosticRender)?
+                );
+            }
+        }
         for note in &diagnostic.notes {
-            eprintln!("    {}", note.message);
+            eprintln!(
+                "    {}",
+                renderer
+                    .render_message(&note.message)
+                    .map_err(LabError::DiagnosticRender)?
+            );
         }
     }
     Ok(())
