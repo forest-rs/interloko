@@ -23,7 +23,7 @@ use interloko_compiler::session::{
     SessionArtifacts, SessionMutation, SourceFacet,
 };
 use interloko_compiler::typing;
-use interloko_diagnostics::{DiagnosticCatalog, DiagnosticRenderer};
+use interloko_diagnostics::DiagnosticCatalog;
 
 mod report;
 
@@ -1735,7 +1735,7 @@ fn invalid_host_eop_header(path: &Path, line: usize, message: &str) -> LabError 
     }
 }
 
-fn diagnostic_renderer() -> Result<DiagnosticRenderer> {
+fn diagnostic_catalog() -> Result<DiagnosticCatalog> {
     if let Ok(path) = env::var("INTERLOKO_DIAGNOSTIC_CATALOG") {
         let source = fs::read_to_string(&path).map_err(|error| LabError::Io {
             path: path.clone(),
@@ -1743,15 +1743,15 @@ fn diagnostic_renderer() -> Result<DiagnosticRenderer> {
         })?;
         let catalog = DiagnosticCatalog::from_toml_source(path, &source)
             .map_err(|error| LabError::DiagnosticCatalog(error.to_string()))?;
-        return Ok(DiagnosticRenderer::new(catalog));
+        return Ok(catalog);
     }
 
     match env::var("INTERLOKO_DIAGNOSTIC_LOCALE")
         .unwrap_or_else(|_| "en".into())
         .as_str()
     {
-        "en" => DiagnosticRenderer::english(),
-        "pseudo" => DiagnosticRenderer::pseudo(),
+        "en" => DiagnosticCatalog::english(),
+        "pseudo" => DiagnosticCatalog::pseudo(),
         locale => {
             return Err(LabError::DiagnosticCatalog(format!(
                 "unsupported diagnostic locale `{locale}`"
@@ -1765,7 +1765,10 @@ fn print_diagnostics(diagnostics: &[interloko_compiler::diagnostic::Diagnostic])
     if diagnostics.is_empty() {
         return Ok(());
     }
-    let renderer = diagnostic_renderer()?;
+    let catalog = diagnostic_catalog()?;
+    let mut renderer = catalog
+        .renderer()
+        .map_err(|error| LabError::DiagnosticCatalog(error.to_string()))?;
     eprintln!("diagnostics:");
     for diagnostic in diagnostics {
         eprintln!(

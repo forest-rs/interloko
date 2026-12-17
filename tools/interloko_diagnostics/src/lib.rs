@@ -8,7 +8,9 @@ use std::error::Error;
 use std::fmt;
 
 use interloko_compiler::diagnostic::{Diagnostic, DiagnosticArgValue, DiagnosticCode};
-use message_format::{MessageCatalog, runtime};
+use message_format::compiler::CompileOptions;
+use message_format::runtime::{FormatError, Value};
+use message_format::{Catalog, MessageFormatter};
 use message_format_resource_toml::parse_resource_toml;
 
 /// Built-in English diagnostic catalog source.
@@ -20,7 +22,7 @@ pub const PSEUDO_CATALOG_TOML: &str = include_str!("../diagnostics/pseudo.mf2.to
 /// A compiled MessageFormat diagnostic catalog.
 #[derive(Clone, Debug)]
 pub struct DiagnosticCatalog {
-    catalog: MessageCatalog,
+    catalog: Catalog,
 }
 
 impl DiagnosticCatalog {
@@ -42,13 +44,17 @@ impl DiagnosticCatalog {
         source: &str,
     ) -> Result<Self, DiagnosticCatalogError> {
         let name = name.into();
-        let input = parse_resource_toml(name, source)
-            .map_err(|err| DiagnosticCatalogError::ResourceToml(err.to_string()))?;
-        let (catalog, _source_map) = MessageCatalog::compile_resources(
+        let input = parse_resource_toml(&name, source)
+            .map_err(|err| DiagnosticCatalogError::ResourceToml(format!("{name}: {err}")))?;
+        let (catalog, _source_map) = Catalog::compile_resources(
             [input],
-            message_format::compiler::CompileOptions::default(),
+            CompileOptions {
+                // Keep CLI output and corpus comparisons free of implicit controls.
+                default_bidi_isolation: false,
+                ..CompileOptions::default()
+            },
         )
-        .map_err(|err| DiagnosticCatalogError::Compile(format!("{err:?}")))?;
+        .map_err(|err| DiagnosticCatalogError::Compile(err.to_string()))?;
         Ok(Self { catalog })
     }
 
@@ -57,87 +63,74 @@ impl DiagnosticCatalog {
     pub fn contains(&self, code: DiagnosticCode) -> bool {
         self.catalog.resolve(code.as_str()).is_ok()
     }
-}
 
-/// MessageFormat-backed diagnostic renderer.
-#[derive(Clone, Debug)]
-pub struct DiagnosticRenderer {
-    catalog: DiagnosticCatalog,
-}
-
-impl DiagnosticRenderer {
-    /// Creates a renderer backed by `catalog`.
-    #[must_use]
-    pub fn new(catalog: DiagnosticCatalog) -> Self {
-        Self { catalog }
-    }
-
-    /// Creates a renderer using the built-in English catalog.
-    pub fn english() -> Result<Self, DiagnosticCatalogError> {
-        DiagnosticCatalog::english().map(Self::new)
-    }
-
-    /// Creates a renderer using the built-in pseudo-localized catalog.
-    pub fn pseudo() -> Result<Self, DiagnosticCatalogError> {
-        DiagnosticCatalog::pseudo().map(Self::new)
-    }
-
-    /// Renders a diagnostic through the catalog.
+    /// Creates a reusable formatter borrowing this catalog.
     ///
-    /// Missing catalog entries, missing arguments reported by MessageFormat,
-    /// and formatting errors are returned as hard presentation failures.
-    pub fn render(&self, diagnostic: &Diagnostic) -> Result<String, DiagnosticRenderError> {
-        if !self.catalog.contains(diagnostic.code) {
-            return Err(DiagnosticRenderError::MissingCatalogEntry {
-                code: diagnostic.code,
-            });
-        }
-        let runtime_catalog = self.catalog.catalog.as_runtime_catalog();
-        let mut formatter = runtime::Formatter::new(runtime_catalog, runtime::NoopHost)
-            .map_err(|err| DiagnosticRenderError::Format(format!("{err:?}")))?;
-        let handle = formatter
-            .resolve(diagnostic.code.as_str())
-            .map_err(|err| DiagnosticRenderError::Format(format!("{err:?}")))?;
-        let args = diagnostic_args(runtime_catalog, diagnostic);
-        let mut rendered = String::new();
-        let mut sink = StringSink { out: &mut rendered };
-        let diagnostics = formatter
-            .format_to(handle, &args, &mut sink)
-            .map_err(|err| DiagnosticRenderError::Format(format!("{err:?}")))?;
-        if !diagnostics.is_empty() {
-            return Err(DiagnosticRenderError::FormatDiagnostics(format!(
-                "{diagnostics:?}"
-            )));
-        }
-        Ok(rendered)
+    /// English and pseudo-English use English number and plural rules. The same
+    /// rules apply to TOML overrides, which carry no locale information.
+    pub fn renderer(&self) -> Result<DiagnosticRenderer<'_>, DiagnosticCatalogError> {
+        let locale = "en".parse().expect("valid English locale");
+        let formatter = self
+            .catalog
+            .formatter_for_locale(&locale)
+            .map_err(|error| DiagnosticCatalogError::Formatter(error.to_string()))?;
+        Ok(DiagnosticRenderer { formatter })
     }
 }
 
-struct StringSink<'a> {
-    out: &'a mut String,
+/// Reusable MessageFormat state for one diagnostic catalog.
+///
+/// Create one with [`DiagnosticCatalog::renderer`] and reuse it for a batch.
+#[derive(Debug)]
+pub struct DiagnosticRenderer<'a> {
+    formatter: MessageFormatter<'a>,
 }
 
-impl runtime::FormatSink for StringSink<'_> {
-    fn literal(&mut self, value: &str) {
-        self.out.push_str(value);
+impl DiagnosticRenderer<'_> {
+    /// Renders a diagnostic, discarding partial text on any formatting error.
+    pub fn render(&mut self, diagnostic: &Diagnostic) -> Result<String, DiagnosticRenderError> {
+        let code = diagnostic.code;
+        let args = diagnostic
+            .args
+            .iter()
+            .map(|arg| (arg.name.as_str(), diagnostic_value(&arg.value)));
+        self.formatter
+            .format_named_strict(code.as_str(), args)
+            .map_err(|error| match error {
+                FormatError::UnknownMessageId(_) => {
+                    DiagnosticRenderError::MissingCatalogEntry { code }
+                }
+                FormatError::MissingArg(name) => {
+                    DiagnosticRenderError::MissingArgument { code, name }
+                }
+                error => DiagnosticRenderError::Format {
+                    code,
+                    message: error.to_string(),
+                },
+            })
     }
-
-    fn expression(&mut self, value: &str) {
-        self.out.push_str(value);
-    }
-
-    fn markup_open(&mut self, _name: &str, _options: &[runtime::FormatOption<'_>]) {}
-
-    fn markup_close(&mut self, _name: &str, _options: &[runtime::FormatOption<'_>]) {}
 }
 
-/// Error returned when compiling a diagnostic catalog fails.
+fn diagnostic_value(value: &DiagnosticArgValue) -> Value<'_> {
+    match value {
+        DiagnosticArgValue::Text(value) | DiagnosticArgValue::Id(value) => value.as_str().into(),
+        DiagnosticArgValue::Number(value) => (*value).into(),
+        // MF2 integers are signed. Preserve larger offsets as exact decimal text.
+        DiagnosticArgValue::Unsigned(value) => i64::try_from(*value)
+            .map(Value::Int)
+            .unwrap_or_else(|_| value.to_string().into()),
+    }
+}
+
+/// Error returned when loading or initializing a diagnostic catalog fails.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DiagnosticCatalogError {
     /// The resource TOML adapter rejected the catalog source.
     ResourceToml(String),
     /// MessageFormat compilation rejected the catalog source.
     Compile(String),
+    /// The formatter could not initialize its locale data.
+    Formatter(String),
 }
 
 impl fmt::Display for DiagnosticCatalogError {
@@ -146,6 +139,7 @@ impl fmt::Display for DiagnosticCatalogError {
             Self::ResourceToml(message) => {
                 write!(formatter, "diagnostic catalog resource error: {message}")
             }
+            Self::Formatter(message) => write!(formatter, "diagnostic formatter error: {message}"),
             Self::Compile(message) => {
                 write!(formatter, "diagnostic catalog compile error: {message}")
             }
@@ -163,10 +157,20 @@ pub enum DiagnosticRenderError {
         /// Missing diagnostic code.
         code: DiagnosticCode,
     },
-    /// MessageFormat reported recoverable formatting diagnostics.
-    FormatDiagnostics(String),
+    /// A message requires an argument absent from the diagnostic.
+    MissingArgument {
+        /// Diagnostic being rendered.
+        code: DiagnosticCode,
+        /// Missing MF2 variable name.
+        name: String,
+    },
     /// MessageFormat could not format the message.
-    Format(String),
+    Format {
+        /// Diagnostic being rendered.
+        code: DiagnosticCode,
+        /// MessageFormat error description.
+        message: String,
+    },
 }
 
 impl fmt::Display for DiagnosticRenderError {
@@ -175,41 +179,20 @@ impl fmt::Display for DiagnosticRenderError {
             Self::MissingCatalogEntry { code } => {
                 write!(formatter, "diagnostic catalog is missing `{code}`")
             }
-            Self::FormatDiagnostics(message) => {
+            Self::MissingArgument { code, name } => {
                 write!(
                     formatter,
-                    "diagnostic catalog formatting diagnostics: {message}"
+                    "diagnostic `{code}` is missing argument `{name}`"
                 )
             }
-            Self::Format(message) => {
-                write!(formatter, "diagnostic catalog format error: {message}")
+            Self::Format { code, message } => {
+                write!(formatter, "failed to format diagnostic `{code}`: {message}")
             }
         }
     }
 }
 
 impl Error for DiagnosticRenderError {}
-
-fn diagnostic_args<'a>(
-    catalog: &'a runtime::Catalog,
-    diagnostic: &Diagnostic,
-) -> runtime::MessageArgs<'a> {
-    let mut args = runtime::MessageArgs::with_capacity(catalog, diagnostic.args.len());
-    for arg in &diagnostic.args {
-        let _ = args.insert(&arg.name, diagnostic_value(&arg.value));
-    }
-    args
-}
-
-fn diagnostic_value(value: &DiagnosticArgValue) -> runtime::Value {
-    match value {
-        DiagnosticArgValue::Text(value) | DiagnosticArgValue::Id(value) => value.clone().into(),
-        DiagnosticArgValue::Number(value) => (*value).into(),
-        DiagnosticArgValue::Unsigned(value) => i64::try_from(*value)
-            .map(runtime::Value::Int)
-            .unwrap_or_else(|_| runtime::Value::Str(value.to_string())),
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -254,7 +237,7 @@ mod tests {
 "#,
         )
         .expect("pseudo catalog compiles");
-        let renderer = DiagnosticRenderer::new(catalog);
+        let mut renderer = catalog.renderer().unwrap();
         let diagnostic = Diagnostic::error(Span::new(0, 7), DiagnosticCode::UnresolvedLocal)
             .with_arg(DiagnosticArg::text("local", "missing"));
 
@@ -274,7 +257,7 @@ mod tests {
 "#,
         )
         .expect("partial catalog compiles");
-        let renderer = DiagnosticRenderer::new(catalog);
+        let mut renderer = catalog.renderer().unwrap();
         let diagnostic = Diagnostic::error(Span::new(0, 7), DiagnosticCode::UnresolvedLocal)
             .with_arg(DiagnosticArg::text("local", "missing"));
 
@@ -296,14 +279,35 @@ mod tests {
 "#,
         )
         .expect("catalog compiles");
-        let renderer = DiagnosticRenderer::new(catalog);
+        let mut renderer = catalog.renderer().unwrap();
         let diagnostic = Diagnostic::error(Span::new(0, 7), DiagnosticCode::UnresolvedLocal);
 
-        assert!(matches!(
+        assert_eq!(
             renderer.render(&diagnostic),
-            Err(DiagnosticRenderError::FormatDiagnostics(_))
-                | Err(DiagnosticRenderError::Format(_))
-        ));
+            Err(DiagnosticRenderError::MissingArgument {
+                code: DiagnosticCode::UnresolvedLocal,
+                name: "local".into(),
+            })
+        );
+        let complete = diagnostic.with_arg(DiagnosticArg::text("local", "found"));
+        assert_eq!(renderer.render(&complete).unwrap(), "local=found");
+    }
+
+    #[test]
+    fn overrides_can_format_numeric_arguments() {
+        let catalog = DiagnosticCatalog::from_toml_source(
+            "numbers",
+            r#"
+[messages]
+"lower.invalid-semantic" = "{ $count :number minimumFractionDigits=2 }"
+"#,
+        )
+        .unwrap();
+        let mut renderer = catalog.renderer().unwrap();
+        let diagnostic = Diagnostic::error(Span::new(0, 7), DiagnosticCode::LowerInvalidSemantic)
+            .with_arg(DiagnosticArg::unsigned("count", 3))
+            .with_arg(DiagnosticArg::text("unused", "extra"));
+        assert_eq!(renderer.render(&diagnostic).unwrap(), "3.00");
     }
 
     #[test]
@@ -316,7 +320,7 @@ mod tests {
 "#,
         )
         .expect("arg catalog compiles");
-        let renderer = DiagnosticRenderer::new(catalog);
+        let mut renderer = catalog.renderer().unwrap();
         let diagnostic = Diagnostic::error(Span::new(0, 7), DiagnosticCode::LowerInvalidSemantic)
             .with_arg(DiagnosticArg::id("artifact", "art1"))
             .with_arg(DiagnosticArg::number("delta", -1))
@@ -331,7 +335,8 @@ mod tests {
 
     #[test]
     fn uncategorized_diagnostics_render_through_catalog() {
-        let renderer = DiagnosticRenderer::english().expect("english catalog compiles");
+        let catalog = DiagnosticCatalog::english().unwrap();
+        let mut renderer = catalog.renderer().unwrap();
         let diagnostic = Diagnostic::error(Span::new(0, 7), DiagnosticCode::Uncategorized);
 
         assert_eq!(
@@ -354,7 +359,8 @@ mod tests {
         .diagnostic()
         .expect("an internal emission failure is reported");
 
-        let english = DiagnosticRenderer::english().expect("english catalog compiles");
+        let catalog = DiagnosticCatalog::english().unwrap();
+        let mut english = catalog.renderer().unwrap();
         assert_eq!(
             english.render(&lowering).expect("diagnostic renders"),
             "internal compiler error: lowering rejected a checked program: if condition is not bool"
@@ -363,7 +369,8 @@ mod tests {
             english.render(&emission).expect("diagnostic renders"),
             "internal compiler error: execution tape builder rejected the emitted program: verifier rejected f0"
         );
-        let pseudo = DiagnosticRenderer::pseudo().expect("pseudo catalog compiles");
+        let catalog = DiagnosticCatalog::pseudo().unwrap();
+        let mut pseudo = catalog.renderer().unwrap();
         for diagnostic in [&lowering, &emission] {
             assert!(
                 pseudo

@@ -11,7 +11,7 @@
 use interloko_compiler::session::{
     CompilerSession, DumpStage, FunctionValue, RuntimeMode, SessionArtifacts,
 };
-use interloko_diagnostics::DiagnosticRenderer;
+use interloko_diagnostics::DiagnosticCatalog;
 
 const PROGRAM: &str = include_str!("../programs/float_calculator.loko");
 
@@ -83,7 +83,8 @@ fn compile(source: &str) -> Result<SessionArtifacts, String> {
     if artifacts.diagnostics.is_empty() {
         return Ok(artifacts);
     }
-    let renderer = DiagnosticRenderer::english().map_err(|error| error.to_string())?;
+    let catalog = DiagnosticCatalog::english().map_err(|error| error.to_string())?;
+    let mut renderer = catalog.renderer().map_err(|error| error.to_string())?;
     let mut message = String::from("the expression did not compile:");
     for diagnostic in &artifacts.diagnostics {
         let text = renderer

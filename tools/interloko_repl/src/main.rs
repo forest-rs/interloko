@@ -24,7 +24,7 @@ use interloko_compiler::session::{
 };
 use interloko_compiler::syntax::{self, TokenKind};
 use interloko_compiler::typing::{self, TypingConfig};
-use interloko_diagnostics::{DiagnosticCatalog, DiagnosticRenderer};
+use interloko_diagnostics::DiagnosticCatalog;
 use nu_ansi_term::{Color, Style as AnsiStyle};
 use reedline::{
     ColumnarMenu, Completer, EditCommand, Emacs, Highlighter, KeyCode, KeyModifiers, Keybindings,
@@ -219,7 +219,7 @@ struct Repl {
     last_loaded_path: Option<PathBuf>,
     last_checkpoint: Option<BufferCheckpoint>,
     dirty: bool,
-    renderer: DiagnosticRenderer,
+    catalog: DiagnosticCatalog,
     style: OutputStyle,
 }
 
@@ -239,7 +239,7 @@ impl Repl {
             last_loaded_path: None,
             last_checkpoint: None,
             dirty: false,
-            renderer: diagnostic_renderer()?,
+            catalog: diagnostic_catalog()?,
             style,
         })
     }
@@ -817,6 +817,7 @@ impl Repl {
         if diagnostics.is_empty() {
             return Ok(());
         }
+        let mut renderer = self.catalog.renderer()?;
         writeln!(stderr, "{}", self.style.error_label("diagnostics:"))?;
         for diagnostic in diagnostics {
             let severity = format!("{:?}", diagnostic.severity);
@@ -827,7 +828,7 @@ impl Repl {
                 diagnostic.code,
                 diagnostic.span.start,
                 diagnostic.span.end,
-                self.renderer.render(diagnostic)?
+                renderer.render(diagnostic)?
             )?;
             // Notes are facts, such as a strict error's reasons and fixes.
             for note in &diagnostic.notes {
@@ -3427,25 +3428,24 @@ fn codegen_policy_labels() -> String {
         .join("|")
 }
 
-fn diagnostic_renderer() -> Result<DiagnosticRenderer> {
+fn diagnostic_catalog() -> Result<DiagnosticCatalog> {
     if let Ok(path) = env::var("INTERLOKO_DIAGNOSTIC_CATALOG") {
         let source = fs::read_to_string(&path).map_err(|error| ReplError::Io {
             path: path.clone(),
             error,
         })?;
         let catalog = DiagnosticCatalog::from_toml_source(path, &source)?;
-        return Ok(DiagnosticRenderer::new(catalog));
+        return Ok(catalog);
     }
 
-    let renderer = match env::var("INTERLOKO_DIAGNOSTIC_LOCALE")
+    match env::var("INTERLOKO_DIAGNOSTIC_LOCALE")
         .unwrap_or_else(|_| "en".into())
         .as_str()
     {
-        "en" => DiagnosticRenderer::english().map_err(ReplError::from),
-        "pseudo" => DiagnosticRenderer::pseudo().map_err(ReplError::from),
+        "en" => DiagnosticCatalog::english().map_err(ReplError::from),
+        "pseudo" => DiagnosticCatalog::pseudo().map_err(ReplError::from),
         locale => Err(ReplError::UnsupportedLocale(locale.into())),
-    }?;
-    Ok(renderer)
+    }
 }
 
 fn help_text() -> &'static str {
