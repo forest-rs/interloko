@@ -38,7 +38,13 @@ assert!(parse.root.children.iter().any(|node| node.is_rule("name")));
 Matching uses recursive descent with packrat memoization. Recursive expression
 dispatch keeps operation-specific stack frames separate so ordinary nested input
 fits host thread stacks in debug builds. Supported direct left recursion uses
-seed-and-grow matching. An ordinary rule cycle revisiting the same grammar scope,
+seed-and-grow matching. Write the recursive alternatives before the base case,
+as in ``expr = expr `+` term | term``.
+An earlier successful base case takes priority over later recursive alternatives.
+Cuts apply during both seeding and growth. Inert transforms can wrap the
+choice or its alternatives without changing matching.
+
+An ordinary rule cycle revisiting the same grammar scope,
 rule and input position fails that path; a surrounding choice may still match a
 noncyclic alternative. This does not add indirect-left-recursion support or an
 unbounded-depth guarantee.
