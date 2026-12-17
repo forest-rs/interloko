@@ -355,8 +355,10 @@ The corpus runner supports both forms:
 // expect: diagnostic contains unresolved local `missing`
 ```
 
-Code expectations are preferred for behavior. String expectations remain useful
-as compatibility checks for the default English catalog. A run's outcome is
+The runner renders every compiler diagnostic through both built-in catalogs,
+even for a case that checks only codes or counts. This catches missing
+arguments in real compiler output. Code expectations are preferred for
+behavior. String expectations check the English rendering. A run's outcome is
 matched by its code too, as in `// expect: runtime code type-error.overflow`,
 and `// expect: run blocked` says compile errors keep `main` from running.
 
