@@ -707,6 +707,16 @@ fn check_case(
         }
     }
 
+    let runtime_message = artifacts.runtime_result.as_ref().and_then(|result| {
+        if let Err(error) = pseudo.render_runtime(result) {
+            failures.push(format!("pseudo catalog: {error}"));
+        }
+        english
+            .render_runtime(result)
+            .map_err(|error| failures.push(format!("English catalog: {error}")))
+            .ok()
+    });
+
     for expectation in &case.expectations {
         match expectation {
             Expectation::Run(expected) => match &artifacts.runtime_result {
@@ -744,13 +754,15 @@ fn check_case(
                     did_not_run(&artifacts)
                 )),
             },
-            Expectation::RunReports(text) => match &artifacts.runtime_result {
-                Some(actual) if actual.to_string().contains(text.as_str()) => {}
+            Expectation::RunReports(text) => match &runtime_message {
+                Some(actual) if actual.contains(text.as_str()) => {}
                 Some(actual) => {
                     failures.push(format!(
                         "expected run result containing `{text}`, got {actual}"
                     ));
                 }
+                // A renderer failure has already been recorded above.
+                None if artifacts.runtime_result.is_some() => {}
                 None => failures.push(format!(
                     "expected run result containing `{text}`, but {}",
                     did_not_run(&artifacts)

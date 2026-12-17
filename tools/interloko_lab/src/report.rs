@@ -52,7 +52,13 @@ fn render_report(
     out.push_str(REPORT_CSS);
     out.push_str("  </style>\n</head>\n<body>\n");
     out.push_str("  <div class=\"report-shell\">\n");
-    out.push_str(&render_hero(artifacts));
+    let mut runtime = runtime_summary(artifacts);
+    if let Some(result) = &artifacts.runtime_result {
+        runtime.text = renderer
+            .render_runtime(result)
+            .map_err(std::io::Error::other)?;
+    }
+    out.push_str(&render_hero(artifacts, &runtime));
     out.push_str("    <main class=\"report-main\">\n");
     out.push_str(&render_source_section(artifacts));
     out.push_str(&render_parse_provenance_section(artifacts));
@@ -76,9 +82,8 @@ fn render_report(
     Ok(out)
 }
 
-fn render_hero(artifacts: &SessionArtifacts) -> String {
+fn render_hero(artifacts: &SessionArtifacts, runtime: &RuntimeSummary) -> String {
     let mut out = String::new();
-    let runtime = runtime_summary(artifacts);
     let _ = writeln!(
         out,
         "    <header class=\"hero\" data-node=\"source:{}\">",

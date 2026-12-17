@@ -13,6 +13,7 @@ fn run_repl_with_env(input: &str, vars: &[(&str, &str)]) -> (String, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_interloko_repl"))
         .env_remove("INTERLOKO_DIAGNOSTIC_CATALOG")
         .env_remove("INTERLOKO_DIAGNOSTIC_LOCALE")
+        .env_remove("INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE")
         .envs(vars.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1213,6 +1214,21 @@ fn typing_command_shows_and_sets_the_policy_and_survives_reset() {
         stderr.contains("error: `loud` is neither a typing preset"),
         "{stderr}"
     );
+}
+
+#[test]
+fn pseudo_catalog_renders_preview_fixes_and_runtime_errors() {
+    let (stdout, stderr) = run_repl_with_env(
+        &format!(
+            "{SHAPES}:invoke function:f0 preview-strict\n9223372036854775807 + 1\n:restart abort\n:quit\n"
+        ),
+        &[("INTERLOKO_DIAGNOSTIC_LOCALE", "pseudo")],
+    );
+    assert!(
+        stdout.contains("[ps] try: instance? on s for <circle>"),
+        "{stdout}"
+    );
+    assert!(stderr.contains("runtime error: [ps] aborted"), "{stderr}");
 }
 
 #[test]

@@ -176,6 +176,20 @@ fn pseudo_catalog_renders_strict_labels_and_notes_in_terminal_and_html() {
 }
 
 #[test]
+fn pseudo_catalog_renders_runtime_condition_and_report() {
+    let input = fixture("inlined_overflow.loko");
+    let stderr = run_lab_failure_with_env(
+        &["run", input.to_str().unwrap()],
+        &[("INTERLOKO_DIAGNOSTIC_LOCALE", "pseudo")],
+    );
+    assert!(
+        stderr.contains("[ps] unhandled condition <type-error>: [ps] type-error.overflow:"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("#[9223372036854775807, 1]"), "{stderr}");
+}
+
+#[test]
 fn diagnostics_reject_unsupported_locales() {
     let diagnostic = fixture("diagnostic_unknown_local.loko");
     let path = diagnostic.to_str().unwrap();
