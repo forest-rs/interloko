@@ -2837,3 +2837,51 @@ fn left_recursion_obeys_ordered_choice_and_committed_failures() {
         "the cut stays within expr"
     );
 }
+
+#[test]
+fn malformed_action_arguments_are_never_silently_dropped() {
+    for action in [
+        "emit(good: value, broken)",
+        "emit(value: )",
+        "emit(: value)",
+        "emit(data: {good: value, bad})",
+        "emit(data: [ok, inner(bad)])",
+        "emit(a: value,, b: value)",
+        "emit(a: [name)",
+        "emit(a: \"missing)",
+    ] {
+        assert!(parse_grammar_action(action).is_none(), "{action}");
+        let source = alloc::format!("rule broken = [a] => {action}\nrule valid = [b]");
+        let (rules, diagnostics) = parse_grammar_source_with_diagnostics(&source);
+        assert_eq!(diagnostics.len(), 1, "{action}");
+        assert_eq!(diagnostics[0].code().as_str(), "invalid-action");
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].name, "valid");
+    }
+    assert!(parse_grammar_action("emit()").is_some());
+    assert!(parse_grammar_action("emit(xs: [], meta: {})").is_some());
+}
+
+#[test]
+fn malformed_parameter_lists_and_missing_operands_have_source_diagnostics() {
+    for line in [
+        "rule bad<x, x> = x",
+        "rule bad<x,,y> = x",
+        "rule bad<x y> = x",
+        "rule bad = `a` |",
+        "rule bad = | `a`",
+        "rule bad = (`a` | | `b`)",
+        "rule bad = [a-z",
+        "rule bad = `unclosed",
+        "rule bad = (name",
+        "rule bad = &",
+        "rule bad = take<name,,name>",
+    ] {
+        let source = alloc::format!("{line}\nrule valid = [b]");
+        let (rules, diagnostics) = parse_grammar_source_with_diagnostics(&source);
+        assert_eq!(diagnostics.len(), 1, "{line}");
+        assert_eq!(diagnostics[0].span(), Span::new(0, line.len()));
+        assert_eq!(rules.len(), 1, "{line}");
+        assert_eq!(rules[0].name, "valid");
+    }
+}

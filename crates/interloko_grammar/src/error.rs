@@ -96,6 +96,12 @@ pub enum GrammarSourceDiagnosticCode {
     /// name and the `=`. Recognized modifier tokens are `raw`, `@name`, and
     /// `@name=value`.
     UnknownRuleModifier,
+    /// A formal parameter is missing, malformed or repeated.
+    InvalidParameters,
+    /// A rule body contains a malformed reference or a missing operand.
+    InvalidExpression,
+    /// An action descriptor or one of its nested arguments is malformed.
+    InvalidAction,
     /// A call supplied a different number of arguments than the target declares.
     ParametricRuleArityMismatch,
     /// A reference or application names no rule in its authoring grammar.
@@ -115,6 +121,9 @@ impl GrammarSourceDiagnosticCode {
             Self::EmptyBody => "empty-body",
             Self::DuplicateName => "duplicate-name",
             Self::UnknownRuleModifier => "unknown-rule-modifier",
+            Self::InvalidParameters => "invalid-parameters",
+            Self::InvalidExpression => "invalid-expression",
+            Self::InvalidAction => "invalid-action",
             Self::ParametricRuleArityMismatch => "parametric-rule-arity-mismatch",
             Self::UnknownRule => "unknown-rule",
             Self::UnknownSuperRule => "unknown-super-rule",
@@ -133,6 +142,9 @@ impl GrammarSourceDiagnosticCode {
             Self::UnknownRuleModifier => {
                 "unrecognized rule modifier; expected `raw`, `@name`, `@name=value`, or nothing"
             }
+            Self::InvalidParameters => "formal parameters must be distinct nonempty names",
+            Self::InvalidExpression => "malformed rule expression or missing operand",
+            Self::InvalidAction => "malformed grammar action or argument",
             Self::ParametricRuleArityMismatch => {
                 "parametric rule invocation has wrong number of arguments"
             }
