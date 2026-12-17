@@ -13,7 +13,7 @@ use core::fmt;
 
 use crate::Span;
 use crate::error::{GrammarInheritanceError, GrammarSourceDiagnostic, GrammarSourceDiagnosticCode};
-use crate::expr::{GrammarAction, RuleExpression, walk_apply_nodes};
+use crate::expr::{GrammarAction, RuleExpression};
 use crate::source::ParsedGrammarSource;
 
 /// Conventional rule name used for grammar-authored trivia skipping.
@@ -568,7 +568,7 @@ impl<'g> CompiledGrammar<'g> {
     /// Strict variant of [`compile_with_parent`] that runs [`validate`] on the
     /// merged grammar and returns any diagnostics as `Err`.
     ///
-    /// Validates both cross-grammar parametric arity
+    /// Validates rule references, cross-grammar parametric arity
     /// ([`validate_parametric_arity`]) and explicit `:=` / `+=` override/extend
     /// targets ([`validate_inheritance`]).
     ///
@@ -594,8 +594,8 @@ impl<'g> CompiledGrammar<'g> {
     ///
     /// Checks for missing grammar names, duplicate grammar names, missing
     /// parent grammars, inheritance cycles (including self-inheritance), source
-    /// diagnostics, and cross-grammar validation (parametric arity and explicit
-    /// `:=` / `+=` targets). Returns compiled grammars in the same order as
+    /// diagnostics, reference resolution, argument counts, and explicit
+    /// `:=` / `+=` targets. Returns compiled grammars in the same order as
     /// `sources`.
     pub fn resolve_stack(
         sources: &[ParsedGrammarSource<'g>],
@@ -880,52 +880,36 @@ impl<'g> CompiledGrammar<'g> {
         diagnostics
     }
 
-    /// Runs all post-compile structural validations on this grammar.
+    /// Checks inheritance, ordinary and parent references, and call arity.
     ///
-    /// Currently combines [`Self::validate_inheritance`] and
-    /// [`Self::validate_parametric_arity`].
+    /// Each effective rule is checked in the grammar that authored it, matching
+    /// the scope used by the interpreter. Formal parameters shadow rule names.
     #[must_use]
     pub fn validate(&self) -> Vec<GrammarSourceDiagnostic> {
         let mut diagnostics = self.validate_inheritance();
-        diagnostics.extend(self.validate_parametric_arity());
+        self.check_rules(true, &mut diagnostics);
         diagnostics
     }
 
-    /// Returns arity-mismatch diagnostics for every parametric Apply
-    /// invocation in the grammar whose target is part of this compiled
-    /// rule set.
-    ///
-    /// Source-time validation (`parse_grammar_source_with_diagnostics`)
-    /// already catches arity mismatches whose target is declared in the
-    /// same source. Run this after [`compile_with_parent`] to surface
-    /// cross-grammar arity mismatches that the source-time pass had to
-    /// skip because the target rule lived in the parent. Invocations
-    /// whose target is not present in the merged rule set are still
-    /// skipped here — the reference is unresolved and will surface as
-    /// a normal parse-time rule-lookup failure.
-    ///
-    /// Use [`try_compile_with_parent`] when the caller wants this check
-    /// to run automatically and fail closed instead of returning a
-    /// possibly inconsistent grammar.
-    ///
-    /// [`compile_with_parent`]: CompiledGrammar::compile_with_parent
-    /// [`try_compile_with_parent`]: CompiledGrammar::try_compile_with_parent
+    /// Checks the argument counts of calls to known rules, including bare
+    /// references to parametric rules. Use [`Self::validate`] to also diagnose
+    /// missing targets after grammar composition.
     #[must_use]
     pub fn validate_parametric_arity(&self) -> Vec<GrammarSourceDiagnostic> {
         let mut diagnostics = Vec::new();
-        for rule in &self.rules {
-            walk_apply_nodes(&rule.expression, &mut |target, args| {
-                if let Some(declared) = self.rule(target)
-                    && declared.params.len() != args.len()
-                {
-                    diagnostics.push(GrammarSourceDiagnostic::new(
-                        rule.source_span,
-                        GrammarSourceDiagnosticCode::ParametricRuleArityMismatch,
-                    ));
-                }
-            });
-        }
+        self.check_rules(false, &mut diagnostics);
         diagnostics
+    }
+
+    fn check_rules(&self, require_resolved: bool, diagnostics: &mut Vec<GrammarSourceDiagnostic>) {
+        for (rule, depth) in self.rules.iter().zip(&self.rule_owner_depths) {
+            let owner = self
+                .ancestor(*depth)
+                .expect("effective rule has an authoring grammar");
+            owner
+                .lookup()
+                .validate_references(rule, require_resolved, diagnostics);
+        }
     }
 
     pub(crate) fn lookup(&self) -> RuleLookup<'_, 'g> {
@@ -1054,6 +1038,37 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
             .ancestor(depth)
             .expect("rule_owner_depths invariant: ancestor must exist for any recorded depth");
         Some((rule, active))
+    }
+
+    pub(crate) fn validate_references(
+        self,
+        rule: &SourceAuthoredRule<'g>,
+        require_resolved: bool,
+        diagnostics: &mut Vec<GrammarSourceDiagnostic>,
+    ) {
+        use GrammarSourceDiagnosticCode as Code;
+        rule.expression.visit(&mut |expression| {
+            let (target, arity, missing) = match expression {
+                RuleExpression::Rule(name) if !rule.params.contains(name) => {
+                    (self.rule(name), 0, Code::UnknownRule)
+                }
+                RuleExpression::Apply { rule, args } => {
+                    (self.rule(rule), args.len(), Code::UnknownRule)
+                }
+                RuleExpression::Super(name) => (
+                    self.parent().and_then(|parent| parent.rule(name)),
+                    0,
+                    Code::UnknownSuperRule,
+                ),
+                _ => return,
+            };
+            let code = match target {
+                Some(target) if target.params.len() != arity => Code::ParametricRuleArityMismatch,
+                None if require_resolved => missing,
+                _ => return,
+            };
+            diagnostics.push(GrammarSourceDiagnostic::new(rule.source_span, code));
+        });
     }
 
     pub(crate) fn memo_scope(self) -> usize {

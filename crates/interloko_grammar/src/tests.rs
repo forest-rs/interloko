@@ -2624,3 +2624,50 @@ fn parametric_recursion_can_consume_input_and_nest_finite_arguments() {
     let input = "1,2,3,4,5,6,7,8,9,1,2,3,4,5,6,7,8,9,1,2,3,4,5,6,7,8";
     assert!(interpret_region(&rules, "root", input, 0).is_ok());
 }
+
+#[test]
+fn validation_resolves_references_in_the_authoring_grammar() {
+    let base =
+        parse_grammar_source_full("grammar base\nrule pair<x> = x x\nrule root = pair<[0-9]>\nend");
+    let child =
+        parse_grammar_source_full("grammar child extends base\nrule pair<x, y> := x y\nend");
+    let grammar = CompiledGrammar::resolve_target(&[base, child], "child").unwrap();
+    assert!(grammar.validate_parametric_arity().is_empty());
+    assert!(interpret_region_compiled(&grammar, "root", "42", 0).is_ok());
+}
+
+#[test]
+fn validation_checks_nested_references_after_composition() {
+    let base =
+        CompiledGrammar::compile(parse_grammar_source("rule use<x> = x\nrule token = [a-z]"));
+    let rules = parse_grammar_source(
+        "rule ordinary = missing\nrule nested = use<(&missing | token)>\nrule application = missing<token>\nrule parent = super.missing\nrule bare = use\nrule shadow<use> = use\n",
+    );
+    let grammar = CompiledGrammar::compile_with_parent(rules.clone(), &base);
+    let errors = grammar.validate();
+    let codes: Vec<_> = errors.iter().map(|d| d.code().as_str()).collect();
+    assert_eq!(
+        codes,
+        [
+            "unknown-rule",
+            "unknown-rule",
+            "unknown-rule",
+            "unknown-super-rule",
+            "parametric-rule-arity-mismatch"
+        ]
+    );
+    for (error, rule) in errors.iter().zip(&rules) {
+        assert_eq!(error.span(), rule.source_span);
+    }
+    assert!(CompiledGrammar::try_compile_with_parent(rules, &base).is_err());
+}
+
+#[test]
+fn validation_does_not_resolve_an_inherited_reference_against_a_child() {
+    let parent = CompiledGrammar::compile(parse_grammar_source("rule inherited = missing"));
+    let child =
+        CompiledGrammar::compile_with_parent(parse_grammar_source("rule missing = [a-z]"), &parent);
+    let errors = child.validate();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].code().as_str(), "unknown-rule");
+}
