@@ -1,0 +1,15 @@
+// grammar: derived-host
+// expect: run 42
+// expect: diagnostics 0
+// expect: dump eop contains grammar-rule:match-form/select-expression
+// expect: dump eop contains grammar-rule:brace-call/call-expression
+
+define function point(#key x = 0, y = 0)
+  x + y
+end;
+define function main()
+  match (point { x: 1 })
+    1 => point { x: 40, y: 2 };
+    otherwise => 0;
+  end
+end;
