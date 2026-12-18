@@ -1132,7 +1132,10 @@ fn invoke_affordance_runs_read_only_views() {
         "show-grammar-rule",
     ]);
     assert!(grammar_rule.contains("grammar rule grammar-rule:base-loko/function-definition"));
-    assert!(grammar_rule.contains("syntax.rs:Parser::parse_function"));
+    assert!(grammar_rule.contains("origin source-authored"));
+    assert!(
+        grammar_rule.contains("location resource:grammars/base_loko.grammar/function-definition")
+    );
 
     let expression = run_lab(&[
         "invoke-affordance",

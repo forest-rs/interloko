@@ -76,8 +76,8 @@ language-environment:base-loko  BaseLokoEnvironment
 grammar:base-loko               BaseLokoGrammar
 ```
 
-`BaseLokoGrammar` contains direct and effective grammar-rule records projected
-from the current parser surface, such as:
+`BaseLokoGrammar` exposes direct and effective rules from the same compiled
+grammar used to match the source.
 
 ```text
 grammar-rule:base-loko/source-file
@@ -88,17 +88,22 @@ grammar-rule:base-loko/expression
 effective-grammar-rule:base-loko/function-definition
 ```
 
-Each rule records:
+Each direct rule identifies its owner, stable id, expression, structured
+source data, grammar resource and declaration span. For example,
+`grammar-rule:base-loko/call-expression` points into
+`grammars/base_loko.grammar`. Each effective rule records which declaration
+won and which previous declaration it replaced.
 
-- a stable rule id;
-- the owning grammar id;
-- a projected rule expression;
-- inert source data describing the projected rule in a structured form;
-- projection origin;
-- the parser implementation location, for example
-  `syntax.rs:Parser::parse_function`;
-- optional source span information, currently `none` because these rules are
-  compiler-projected Rust facts rather than source-authored grammar forms.
+### Migration for inspection clients
+
+Look up declarations by grammar and rule name. The inventory now follows
+the grammar source, including helper rules such as `vector-items`. Base
+rules have `SourceAuthored` origin and byte spans in their grammar resource.
+Call nodes refer to `call-expression` and argument lists to `argument-list`.
+
+Existing environment providers can continue to implement `records()`.
+Providers that compose grammars can override `prepare()` to supply the
+compiled grammar and its matching inspection records together.
 
 Environment and grammar objects expose navigation affordances:
 
@@ -113,23 +118,12 @@ show-expression       structured expression for a direct grammar rule
 show-parser-shadow    primary/oracle parser shadow report
 ```
 
-This keeps the Ohm/OMeta-like path visible: start at the active environment,
-follow the grammar stack, inspect direct rules versus effective rules, then
-follow activations back to source regions and emitted frontend forms. The
-current rules are still compiler/host projected, not source-authored.
+Follow the active environment's grammar stack to inspect direct and
+effective rules. Activations connect those rules to the source regions
+they parsed and the frontend forms they emitted.
 
-There is also a trusted host fixture:
-
-```text
-language-environment:derived-host  DerivedHostEnvironment
-grammar:derived-host               DerivedHostGrammar extends BaseLokoGrammar
-```
-
-`DerivedHostGrammar` overrides the projected `function-definition` rule and
-inherits every other effective rule from `BaseLokoGrammar`. This proves direct
-and effective rule records can be inspected separately. It still delegates CST
-construction to the base parser; it is a grammar-stack/provenance fixture, not
-new syntax.
+The trusted `derived-host` environment inherits the base grammar and
+records its own activation.
 
 The staged prototype adds:
 
