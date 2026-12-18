@@ -9,6 +9,8 @@
 mod actions;
 mod base_loko_primary;
 mod calculator;
+#[cfg(test)]
+mod dialects;
 mod interpreter;
 mod records;
 
@@ -153,7 +155,7 @@ impl GrammarEnvironmentSelection {
         Self::new(BASE_LOKO_ENVIRONMENT_SLUG)
     }
 
-    /// Returns the trusted host-derived fixture grammar environment selection.
+    /// Selects the trusted host fixture with contextual `match` and brace calls.
     #[must_use]
     pub fn derived_host() -> Self {
         Self::new(DERIVED_HOST_ENVIRONMENT_SLUG)
@@ -1766,10 +1768,7 @@ fn parse_file_with_records(
         object_slug: "source-file".to_string(),
         span: Span::new(0, source.len()),
         root_rule,
-        reason: format!(
-            "{} source file parse delegated to base parser",
-            records.environment.slug
-        ),
+        reason: format!("source file parsed in {}", records.environment.slug),
     };
     let frontend_parse = FrontendParseArtifact {
         source_file,
@@ -2923,6 +2922,8 @@ fn loko_grammar_name(name: &str) -> &str {
     match name {
         BASE_LOKO_ENVIRONMENT_SLUG => BASE_LOKO_GRAMMAR_NAME,
         DERIVED_HOST_ENVIRONMENT_SLUG => DERIVED_HOST_GRAMMAR_NAME,
+        "match-form" => "MatchFormGrammar",
+        "brace-call" => "BraceCallGrammar",
         _ => name,
     }
 }
@@ -2975,7 +2976,9 @@ fn loko_records(
             id,
             slug: layer_slug.to_string(),
             name: name.to_string(),
-            extends: grammar_stack.last().copied().into_iter().collect(),
+            // All shipped extensions require the base. Host order is
+            // recorded separately in the environment's grammar stack.
+            extends: grammar_stack.first().copied().into_iter().collect(),
             direct_rules,
             effective_rules: effective.iter().map(|rule| rule.id).collect(),
         });
@@ -4118,53 +4121,6 @@ mod tests {
             Some(DiagnosticArgValue::Id(environment)) if environment == "missing-grammar"
         ));
         assert_expected_names(diagnostic, "environments", &["base-loko", "derived-host"]);
-    }
-
-    #[test]
-    fn derived_host_records_reflect_no_direct_overrides() {
-        // derived_host.grammar currently has no rule overrides, so the
-        // records must report zero direct rules and every effective
-        // rule must resolve as `Inherited` from base-loko. This
-        // matches what the parser actually compiles via
-        // `compile_derived_host_grammar` — provenance and behavior
-        // agree.
-        let records = derived_host_records();
-        let derived_grammar = GrammarId::new(DERIVED_HOST_GRAMMAR_NAME);
-        let base_grammar = GrammarId::new(BASE_LOKO_GRAMMAR_NAME);
-        let grammar = records
-            .grammars
-            .iter()
-            .find(|grammar| grammar.id == derived_grammar)
-            .expect("derived grammar exists");
-
-        assert_eq!(grammar.extends, vec![base_grammar]);
-        assert!(grammar.direct_rules.is_empty());
-        assert_eq!(
-            grammar.effective_rules.len(),
-            interpreter::compile_base_loko_grammar().rules().len()
-        );
-
-        assert!(
-            !records
-                .rules
-                .iter()
-                .any(|rule| rule.grammar == derived_grammar),
-            "derived-host must not contribute any direct rules until the source declares overrides",
-        );
-
-        for effective in records
-            .effective_rules
-            .iter()
-            .filter(|rule| rule.grammar == derived_grammar)
-        {
-            assert_eq!(
-                effective.resolution,
-                EffectiveGrammarRuleResolution::Inherited,
-                "every derived-host effective rule must be Inherited (rule `{}`)",
-                effective.name,
-            );
-            assert_eq!(effective.selected_rule_grammar, base_grammar);
-        }
     }
 
     #[test]

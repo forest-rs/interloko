@@ -25,6 +25,17 @@ pub(super) fn parse_file(
     source: &str,
 ) -> BaseLokoParseOutput {
     let report = interloko_grammar::interpret_region_recovering(grammar, "source-file", source, 0);
+    // On malformed input ask this grammar once which fragments can start
+    // a statement. This includes expression alternatives added by the host
+    // as well as the body's let and local forms.
+    let starters = if report.errors.is_empty() {
+        Vec::new()
+    } else {
+        interpret_rule_error(grammar, "body-statement", "", 0, 0).expected
+    };
+    let mut diagnostics = report.errors.into_iter().map(|error| {
+        grammar_parse_diagnostic(base_loko_parse_error(grammar, source, error), &starters)
+    });
     match report.root {
         Some(root) => {
             let tokens = syntax::lex(source);
@@ -37,12 +48,7 @@ pub(super) fn parse_file(
             let parse_tree = root.to_owned_tree();
             let mut syntax = projector.project(&root);
             syntax.diagnostics.extend(disagreements);
-            syntax.diagnostics.extend(
-                report
-                    .errors
-                    .into_iter()
-                    .map(|error| base_loko_parse_diagnostic(grammar, source, error)),
-            );
+            syntax.diagnostics.extend(diagnostics);
             BaseLokoParseOutput {
                 parse_tree: Some(parse_tree),
                 syntax,
@@ -50,13 +56,12 @@ pub(super) fn parse_file(
             }
         }
         None => {
-            let Some(error) = report.errors.into_iter().next() else {
+            let Some(diagnostic) = diagnostics.next() else {
                 // The kernel always returns either a recovered root or
                 // at least one fallback parse error. Anything else is
                 // a kernel bug, not a recoverable frontend state.
                 unreachable!("recovering parse returned neither a root nor an error");
             };
-            let diagnostic = base_loko_parse_diagnostic(grammar, source, error);
             BaseLokoParseOutput {
                 syntax: syntax_tree_with_diagnostic(source_file, source, diagnostic),
                 parse_tree: None,
@@ -139,14 +144,6 @@ fn syntax_tree_with_diagnostic(
     }
 }
 
-fn base_loko_parse_diagnostic(
-    grammar: &super::interpreter::CompiledGrammar,
-    source: &str,
-    error: InterpretedParseError,
-) -> Diagnostic {
-    grammar_parse_diagnostic(base_loko_parse_error(grammar, source, error))
-}
-
 fn base_loko_parse_error(
     grammar: &super::interpreter::CompiledGrammar,
     source: &str,
@@ -172,19 +169,25 @@ fn base_loko_parse_error(
 /// and an expression's starting tokens and rules collapse into
 /// "expression", reported as `syntax.expected-expression` when nothing
 /// else could have come there.
-fn grammar_parse_diagnostic(error: InterpretedParseError) -> Diagnostic {
-    let mut expression = false;
+fn grammar_parse_diagnostic(
+    error: InterpretedParseError,
+    starters: &[ExpectedFragment<'_>],
+) -> Diagnostic {
+    let expression = error.expected.iter().any(
+        |fragment| matches!(fragment, ExpectedFragment::Rule(rule) if is_expression_rule(rule)),
+    );
     let mut type_expected = false;
     let mut name_expected = false;
     let mut alternatives: Vec<DiagnosticArgValue> = Vec::new();
     for fragment in &error.expected {
         match fragment {
-            ExpectedFragment::Rule(rule) if is_expression_rule(rule) => expression = true,
             ExpectedFragment::Rule(
                 "type-annotation-value" | "nominal-type" | "annotation-type" | "type-name",
             ) => type_expected = true,
             ExpectedFragment::Rule("name") => name_expected = true,
-            ExpectedFragment::Literal(text) if !continues_operand(text) => {
+            ExpectedFragment::Literal(text)
+                if !(expression && starters.contains(fragment)) && !continues_operand(text) =>
+            {
                 let value = DiagnosticArgValue::Text(alloc::format!("`{text}`"));
                 if !alternatives.contains(&value) {
                     alternatives.push(value);
@@ -207,10 +210,6 @@ fn grammar_parse_diagnostic(error: InterpretedParseError) -> Diagnostic {
         alternatives.insert(0, expected_message("grammar.expected-name"));
     }
     if expression {
-        alternatives.retain(|value| match value {
-            DiagnosticArgValue::Text(text) => !starts_expression(text.trim_matches('`')),
-            _ => true,
-        });
         if alternatives.is_empty() {
             return Diagnostic::error(error.span.into(), DiagnosticCode::SyntaxExpectedExpression)
                 .with_arg(DiagnosticArg::new(
@@ -242,38 +241,6 @@ fn continues_operand(text: &str) -> bool {
         }
         _ => false,
     }
-}
-
-/// Whether `text` can begin an expression, or a body's `let`.
-fn starts_expression(text: &str) -> bool {
-    matches!(
-        text,
-        "-" | "~"
-            | "("
-            | "#["
-            | "#("
-            | "#t"
-            | "#f"
-            | "#"
-            | "#:"
-            | "\""
-            | "'"
-            | "\\"
-            | "local"
-            | "<"
-            | "let"
-            | "method"
-            | "handle"
-            | "block"
-            | "begin"
-            | "while"
-            | "until"
-            | "for"
-            | "if"
-            | "unless"
-            | "case"
-            | "select"
-    )
 }
 
 /// Whether `rule` matches an expression, or a part of one standing for it.

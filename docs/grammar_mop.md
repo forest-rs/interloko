@@ -126,8 +126,21 @@ Follow the active environment's grammar stack to inspect direct and
 effective rules. Activations connect those rules to the source regions
 they parsed and the frontend forms they emitted.
 
-The trusted `derived-host` environment inherits the base grammar and
-records its own activation.
+The trusted `derived-host` environment composes two independent extensions
+of `base-loko`. The host chooses their order. Each layer edits a different rule.
+
+- `match-form` adds `#match` to `select-expression`. It uses ordinary `select`
+  semantics with at least one value clause and an optional `otherwise`.
+  The name `match` stays available as an identifier, so `match(x)` is still a call.
+- `brace-call` adds `#braces` to `call-expression`. A named call can enclose
+  a nonempty argument list in braces. As in `point(x:)`, the argument in
+  `point { x: }` is a single keyword symbol.
+
+The [combined example](../corpus/pass/mop/composed_dialect.loko) returns
+`42` using the existing lowering for both rules. Run it with
+`cargo run -p interloko_corpus -- check corpus/pass/mop`. The activation
+belongs to `derived-host`. Inspect the selected direct rules to see which
+layer contributed each extension.
 
 The staged prototype adds:
 

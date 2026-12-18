@@ -545,9 +545,7 @@ fn registry_command_lists_registered_frontend_entries() {
 
 #[test]
 fn grammar_header_selects_derived_host_stack() {
-    // derived_host.grammar currently has no rule overrides, so every
-    // derived-host rule is inherited from base-loko. EOP records must
-    // not advertise direct overrides that the parser does not use.
+    // The entry layer inherits both extensions without owning their edits.
     let file = fixture("derived_grammar.loko");
     let path = file.to_str().expect("fixture path should be utf8");
     let eop = run_lab(&["eop", path]);
@@ -560,7 +558,9 @@ fn grammar_header_selects_derived_host_stack() {
     );
     assert!(eop.contains("object effective-grammar-rule:derived-host/function-definition"));
     assert!(eop.contains("object effective-grammar-rule:derived-host/class-definition"));
-    assert!(!eop.contains("resolution=override"));
+    assert!(eop.contains("object grammar-rule:match-form/select-expression"));
+    assert!(eop.contains("object grammar-rule:brace-call/call-expression"));
+    assert!(eop.contains("resolution=override"));
     assert!(eop.contains("resolution=inherited"));
 
     let stack = run_lab(&[
@@ -570,6 +570,8 @@ fn grammar_header_selects_derived_host_stack() {
         "show-grammar-stack",
     ]);
     assert!(stack.contains("BaseLokoGrammar"));
+    assert!(stack.contains("MatchFormGrammar"));
+    assert!(stack.contains("BraceCallGrammar"));
     assert!(stack.contains("DerivedHostGrammar"));
 
     let rule = run_lab(&[

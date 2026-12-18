@@ -56,8 +56,8 @@ Supported expectations:
   the default (`RunLimits::DEFAULT_MAX_CALL_DEPTH`), so a case about running
   out of stack stays quick.
 - `// grammar: base-loko|derived-host`: select the grammar environment used by
-  the session. `derived-host` is a trusted fixture that extends the base grammar
-  for MOP/trace inspection while delegating parsing to the base parser.
+  the session. The trusted `derived-host` fixture adds contextual `match` and
+  brace calls. See [the combined example](pass/mop/composed_dialect.loko).
 
 Use `corpus/pass` for programs that should compile cleanly and then run to
 their expected value or runtime outcome. Use `corpus/fail` for programs that
