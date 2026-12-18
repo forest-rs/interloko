@@ -3511,6 +3511,87 @@ fn composition_reports_the_first_invalid_layer() {
 }
 
 #[test]
+fn explanations_distinguish_removed_active_and_unknown_commands() {
+    use AlternativeChangeKind::{Added, Defined, Removed};
+    let base = parse_grammar_source_full("grammar Turtle\nrule command = [f] #forward | [w] #wait");
+    let color =
+        parse_grammar_source_full("grammar Color extends Turtle\nrule command += [c] #color");
+    let print = parse_grammar_source_full("grammar Print extends Turtle\nrule command -= wait");
+    let removal = print.rules[0].source_span;
+    let grammar = CompiledGrammar::compose(base, [color, print]).unwrap();
+    let wait = grammar.explain_alternative("command", "wait").unwrap();
+    assert!(wait.active.is_none());
+    assert_eq!(
+        wait.changes
+            .iter()
+            .map(|e| (e.kind, e.owner_grammar, e.owner_depth))
+            .collect::<Vec<_>>(),
+        [(Defined, Some("Turtle"), 2), (Removed, Some("Print"), 0)]
+    );
+    assert_eq!(wait.changes[1].rule.source_span, removal);
+    assert_eq!(
+        wait.changes[1].rule.definition_kind,
+        RuleDefinitionKind::Subtract
+    );
+    let color = grammar.explain_alternative("command", "color").unwrap();
+    assert_eq!(color.changes.len(), 1);
+    assert_eq!(color.changes[0].kind, Added);
+    assert_eq!(
+        color.active.unwrap(),
+        grammar.named_alternatives("command")[0]
+    );
+    assert!(grammar.explain_alternative("command", "jump").is_none());
+    assert!(grammar.explain_alternative("unknown", "color").is_none());
+}
+
+#[test]
+fn identical_choices_can_have_different_removal_histories() {
+    let base =
+        parse_grammar_source_full("grammar Base\nrule cmd = [f] #go | [w] #wait | [p] #pause");
+    let first = parse_grammar_source_full("grammar First\nrule cmd -= wait");
+    let second = parse_grammar_source_full("grammar Second\nrule cmd -= pause");
+    let a = CompiledGrammar::compose(&base, [&first, &second]).unwrap();
+    let b = CompiledGrammar::compose(&base, [&second, &first]).unwrap();
+    assert_eq!(a.named_alternatives("cmd"), b.named_alternatives("cmd"));
+    for (grammar, depth) in [(&a, 1), (&b, 0)] {
+        let wait = grammar.explain_alternative("cmd", "wait").unwrap();
+        assert!(wait.active.is_none());
+        assert_eq!(wait.changes[1].owner_grammar, Some("First"));
+        assert_eq!(wait.changes[1].owner_depth, depth);
+    }
+}
+
+#[test]
+fn explanations_preserve_replacements_and_reintroductions() {
+    use AlternativeChangeKind::{Added, Defined, Removed, Replaced};
+    let grammar = CompiledGrammar::compose(
+        parse_grammar_source_full("grammar base\nrule value = [a] #a | [b] #b"),
+        [
+            parse_grammar_source_full("grammar same\nrule value := [a] #a | [c] #c"),
+            parse_grammar_source_full("grammar reset\nrule value := super.value"),
+            parse_grammar_source_full("grammar restored\nrule value += [d] #a => emit()"),
+            parse_grammar_source_full("grammar last\nrule other = value"),
+        ],
+    )
+    .unwrap();
+    let a = grammar.explain_alternative("value", "a").unwrap();
+    assert_eq!(
+        a.changes.iter().map(|e| e.kind).collect::<Vec<_>>(),
+        [Defined, Replaced, Removed, Added]
+    );
+    assert_eq!(a.active.unwrap().owner_grammar, Some("restored"));
+    assert_eq!(a.active.unwrap().owner_depth, 1);
+    let b = grammar.explain_alternative("value", "b").unwrap();
+    assert_eq!(b.changes[1].kind, Removed);
+    assert_eq!(
+        b.changes[1].rule.definition_kind,
+        RuleDefinitionKind::Override
+    );
+    assert!(b.active.is_none());
+    assert!(grammar.explain_alternative("other", "a").is_none());
+}
+
+#[test]
 #[cfg(target_has_atomic = "ptr")]
 fn inherited_labels_share_their_authored_bodies() {
     let base = parse_grammar_source_full("grammar base\nrule item = [a] [b] #pair");
@@ -3519,6 +3600,44 @@ fn inherited_labels_share_their_authored_bodies() {
     let inherited = grammar.named_alternatives("item")[1].expression;
     let original = grammar.parent().unwrap().named_alternatives("item")[0].expression;
     assert!(core::ptr::eq(inherited, original));
+}
+
+#[test]
+fn explanations_keep_depth_and_order_across_deep_stacks() {
+    let base = parse_grammar_source_full("grammar base\nrule item = [a] #a | [b] #b");
+    let texts: Vec<_> = (0..32)
+        .map(|i| alloc::format!("grammar layer{i}\nrule item := [c] #a"))
+        .collect();
+    let layers: Vec<_> = texts
+        .iter()
+        .map(|text| parse_grammar_source_full(text))
+        .collect();
+    let grammar = CompiledGrammar::compose(&base, &layers).unwrap();
+    let a = grammar.explain_alternative("item", "a").unwrap();
+    assert!(
+        a.changes
+            .iter()
+            .map(|change| change.owner_depth)
+            .eq((0..=32).rev())
+    );
+    assert_eq!(a.active.unwrap().owner_grammar, Some("layer31"));
+    let b = grammar.explain_alternative("item", "b").unwrap();
+    assert_eq!(b.changes.len(), 2);
+    assert_eq!(b.changes[1].owner_depth, 31);
+    assert!(b.active.is_none());
+}
+
+#[test]
+fn failed_unchecked_edits_do_not_report_removals() {
+    let base = CompiledGrammar::compile(parse_grammar_source("rule value = [a] #a | [b] #b"));
+    let g = CompiledGrammar::compile_with_parent(
+        parse_grammar_source("rule value -= a | missing"),
+        &base,
+    );
+    let a = g.explain_alternative("value", "a").unwrap();
+    assert_eq!(a.changes.len(), 1);
+    assert_eq!(a.active.unwrap().owner_grammar, None);
+    assert_eq!(a.active.unwrap().owner_depth, 1);
 }
 
 #[test]
@@ -3542,11 +3661,25 @@ fn pushing_and_popping_layers_reuses_earlier_grammars() {
         CompiledGrammar::compose(&turtle, [&color, &print]).unwrap()
     );
     assert!(interpret_region_compiled(&g, "drawing", "fcw", 0).is_err());
+    assert!(
+        g.explain_alternative("command", "wait")
+            .unwrap()
+            .active
+            .is_none()
+    );
     assert!(g.pop_layer());
     assert_eq!(g.direct_rules().as_ptr(), colored);
     assert!(interpret_region_compiled(&g, "drawing", "fcw", 0).is_ok());
+    assert_eq!(
+        g.explain_alternative("command", "wait")
+            .unwrap()
+            .changes
+            .len(),
+        1
+    );
     assert!(g.pop_layer());
     assert_eq!(g.direct_rules().as_ptr(), original);
+    assert!(g.explain_alternative("command", "color").is_none());
     g.push_layer(&print).unwrap();
     assert!(interpret_region_compiled(&g, "drawing", "f", 0).is_ok());
     assert!(interpret_region_compiled(&g, "drawing", "c", 0).is_err());
@@ -3644,4 +3777,8 @@ fn borrowed_dialects_can_use_a_shorter_lifetime_than_the_base() {
     )
     .unwrap();
     assert_eq!(borrowed, owned);
+    assert_eq!(
+        borrowed.explain_alternative("item", "b"),
+        owned.explain_alternative("item", "b")
+    );
 }
