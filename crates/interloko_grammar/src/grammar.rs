@@ -137,7 +137,7 @@ impl fmt::Display for RuleAnnotation<'_> {
 pub enum RuleDefinitionKind {
     /// Ordinary rule definition (`rule name = body`).
     ///
-    /// Introduces a new rule or replaces an ancestor rule of the same name.
+    /// Introduces a new rule. Strict compilation rejects inherited names.
     #[default]
     Define,
     /// Explicit override of an ancestor rule (`rule name := body`).
@@ -279,6 +279,9 @@ pub struct SourceAuthoredRule<'g> {
     pub source_span: Span,
     /// Per-rule trivia policy. See [`TriviaMode`].
     pub trivia: TriviaMode,
+    /// A `local` helper is bound in the grammar that wrote the call.
+    /// Other references select the definition in the composed grammar.
+    pub local: bool,
     /// Formal parameter names for a parametric rule definition.
     ///
     /// Surface syntax: `rule list-of<elem, sep> = ...`. Each parameter
@@ -307,6 +310,7 @@ impl<'g> SourceAuthoredRule<'g> {
             annotations: Vec::new(),
             source_span: Span::default(),
             trivia: TriviaMode::Default,
+            local: false,
             params: Vec::new(),
             definition_kind: RuleDefinitionKind::Define,
         }
@@ -858,32 +862,34 @@ impl<'g> CompiledGrammar<'g> {
 
     /// Validates that every direct rule using [`RuleDefinitionKind::Override`]
     /// (`:=`) or [`RuleDefinitionKind::Extend`] (`+=`) targets an existing
-    /// rule in an ancestor grammar.
+    /// rule in an ancestor grammar. Replacements must preserve arity.
+    /// A declaration using `=` must introduce a new name.
     #[must_use]
     pub fn validate_inheritance(&self) -> Vec<GrammarSourceDiagnostic> {
         let mut diagnostics = Vec::new();
         for rule in self.direct_rules() {
-            if matches!(
-                rule.definition_kind,
-                RuleDefinitionKind::Override | RuleDefinitionKind::Extend
-            ) && !self
-                .parent
-                .as_deref()
-                .is_some_and(|parent| parent.rule(rule.name).is_some())
-            {
-                diagnostics.push(GrammarSourceDiagnostic::new(
-                    rule.source_span,
-                    GrammarSourceDiagnosticCode::UnknownSuperRule,
-                ));
-            }
+            let target = self.parent().and_then(|parent| parent.rule(rule.name));
+            let code = match target {
+                Some(_) if rule.definition_kind == RuleDefinitionKind::Define => {
+                    GrammarSourceDiagnosticCode::ImplicitOverride
+                }
+                Some(parent) if parent.params.len() != rule.params.len() => {
+                    GrammarSourceDiagnosticCode::ParametricRuleArityMismatch
+                }
+                None if rule.definition_kind != RuleDefinitionKind::Define => {
+                    GrammarSourceDiagnosticCode::UnknownSuperRule
+                }
+                _ => continue,
+            };
+            diagnostics.push(GrammarSourceDiagnostic::new(rule.source_span, code));
         }
         diagnostics
     }
 
     /// Checks inheritance, ordinary and parent references, and call arity.
     ///
-    /// Each effective rule is checked in the grammar that authored it, matching
-    /// the scope used by the interpreter. Formal parameters shadow rule names.
+    /// Every name must exist where the call was authored. Overrides preserve
+    /// arity, and formal parameters shadow rule names.
     #[must_use]
     pub fn validate(&self) -> Vec<GrammarSourceDiagnostic> {
         let mut diagnostics = self.validate_inheritance();
@@ -1016,6 +1022,17 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
         self.grammar
             .and_then(|g| g.parent.as_deref())
             .map(|p| p.lookup())
+    }
+
+    /// Bind the name in its authoring grammar. Only local helpers retain
+    /// that binding. Ordinary calls dispatch through the composed grammar.
+    pub(crate) fn dispatch(self, entry: Self, name: &str) -> Self {
+        if core::ptr::eq(self.rules, entry.rules) || self.rule(name).is_some_and(|rule| !rule.local)
+        {
+            entry
+        } else {
+            self
+        }
     }
 
     /// Resolves `name` to its rule definition and the lookup scope

@@ -584,6 +584,7 @@ pub fn interpret_region_recovering<'g, 's>(
     // Resolve the body in its author's scope, while the entry grammar
     // supplies the trivia policy for the whole parse.
     let raw = matches!(rule.trivia, TriviaMode::Raw);
+    let lookup = lookup.dispatch(entry, item);
     let item_raw = lookup
         .rule(item)
         .is_some_and(|rule| matches!(rule.trivia, TriviaMode::Raw));
@@ -880,13 +881,8 @@ fn interpret_rule<'g>(
 /// Runs `rule`'s body using `lookup` for inner rule references and
 /// `name` as the label on the produced node.
 ///
-/// The caller (`interpret_rule`) is responsible for selecting the
-/// right `lookup`: it routes to the rule's authoring ancestor using
-/// the rule-owner depth tracked in [`CompiledGrammar`], so any
-/// `Rule(...)` or `Super(...)` references inside `rule`'s body
-/// resolve against the grammar that actually authored the rule —
-/// not against an arbitrary descendant the rule was looked up
-/// through.
+/// The authoring lookup binds local helpers and explicit `super` calls.
+/// Ordinary calls use the entry grammar held by the parse context.
 fn interpret_rule_definition<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     lookup: RuleLookup<'_, 'g>,
@@ -1179,6 +1175,7 @@ fn interpret_reference<'g>(
             // Cut commits never cross rule boundaries; the rule's own choice
             // already cleared the flag on success, and we deliberately drop
             // it on failure too.
+            let lookup = lookup.dispatch(context.root_lookup, name);
             let node = interpret_rule(context, lookup, name, position).map_err(|mut failure| {
                 failure.committed = false;
                 context.note_rule_failure(name, position, failure.position(), raw);
@@ -1485,7 +1482,10 @@ fn interpret_application<'g>(
     let RuleExpression::Apply { rule, args } = expression else {
         unreachable!("expression dispatched to the matching interpreter");
     };
-    let Some((target, active)) = lookup.resolve_rule(rule) else {
+    let Some((target, active)) = lookup
+        .dispatch(context.root_lookup, rule)
+        .resolve_rule(rule)
+    else {
         return Err(context.expected_at_source(position, ExpectedFragment::Rule(rule), raw));
     };
     let raw = matches!(target.trivia, TriviaMode::Raw) || context.in_trivia();

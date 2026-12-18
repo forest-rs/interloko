@@ -92,10 +92,11 @@ rule words = word+
 end
 ```
 
-A rule may declare a trivia mode between the name and `=`. Today only
-`raw` is recognized; raw rules do not skip whitespace or `//` comments at
-the rule boundary or before literals inside the rule body. Rule references
-inside a raw rule still follow the called rule's own trivia mode.
+Place modifiers after the rule name and before the definition operator.
+Use `local` to bind a helper where its caller was defined. Use `raw`
+to disable whitespace and `//` comment skipping at the rule boundary and
+before literals in the body. Called rules keep their own trivia modes.
+The modifiers can be combined, as in `rule digit raw local = [0-9]`.
 
 ```text
 grammar strings
@@ -325,14 +326,45 @@ resolve a set of [`ParsedGrammarSource`] values by header name and `extends`
 clauses, checking for missing parents, inheritance cycles, duplicate names,
 invalid override/extend targets, unresolved references and argument counts.
 
-When migrating a grammar, supply missing rules in the grammar that uses them
-or one of its ancestors. An inherited body resolves references in its authoring
-grammar. A child cannot supply a missing name there. Use
-`parse_grammar_source_with_diagnostics` for local checks and
-`CompiledGrammar::validate` after composition. A bare reference supplies zero
-arguments. Unresolved references now produce `unknown-rule` or
-`unknown-super-rule` during strict compilation. Unchecked `compile` remains
-available for tools inspecting incomplete grammars.
+### Dispatch and migration
+
+Ordinary rule references and parameterized calls use the composed grammar.
+A name must still exist in the layer that references it or an ancestor.
+A formal parameter shadows rule names and evaluates its argument in the
+caller's scope.
+
+```text
+grammar base
+rule program = expr+
+rule expr = digit | `(` expr `)`
+rule digit local = [0-9]
+end
+
+grammar dialect extends base
+rule expr += `yes`
+rule digit := [a-f]
+end
+```
+
+Parsing `program` in the dialect accepts `(yes) 2`. Calls to `digit` in the
+base grammar keep their original definition because the helper is `local`.
+Calling `digit` directly in the dialect selects its new definition.
+
+- Inherited calls now see overrides by default. Mark a helper `local`
+  to preserve lexical binding. In Rust, [`SourceAuthoredRule::local`]
+  defaults to `false`.
+- Use `=` for new rules and `:=` to replace an inherited rule. Strict
+  compilation reports `implicit-override` for accidental replacements.
+  Keep the parameter count of the inherited rule.
+- `super.name` selects the previous definition relative to the layer that
+  wrote the reference. Calls inside that definition follow the same dispatch
+  rules as any other body.
+
+Use [`parse_grammar_source_with_diagnostics`] for source checks and
+[`CompiledGrammar::validate`] after composition. Unchecked compilation is
+available to tools inspecting incomplete grammars.
+
+### Inspecting a compiled grammar
 
 [`CompiledGrammar::direct_rules`] and [`CompiledGrammar::effective_rules`]
 expose read-only inspection of direct vs effective rules with owning-grammar
