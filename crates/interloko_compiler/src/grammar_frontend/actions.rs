@@ -14,7 +14,7 @@ use super::{
     FrontendBinaryOp, FrontendExpression, FrontendForm, FrontendSlot, expected_message,
     frontend_expression_source_data, frontend_form_source_data, frontend_slot_source_data,
     grammar_action_source_data,
-    interpreter::{InterpretedRuleNode, SourceAuthoredRule},
+    interpreter::{CompiledGrammar, InterpretedRuleNode},
     source_span_data, valid_calculator_function_name, valid_record_field_name,
     valid_record_type_fragment, valid_type_name,
 };
@@ -38,7 +38,6 @@ pub(super) enum GrammarActionValue {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct GrammarActionOutput {
-    pub(super) action: GrammarAction<'static>,
     pub(super) value: GrammarActionValue,
     pub(super) data: SourceData,
 }
@@ -89,49 +88,47 @@ fn expected_message_arg(id: &'static str, name: &'static str, value: &str) -> Di
 }
 
 pub(super) fn evaluate_rule_action(
-    rules: &[SourceAuthoredRule],
+    rules: &CompiledGrammar,
     node: &InterpretedRuleNode<'_>,
 ) -> Result<Option<GrammarActionOutput>, GrammarActionError> {
-    let Some(action) = rules
-        .iter()
-        .find(|rule| node.is_rule(rule.name))
-        .and_then(|rule| rule.action.clone())
+    let Some(action) = node
+        .name()
+        .and_then(|name| rules.rule(name))
+        .and_then(|rule| rule.action.as_ref())
     else {
         return Ok(None);
     };
     let value = match action.name {
         "emit-class" => {
-            evaluate_emit_class(rules, node, &action).map(GrammarActionValue::FrontendForm)
+            evaluate_emit_class(rules, node, action).map(GrammarActionValue::FrontendForm)
         }
-        "emit-slot" => evaluate_emit_slot(node, &action).map(GrammarActionValue::FrontendSlot),
+        "emit-slot" => evaluate_emit_slot(node, action).map(GrammarActionValue::FrontendSlot),
         "emit-function" => {
-            evaluate_emit_function(rules, node, &action).map(GrammarActionValue::FrontendForm)
+            evaluate_emit_function(rules, node, action).map(GrammarActionValue::FrontendForm)
         }
         "emit-integer" => {
-            evaluate_emit_integer(node, &action).map(GrammarActionValue::FrontendExpression)
+            evaluate_emit_integer(node, action).map(GrammarActionValue::FrontendExpression)
         }
         "emit-float" => {
-            evaluate_emit_float(node, &action).map(GrammarActionValue::FrontendExpression)
+            evaluate_emit_float(node, action).map(GrammarActionValue::FrontendExpression)
         }
-        "emit-negate" => action_expression_arg(rules, node, &action, "value").map(|value| {
+        "emit-negate" => action_expression_arg(rules, node, action, "value").map(|value| {
             GrammarActionValue::FrontendExpression(FrontendExpression::Negate {
                 value: alloc::boxed::Box::new(value),
                 source_span: node.span.into(),
             })
         }),
-        "emit-name" => {
-            evaluate_emit_name(node, &action).map(GrammarActionValue::FrontendExpression)
-        }
+        "emit-name" => evaluate_emit_name(node, action).map(GrammarActionValue::FrontendExpression),
         "emit-call" => {
-            evaluate_emit_call(rules, node, &action).map(GrammarActionValue::FrontendExpression)
+            evaluate_emit_call(rules, node, action).map(GrammarActionValue::FrontendExpression)
         }
-        "emit-argument-list" => evaluate_emit_argument_list(rules, node, &action)
+        "emit-argument-list" => evaluate_emit_argument_list(rules, node, action)
             .map(GrammarActionValue::FrontendExpressionList),
-        "emit-argument-tail" => action_expression_arg(rules, node, &action, "value")
+        "emit-argument-tail" => action_expression_arg(rules, node, action, "value")
             .map(|value| GrammarActionValue::FrontendExpressionList(Vec::from([value]))),
         "emit-binary-tail" => (|| {
-            let op = action_text_arg(node, &action, "op")?;
-            let rhs = action_expression_arg(rules, node, &action, "rhs")?;
+            let op = action_text_arg(node, action, "op")?;
+            let rhs = action_expression_arg(rules, node, action, "rhs")?;
             Ok(GrammarActionValue::BinaryTail {
                 op: binary_op_from_text(&op.value).ok_or_else(|| {
                     GrammarActionError::new(
@@ -145,7 +142,7 @@ pub(super) fn evaluate_rule_action(
             })
         })(),
         "fold-binary" => {
-            evaluate_fold_binary(rules, node, &action).map(GrammarActionValue::FrontendExpression)
+            evaluate_fold_binary(rules, node, action).map(GrammarActionValue::FrontendExpression)
         }
         _ => Err(GrammarActionError::new(
             node.span,
@@ -156,14 +153,13 @@ pub(super) fn evaluate_rule_action(
         error.with_action_context(action.name, node.name().unwrap_or("<anonymous>"))
     })?;
     Ok(Some(GrammarActionOutput {
-        data: grammar_action_output_source_data(&action, &value),
-        action,
+        data: grammar_action_output_source_data(action, &value),
         value,
     }))
 }
 
 fn evaluate_emit_class(
-    rules: &[SourceAuthoredRule],
+    rules: &CompiledGrammar,
     node: &InterpretedRuleNode<'_>,
     action: &GrammarAction<'_>,
 ) -> Result<FrontendForm, GrammarActionError> {
@@ -239,7 +235,7 @@ fn evaluate_emit_slot(
 }
 
 fn evaluate_emit_function(
-    rules: &[SourceAuthoredRule],
+    rules: &CompiledGrammar,
     node: &InterpretedRuleNode<'_>,
     action: &GrammarAction<'_>,
 ) -> Result<FrontendForm, GrammarActionError> {
@@ -311,7 +307,7 @@ fn evaluate_emit_name(
 }
 
 fn evaluate_emit_call(
-    rules: &[SourceAuthoredRule],
+    rules: &CompiledGrammar,
     node: &InterpretedRuleNode<'_>,
     action: &GrammarAction<'_>,
 ) -> Result<FrontendExpression, GrammarActionError> {
@@ -325,7 +321,7 @@ fn evaluate_emit_call(
 }
 
 fn evaluate_emit_argument_list(
-    rules: &[SourceAuthoredRule],
+    rules: &CompiledGrammar,
     node: &InterpretedRuleNode<'_>,
     action: &GrammarAction<'_>,
 ) -> Result<Vec<FrontendExpression>, GrammarActionError> {
@@ -335,7 +331,7 @@ fn evaluate_emit_argument_list(
 }
 
 fn evaluate_fold_binary(
-    rules: &[SourceAuthoredRule],
+    rules: &CompiledGrammar,
     node: &InterpretedRuleNode<'_>,
     action: &GrammarAction<'_>,
 ) -> Result<FrontendExpression, GrammarActionError> {
@@ -393,7 +389,7 @@ fn action_text_arg(
 }
 
 fn action_expression_arg(
-    rules: &[SourceAuthoredRule],
+    rules: &CompiledGrammar,
     node: &InterpretedRuleNode<'_>,
     action: &GrammarAction<'_>,
     name: &str,
@@ -410,7 +406,7 @@ fn action_expression_arg(
 }
 
 fn action_expression_list_arg(
-    rules: &[SourceAuthoredRule],
+    rules: &CompiledGrammar,
     node: &InterpretedRuleNode<'_>,
     action: &GrammarAction<'_>,
     name: &str,
@@ -438,7 +434,7 @@ fn action_expression_list_arg(
 }
 
 fn action_binary_tails_arg(
-    rules: &[SourceAuthoredRule],
+    rules: &CompiledGrammar,
     node: &InterpretedRuleNode<'_>,
     action: &GrammarAction<'_>,
     name: &str,
@@ -457,7 +453,7 @@ fn action_binary_tails_arg(
 }
 
 fn action_capture_value(
-    rules: &[SourceAuthoredRule],
+    rules: &CompiledGrammar,
     node: &InterpretedRuleNode<'_>,
     action: &GrammarAction<'_>,
     name: &str,
@@ -491,7 +487,7 @@ fn action_capture_value(
 }
 
 fn evaluate_node_value(
-    rules: &[SourceAuthoredRule],
+    rules: &CompiledGrammar,
     node: &InterpretedRuleNode<'_>,
 ) -> Result<GrammarActionValue, GrammarActionError> {
     if let Some(output) = evaluate_rule_action(rules, node)? {
@@ -531,7 +527,7 @@ fn action_bool_arg(action: &GrammarAction<'_>, name: &str) -> Option<bool> {
 }
 
 fn action_list_arg(
-    rules: &[SourceAuthoredRule],
+    rules: &CompiledGrammar,
     node: &InterpretedRuleNode<'_>,
     action: &GrammarAction<'_>,
     name: &str,

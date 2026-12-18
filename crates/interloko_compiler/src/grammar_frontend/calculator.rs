@@ -26,7 +26,7 @@ const CALCULATOR_GRAMMAR_SOURCE: &str = include_str!("../../grammars/calculator.
 pub(super) fn parse_region(body: &str, source_offset: usize) -> StagedRegionEmission {
     let grammar = parse_source_authored_grammar(CALCULATOR_GRAMMAR_SOURCE);
     match interpret_calculator_region(&grammar, body, source_offset) {
-        Ok(parse) => emission_from_interpreted_parse(grammar.rules(), &parse),
+        Ok(parse) => emission_from_interpreted_parse(&grammar, &parse),
         Err(error) => calculator_parse_error_emission(body, source_offset, error),
     }
 }
@@ -40,7 +40,7 @@ fn interpret_calculator_region<'s>(
 }
 
 fn emission_from_interpreted_parse(
-    grammar_rules: &[super::interpreter::SourceAuthoredRule],
+    grammar: &super::interpreter::CompiledGrammar,
     parse: &InterpretedParse<'_>,
 ) -> StagedRegionEmission {
     let mut forms = Vec::new();
@@ -52,7 +52,7 @@ fn emission_from_interpreted_parse(
         .iter()
         .filter(|node| node.is_rule("calculator-function"))
     {
-        match evaluate_rule_action(grammar_rules, function) {
+        match evaluate_rule_action(grammar, function) {
             Ok(Some(output)) => match output.value {
                 GrammarActionValue::FrontendForm(form) => {
                     forms.push(form);
@@ -171,10 +171,9 @@ fn calculator_parse_error_diagnostic(
 }
 
 pub(super) fn rules(grammar: GrammarId, grammar_slug: &str) -> Vec<GrammarRule> {
-    parse_source_authored_grammar(CALCULATOR_GRAMMAR_SOURCE)
-        .rules()
-        .iter()
-        .cloned()
+    super::interpreter::parse_source_rules(CALCULATOR_GRAMMAR_SOURCE)
+        .rules
+        .into_iter()
         .map(|rule| {
             let location = format!("resource:{CALCULATOR_GRAMMAR_RESOURCE}/{}", rule.name);
             GrammarRule {

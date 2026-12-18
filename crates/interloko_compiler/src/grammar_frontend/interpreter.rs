@@ -59,14 +59,22 @@ fn apply_loko_reserved_words(rules: Vec<SourceAuthoredRule>) -> Vec<SourceAuthor
         .collect()
 }
 
-pub(super) fn parse_source_authored_grammar(source: &'static str) -> CompiledGrammar {
-    let parsed = interloko_grammar::parse_grammar_source_full(source);
+pub(super) fn parse_source_rules(
+    source: &'static str,
+) -> interloko_grammar::ParsedGrammarSource<'static> {
+    let mut parsed = interloko_grammar::parse_grammar_source_full(source);
     assert!(
         parsed.diagnostics.is_empty(),
         "compiler-owned grammar produced source diagnostics: {:?}",
         parsed.diagnostics,
     );
-    let rules = apply_loko_reserved_words(parsed.rules);
+    parsed.rules = apply_loko_reserved_words(parsed.rules);
+    parsed
+}
+
+pub(super) fn parse_source_authored_grammar(source: &'static str) -> CompiledGrammar {
+    let parsed = parse_source_rules(source);
+    let rules = parsed.rules;
     match parsed.header.name {
         Some(name) => CompiledGrammar::compile_named(name, rules),
         None => CompiledGrammar::compile(rules),

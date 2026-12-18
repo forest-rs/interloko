@@ -357,11 +357,19 @@ use interloko_grammar::{CompiledGrammar, interpret_region_compiled, parse_gramma
 let base = parse_grammar_source_full("grammar base\nrule value = [0-9] #digit | `nil` #nil");
 let flags = parse_grammar_source_full("grammar flags extends base\nrule value += `yes` #yes");
 let strict = parse_grammar_source_full("grammar strict extends base\nrule value -= nil");
-let grammar = CompiledGrammar::compose(base, [flags, strict]).unwrap();
+let plain = CompiledGrammar::compose(&base, []).unwrap();
+let grammar = CompiledGrammar::compose(&base, [&flags, &strict]).unwrap();
+assert!(interpret_region_compiled(&plain, "value", "nil", 0).is_ok());
 let parsed = interpret_region_compiled(&grammar, "value", "yes", 0).unwrap();
 assert_eq!(parsed.root.alternative_name, Some("yes"));
 assert!(interpret_region_compiled(&grammar, "value", "nil", 0).is_err());
 ```
+
+Borrow sources to reuse them across dialects. The grammar borrows their
+declarations for its lifetime and builds its own index and edited choices.
+Passing sources by value still moves the declarations into the grammar.
+Use the same form for the base and layers in `compose`. Each `push_layer`
+accepts either form independently.
 
 In `strict`, `super.value` sees both `base` and `flags`. Call
 [`CompiledGrammar::resolve_target`] instead to follow only the declared
@@ -375,7 +383,7 @@ leaves the grammar unchanged. [`CompiledGrammar::pop_layer`] restores the
 previous table without recompiling. At the base it returns `false`.
 
 To change an earlier layer, pop back to the last unchanged layer and push
-the revised sources in order. Keep the parsed sources you want to reuse.
+the revised sources in order. Borrow the parsed sources you want to reuse.
 [`CompiledGrammar::compose`] remains the one-call option for a fixed stack.
 
 ### Inheritance and effective rules
@@ -488,6 +496,12 @@ For ``expr = (expr `+` digit | digit) #sum`` extended with
 has already grown, so the group cannot resume to consume `+3`.
 
 ### Inspecting a compiled grammar
+
+Inherited rules live in their original layer. [`CompiledGrammar::rules`]
+now iterates over borrowed effective rules in base-first order. Replace
+`grammar.rules().iter()` with `grammar.rules()` and use
+[`CompiledGrammar::rule`] for lookup by name. [`CompiledGrammar::direct_rules`]
+returns the layer's original declarations as a borrowed slice.
 
 [`CompiledGrammar::direct_rules`] and [`CompiledGrammar::effective_rules`]
 expose read-only inspection of direct vs effective rules with owning-grammar

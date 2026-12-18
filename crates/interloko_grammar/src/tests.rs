@@ -2399,7 +2399,7 @@ end
     // Direct rules keep exact declaration order in `leaf` and exclude inherited rules.
     let direct_names: Vec<&str> = leaf_compiled
         .direct_rules()
-        .into_iter()
+        .iter()
         .map(|rule| rule.name)
         .collect();
     assert_eq!(direct_names, vec!["epsilon", "gamma", "beta"]);
@@ -3205,6 +3205,22 @@ fn composing_direct_left_recursion_grows_from_inherited_seeds() {
 }
 
 #[test]
+fn editing_a_choice_recomputes_direct_left_recursion() {
+    let base = CompiledGrammar::compile(parse_grammar_source("rule expr = [0-9] #number"));
+    let sums = CompiledGrammar::try_compile_with_parent(
+        parse_grammar_source("rule expr += expr `+` [0-9] #plus"),
+        &base,
+    )
+    .unwrap();
+    let digits =
+        CompiledGrammar::try_compile_with_parent(parse_grammar_source("rule expr -= plus"), &sums)
+            .unwrap();
+    assert!(interpret_region_compiled(&sums, "expr", "1+2", 0).is_ok());
+    assert!(interpret_region_compiled(&digits, "expr", "1+2", 0).is_err());
+    assert!(interpret_region_compiled(&digits, "expr", "1", 0).is_ok());
+}
+
+#[test]
 fn unchecked_composition_does_not_bind_missing_arguments() {
     let parent = CompiledGrammar::compile(parse_grammar_source("rule pair<x,y> = x y"));
     let g = CompiledGrammar::compile_with_parent(
@@ -3433,11 +3449,11 @@ fn host_order_composes_independent_layers_and_anchors_super() {
     let second = parse_grammar_source_full(
         "grammar two extends base\nrule token += [b] #two\nrule prior = super.token",
     );
-    let header_only =
-        CompiledGrammar::resolve_target(&[base.clone(), first.clone(), second.clone()], "two")
-            .unwrap();
+    let sources = [base, first, second];
+    let header_only = CompiledGrammar::resolve_target(&sources, "two").unwrap();
+    let [base, first, second] = &sources;
     assert!(interpret_region_compiled(&header_only, "prior", "b", 0).is_err());
-    let g = CompiledGrammar::compose(base.clone(), [first.clone(), second.clone()]).unwrap();
+    let g = CompiledGrammar::compose(base, [first, second]).unwrap();
     assert_eq!(
         interpret_region_compiled(&g, "token", "b", 0)
             .unwrap()
@@ -3468,8 +3484,9 @@ fn host_order_composes_independent_layers_and_anchors_super() {
 fn composition_reports_the_first_invalid_layer() {
     use GrammarInheritanceError as Error;
     let base = parse_grammar_source_full("grammar base\nrule item = [a]");
-    let compose = |text| CompiledGrammar::compose(base.clone(), [parse_grammar_source_full(text)]);
-    assert!(CompiledGrammar::compose(base.clone(), []).is_ok());
+    let compose =
+        |text| CompiledGrammar::compose(&base, [])?.push_layer(parse_grammar_source_full(text));
+    assert!(CompiledGrammar::compose(&base, []).is_ok());
     assert!(matches!(
         compose("rule other = [b]"),
         Err(Error::MissingGrammarName { index: 1 })
@@ -3494,6 +3511,17 @@ fn composition_reports_the_first_invalid_layer() {
 }
 
 #[test]
+#[cfg(target_has_atomic = "ptr")]
+fn inherited_labels_share_their_authored_bodies() {
+    let base = parse_grammar_source_full("grammar base\nrule item = [a] [b] #pair");
+    let layer = parse_grammar_source_full("grammar more\nrule item += [c] #single");
+    let grammar = CompiledGrammar::compose(&base, [&layer]).unwrap();
+    let inherited = grammar.named_alternatives("item")[1].expression;
+    let original = grammar.parent().unwrap().named_alternatives("item")[0].expression;
+    assert!(core::ptr::eq(inherited, original));
+}
+
+#[test]
 fn pushing_and_popping_layers_reuses_earlier_grammars() {
     let turtle = parse_grammar_source_full(
         "grammar Turtle\nrule drawing = command+\nrule command = [f] #forward | [w] #wait",
@@ -3501,23 +3529,25 @@ fn pushing_and_popping_layers_reuses_earlier_grammars() {
     let color =
         parse_grammar_source_full("grammar Color extends Turtle\nrule command += [c] #color");
     let print = parse_grammar_source_full("grammar Print extends Turtle\nrule command -= wait");
-    let mut g = CompiledGrammar::compose(turtle.clone(), []).unwrap();
-    let original = g.rules().as_ptr();
+    let mut g = CompiledGrammar::compose(&turtle, []).unwrap();
+    let original = g.direct_rules().as_ptr();
+    assert_eq!(original, turtle.rules.as_ptr());
     assert!(!g.pop_layer());
-    g.push_layer(color.clone()).unwrap();
-    let colored = g.rules().as_ptr();
-    g.push_layer(print.clone()).unwrap();
+    g.push_layer(&color).unwrap();
+    let colored = g.direct_rules().as_ptr();
+    assert_eq!(colored, color.rules.as_ptr());
+    g.push_layer(&print).unwrap();
     assert_eq!(
         g,
-        CompiledGrammar::compose(turtle, [color, print.clone()]).unwrap()
+        CompiledGrammar::compose(&turtle, [&color, &print]).unwrap()
     );
     assert!(interpret_region_compiled(&g, "drawing", "fcw", 0).is_err());
     assert!(g.pop_layer());
-    assert_eq!(g.rules().as_ptr(), colored);
+    assert_eq!(g.direct_rules().as_ptr(), colored);
     assert!(interpret_region_compiled(&g, "drawing", "fcw", 0).is_ok());
     assert!(g.pop_layer());
-    assert_eq!(g.rules().as_ptr(), original);
-    g.push_layer(print).unwrap();
+    assert_eq!(g.direct_rules().as_ptr(), original);
+    g.push_layer(&print).unwrap();
     assert!(interpret_region_compiled(&g, "drawing", "f", 0).is_ok());
     assert!(interpret_region_compiled(&g, "drawing", "c", 0).is_err());
     assert!(interpret_region_compiled(&g, "drawing", "w", 0).is_err());
@@ -3533,7 +3563,7 @@ fn failed_pushes_restore_the_full_stack() {
     )
     .unwrap();
     let before = g.clone();
-    let original = g.rules().as_ptr();
+    let original = g.direct_rules().as_ptr();
     for source in [
         "rule unnamed = [x]",
         "grammar base",
@@ -3545,6 +3575,73 @@ fn failed_pushes_restore_the_full_stack() {
     ] {
         assert!(g.push_layer(parse_grammar_source_full(source)).is_err());
         assert_eq!(g, before);
-        assert_eq!(g.rules().as_ptr(), original);
+        assert_eq!(g.direct_rules().as_ptr(), original);
     }
+}
+
+#[test]
+fn unchanged_rules_use_their_original_storage_through_multiple_layers() {
+    let base = parse_grammar_source_full("grammar base\nrule root = item\nrule item = [a] #a");
+    let extra = parse_grammar_source_full("grammar extra\nrule item += [b] #b");
+    let empty = parse_grammar_source_full("grammar empty");
+    let g = CompiledGrammar::compose(base, [extra, empty]).unwrap();
+    let [base, extra, leaf] = g.inheritance_chain()[..] else {
+        panic!("three layers")
+    };
+    assert!(core::ptr::eq(
+        leaf.rule("root").unwrap(),
+        base.direct_rule("root").unwrap()
+    ));
+    assert!(core::ptr::eq(
+        leaf.rule("item").unwrap(),
+        extra.rule("item").unwrap()
+    ));
+    assert_eq!(
+        leaf.rules().map(|r| r.name).collect::<Vec<_>>(),
+        ["root", "item"]
+    );
+    assert!(interpret_region_compiled(leaf, "root", "b", 0).is_ok());
+}
+
+#[test]
+fn dialects_can_share_sources_and_own_additional_layers() {
+    let base = parse_grammar_source_full("grammar base\nrule root = item\nrule item = [a] #a");
+    let extra = parse_grammar_source_full("grammar extra\nrule item += [b] #b");
+    let plain = CompiledGrammar::compose(&base, []).unwrap();
+    let mut extended = CompiledGrammar::compose(&base, [&extra]).unwrap();
+    assert!(core::ptr::eq(
+        plain.rule("root").unwrap(),
+        extended.rule("root").unwrap()
+    ));
+    assert!(core::ptr::eq(
+        extended.direct_rule("item").unwrap(),
+        &extra.rules[0]
+    ));
+    extended
+        .push_layer(parse_grammar_source_full("grammar final\nrule item -= a"))
+        .unwrap();
+    assert!(interpret_region_compiled(&extended, "root", "a", 0).is_err());
+    assert!(interpret_region_compiled(&plain, "root", "a", 0).is_ok());
+    assert!(extended.pop_layer());
+    assert!(interpret_region_compiled(&extended, "root", "a", 0).is_ok());
+}
+
+#[test]
+fn borrowed_dialects_can_use_a_shorter_lifetime_than_the_base() {
+    fn dialect<'g>(
+        base: &'g ParsedGrammarSource<'static>,
+        layer: &'g ParsedGrammarSource<'g>,
+    ) -> CompiledGrammar<'g> {
+        CompiledGrammar::compose(base, [layer]).unwrap()
+    }
+    let base = parse_grammar_source_full("grammar base\nrule item = [a] #a");
+    let text = alloc::string::String::from("grammar extra\nrule item += [b] #b");
+    let extra = parse_grammar_source_full(&text);
+    let borrowed = dialect(&base, &extra);
+    let owned = CompiledGrammar::compose(
+        parse_grammar_source_full("grammar base\nrule item = [a] #a"),
+        [parse_grammar_source_full(&text)],
+    )
+    .unwrap();
+    assert_eq!(borrowed, owned);
 }
