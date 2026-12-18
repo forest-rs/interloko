@@ -133,8 +133,8 @@ impl fmt::Display for RuleAnnotation<'_> {
 
 /// How a rule line was authored in grammar source.
 ///
-/// Ordinary definitions use `=`, explicit ancestor overrides use `:=`, and
-/// explicit ancestor extensions use `+=`.
+/// Define rules with `=`, replace them with `:=`, or edit their ordered
+/// alternatives with `+=` and `-=`.
 ///
 /// Marked `#[non_exhaustive]` so future kernel commits can add definition forms.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -156,6 +156,11 @@ pub enum RuleDefinitionKind {
     /// Prepends branches to the inherited ordered choice. Each branch
     /// retains the scope of its author. No implicit parent call is made.
     Extend,
+    /// Remove inherited alternatives by label (`rule name -= first | second`).
+    /// The authored expression contains plain names, represented as
+    /// [`RuleExpression::Rule`] values. These are selectors, never calls.
+    /// Without an inherited target, the effective choice is empty.
+    Subtract,
 }
 
 impl RuleDefinitionKind {
@@ -166,6 +171,7 @@ impl RuleDefinitionKind {
             Self::Define => "define",
             Self::Override => "override",
             Self::Extend => "extend",
+            Self::Subtract => "subtract",
         }
     }
 }
@@ -189,7 +195,7 @@ pub enum EffectiveRuleResolution {
     Inherited,
     /// Defined directly by this grammar, replacing or extending an ancestor
     /// rule of the same name. Inspect [`SourceAuthoredRule::definition_kind`]
-    /// to distinguish `=`, `:=`, and `+=`.
+    /// to distinguish `=`, `:=`, `+=`, and `-=`.
     Override,
 }
 
@@ -280,7 +286,7 @@ pub struct SourceAuthoredRule<'g> {
     /// Optional deterministic action descriptor parsed from `=> ...`.
     ///
     /// This crate records the action so callers can interpret it later; the
-    /// matcher does not execute it. After `+=`, this field is `None`.
+    /// matcher does not execute it. After `+=` or `-=`, this field is `None`.
     /// Each branch keeps its own [`RuleExpression::Transform`].
     pub action: Option<GrammarAction<'g>>,
     /// Complete matched text values rejected after the expression matches.
@@ -307,7 +313,7 @@ pub struct SourceAuthoredRule<'g> {
     /// the invoking [`RuleExpression::Apply`]. Empty for non-parametric
     /// rules.
     pub params: Vec<&'g str>,
-    /// Definition operator used when authoring this rule (`=`, `:=`, or `+=`).
+    /// Definition operator used when authoring this rule (`=`, `:=`, `+=`, or `-=`).
     pub definition_kind: RuleDefinitionKind,
 }
 
@@ -454,7 +460,31 @@ impl<'g> CompiledGrammar<'g> {
         Self::compile_inner(Some(name), rules)
     }
 
+    fn standalone(
+        mut rule: SourceAuthoredRule<'g>,
+        edits: &mut BTreeMap<&'g str, Edit<'g>>,
+    ) -> SourceAuthoredRule<'g> {
+        if rule.definition_kind == RuleDefinitionKind::Subtract {
+            let authored = rule.clone();
+            rule.expression = RuleExpression::Choice(Vec::new());
+            edits.insert(
+                rule.name,
+                Edit {
+                    authored,
+                    origins: Vec::new(),
+                    error: Some(GrammarSourceDiagnosticCode::UnknownSuperRule),
+                },
+            );
+        }
+        rule
+    }
+
     fn compile_inner(name: Option<&'g str>, rules: Vec<SourceAuthoredRule<'g>>) -> Self {
+        let mut edits = BTreeMap::new();
+        let rules: Vec<_> = rules
+            .into_iter()
+            .map(|rule| Self::standalone(rule, &mut edits))
+            .collect();
         let trivia_policy = default_trivia_policy_for_rules(&rules);
         let direct_rule_indices: Vec<usize> = (0..rules.len()).collect();
         let mut sorted_indices: Vec<usize> = (0..rules.len()).collect();
@@ -466,7 +496,7 @@ impl<'g> CompiledGrammar<'g> {
             direct_rule_indices,
             sorted_indices,
             parent: None,
-            edits: BTreeMap::new(),
+            edits,
             rule_owner_depths,
             trivia_policy,
         }
@@ -489,7 +519,7 @@ impl<'g> CompiledGrammar<'g> {
     /// This entry point is infallible: it does not check whether the
     /// merged grammar is structurally valid (for example whether every
     /// [`RuleExpression::Apply`] supplies the right number of
-    /// arguments or whether every `:=` / `+=` rule targets an existing
+    /// arguments or whether every `:=` / `+=` / `-=` rule targets an existing
     /// ancestor rule). Use [`try_compile_with_parent`], [`resolve_stack`],
     /// or [`validate`] when strict compile-time validation is required.
     ///
@@ -546,7 +576,10 @@ impl<'g> CompiledGrammar<'g> {
                 })
             {
                 let mut child_rule = slot.take().expect("matched child rule is present");
-                if child_rule.definition_kind == RuleDefinitionKind::Extend {
+                if matches!(
+                    child_rule.definition_kind,
+                    RuleDefinitionKind::Extend | RuleDefinitionKind::Subtract
+                ) {
                     let (effective, edit) = parent.compose_choice(
                         child_rule,
                         parent_rule,
@@ -566,7 +599,7 @@ impl<'g> CompiledGrammar<'g> {
         for (child_index, slot) in child_rules.into_iter().enumerate() {
             if let Some(child_rule) = slot {
                 direct_rule_indices[child_index] = merged.len();
-                merged.push(child_rule);
+                merged.push(Self::standalone(child_rule, &mut edits));
                 depths.push(0);
             }
         }
@@ -589,7 +622,7 @@ impl<'g> CompiledGrammar<'g> {
     /// merged grammar and returns any diagnostics as `Err`.
     ///
     /// Validates rule references, cross-grammar parametric arity
-    /// ([`validate_parametric_arity`]) and explicit `:=` / `+=` override/extend
+    /// ([`validate_parametric_arity`]) and explicit `:=` / `+=` / `-=` override/edit
     /// targets ([`validate_inheritance`]).
     ///
     /// [`compile_with_parent`]: CompiledGrammar::compile_with_parent
@@ -615,7 +648,7 @@ impl<'g> CompiledGrammar<'g> {
     /// Checks for missing grammar names, duplicate grammar names, missing
     /// parent grammars, inheritance cycles (including self-inheritance), source
     /// diagnostics, reference resolution, argument counts, and explicit
-    /// `:=` / `+=` targets. Returns compiled grammars in the same order as
+    /// `:=` / `+=` / `-=` targets. Returns compiled grammars in the same order as
     /// `sources`.
     pub fn resolve_stack(
         sources: &[ParsedGrammarSource<'g>],
@@ -789,6 +822,7 @@ impl<'g> CompiledGrammar<'g> {
     fn authored<'a>(&'a self, rule: &'a SourceAuthoredRule<'g>) -> &'a SourceAuthoredRule<'g> {
         self.edits
             .get(rule.name)
+            .filter(|edit| edit.authored.definition_kind == rule.definition_kind)
             .map_or(rule, |edit| &edit.authored)
     }
 
@@ -913,9 +947,8 @@ impl<'g> CompiledGrammar<'g> {
         Some(current)
     }
 
-    /// Validates that every direct rule using [`RuleDefinitionKind::Override`]
-    /// (`:=`) or [`RuleDefinitionKind::Extend`] (`+=`) targets an existing
-    /// rule in an ancestor grammar. Replacements must preserve arity.
+    /// Validates the targets and arity of overrides and choice edits.
+    /// Subtraction requires existing labels and a nonempty result.
     /// A declaration using `=` must introduce a new name.
     #[must_use]
     pub fn validate_inheritance(&self) -> Vec<GrammarSourceDiagnostic> {
@@ -944,7 +977,10 @@ impl<'g> CompiledGrammar<'g> {
                 None if rule.definition_kind != RuleDefinitionKind::Define => {
                     GrammarSourceDiagnosticCode::UnknownSuperRule
                 }
-                _ => continue,
+                _ => match self.edits.get(rule.name).and_then(|edit| edit.error) {
+                    Some(error) => error,
+                    None => continue,
+                },
             };
             diagnostics.push(GrammarSourceDiagnostic::new(rule.source_span, code));
         }
@@ -1138,6 +1174,9 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
         name: &str,
     ) -> Option<(&'a SourceAuthoredRule<'g>, RuleLookup<'a, 'g>)> {
         let (rule, depth) = self.rule_with_depth(name)?;
+        if self.grammar.is_none() && rule.definition_kind == RuleDefinitionKind::Subtract {
+            return None;
+        }
         let active = self
             .ancestor(depth)
             .expect("rule_owner_depths invariant: ancestor must exist for any recorded depth");
@@ -1150,7 +1189,9 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
         require_resolved: bool,
         diagnostics: &mut Vec<GrammarSourceDiagnostic>,
     ) {
-        self.check_expression(&rule.expression, rule, require_resolved, diagnostics);
+        if rule.definition_kind != RuleDefinitionKind::Subtract {
+            self.check_expression(&rule.expression, rule, require_resolved, diagnostics);
+        }
     }
 
     fn check_expression(

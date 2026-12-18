@@ -3262,3 +3262,166 @@ fn extending_a_token_retains_its_policy_and_branch_actions() {
         Some("old")
     );
 }
+
+#[test]
+fn unchecked_subtraction_cannot_mask_an_earlier_definition() {
+    let mut rules = parse_grammar_source("rule item = [a]");
+    rules.extend(parse_grammar_source("rule item -= missing"));
+    let grammar = CompiledGrammar::compile(rules);
+    assert_eq!(
+        grammar.direct_rule("item").unwrap().definition_kind,
+        RuleDefinitionKind::Define
+    );
+    assert!(interpret_region_compiled(&grammar, "item", "a", 0).is_ok());
+}
+
+#[test]
+fn subtraction_without_a_target_never_calls_its_selectors() {
+    let text = "rule zero = [0]\nrule item -= zero";
+    let rules = parse_grammar_source(text);
+    assert!(interpret_region(&rules, "item", "0", 0).is_err());
+
+    let base = CompiledGrammar::compile(parse_grammar_source("rule zero = [0]"));
+    let edit = parse_grammar_source("rule item -= zero");
+    for grammar in [
+        CompiledGrammar::compile(rules),
+        CompiledGrammar::compile_with_parent(edit, &base),
+    ] {
+        assert_eq!(
+            grammar.validate()[0].code(),
+            GrammarSourceDiagnosticCode::UnknownSuperRule
+        );
+        assert_eq!(
+            grammar
+                .direct_rule("item")
+                .unwrap()
+                .expression
+                .alternatives()
+                .len(),
+            1
+        );
+        assert!(
+            grammar
+                .rule("item")
+                .unwrap()
+                .expression
+                .alternatives()
+                .is_empty()
+        );
+        assert!(interpret_region_compiled(&grammar, "item", "0", 0).is_err());
+
+        // A later edit must not import the selector as an inherited branch.
+        let extended = CompiledGrammar::compile_with_parent(
+            parse_grammar_source("rule item += [1] #one"),
+            &grammar,
+        );
+        assert!(interpret_region_compiled(&extended, "item", "1", 0).is_ok());
+        assert!(interpret_region_compiled(&extended, "item", "0", 0).is_err());
+    }
+}
+
+#[test]
+fn subtraction_preserves_parameter_bindings_on_surviving_branches() {
+    let base = CompiledGrammar::compile(parse_grammar_source(
+        "rule root = pair<[0-9]>\nrule pair<x> = x x #double | x #single",
+    ));
+    let g = CompiledGrammar::try_compile_with_parent(
+        parse_grammar_source("rule pair<item> -= double"),
+        &base,
+    )
+    .unwrap();
+    let root = interpret_region_compiled(&g, "root", "7", 0).unwrap().root;
+    assert_eq!(root.children[0].alternative_name, Some("single"));
+    assert!(interpret_region_compiled(&g, "root", "77", 0).is_err());
+}
+
+#[test]
+fn recovery_falls_back_to_inspection_with_multiple_surviving_branches() {
+    let base = CompiledGrammar::compile(parse_grammar_source(
+        "rule root = item+ #items | [!] #stop | [?] #help\nrule item = [a]",
+    ));
+    let g =
+        CompiledGrammar::try_compile_with_parent(parse_grammar_source("rule root -= help"), &base)
+            .unwrap();
+    for input in ["a!a", "!", "?"] {
+        let inspected = inspect_region_compiled(&g, "root", input, 0);
+        let recovered = interpret_region_recovering(&g, "root", input, 0);
+        assert_eq!(recovered.root, inspected.root);
+        assert!(recovered.errors.into_iter().eq(inspected.error));
+    }
+}
+
+#[test]
+fn subtracting_labels_preserves_identity_order_and_scope_across_layers() {
+    let sources = [
+        parse_grammar_source_full(
+            "grammar base\nrule atom = token #a | token #b | [c] => emit()\nrule token local = [a]",
+        ),
+        parse_grammar_source_full("grammar added extends base\nrule atom += [d] #d | [e] #e"),
+        parse_grammar_source_full("grammar gap extends added\nrule token := [z]"),
+        parse_grammar_source_full(
+            "grammar leaf extends gap\nrule atom -= a | e\nrule original = super.atom\nrule a<x> = x",
+        ),
+    ];
+    let g = CompiledGrammar::resolve_target(&sources, "leaf").unwrap();
+    let names = g.named_alternatives("atom");
+    assert_eq!(
+        names
+            .iter()
+            .map(|alt| (alt.name, alt.owner_grammar, alt.owner_depth))
+            .collect::<Vec<_>>(),
+        [("d", Some("added"), 2), ("b", Some("base"), 3)]
+    );
+    for (input, label) in [("a", Some("b")), ("c", None), ("d", Some("d"))] {
+        let root = interpret_region_compiled(&g, "atom", input, 0)
+            .unwrap()
+            .root;
+        assert_eq!(root.alternative_name, label);
+    }
+    assert!(interpret_region_compiled(&g, "atom", "e", 0).is_err());
+    assert!(interpret_region_compiled(&g, "original", "e", 0).is_ok());
+    let next =
+        CompiledGrammar::try_compile_with_parent(parse_grammar_source("rule atom += [f] #a"), &g)
+            .unwrap();
+    assert_eq!(next.named_alternatives("atom")[0].name, "a");
+    assert!(interpret_region_compiled(&next, "atom", "f", 0).is_ok());
+}
+
+#[test]
+fn subtraction_rejects_invalid_selectors_and_empty_choices() {
+    use GrammarSourceDiagnosticCode as Code;
+    let base = CompiledGrammar::compile(parse_grammar_source("rule item = [0] #zero | [1] #one"));
+    for (input, code) in [
+        ("rule item -= missing", Code::UnknownAlternative),
+        ("rule item -= zero | zero", Code::DuplicateAlternative),
+        ("rule item -= one | zero", Code::EmptyChoice),
+        ("rule other -= zero", Code::UnknownSuperRule),
+    ] {
+        let errors = CompiledGrammar::try_compile_with_parent(parse_grammar_source(input), &base)
+            .unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].code(), code);
+    }
+    for selectors in ["zero |", "one zero", "`one`", "zero => emit()", "#zero"] {
+        let source = alloc::format!("rule item -= {selectors}");
+        let (_, errors) = parse_grammar_source_with_diagnostics(&source);
+        assert_eq!(errors[0].code(), Code::InvalidSelector);
+    }
+}
+
+#[test]
+fn recovery_uses_the_surviving_branch_author() {
+    let base = CompiledGrammar::compile(parse_grammar_source(
+        "rule root = [!] #stop | item+ #items\nrule item local = [a]",
+    ));
+    let g = CompiledGrammar::try_compile_with_parent(
+        parse_grammar_source("rule root-=stop\nrule item := [b]"),
+        &base,
+    )
+    .unwrap();
+    let report = interpret_region_recovering(&g, "root", "a!a", 0);
+    let root = report.root.unwrap();
+    assert_eq!(root.alternative_name, Some("items"));
+    assert_eq!(report.errors.len(), 1);
+    assert_eq!(root.children[1].text, "!");
+}

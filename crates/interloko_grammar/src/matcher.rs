@@ -591,7 +591,11 @@ pub fn interpret_region_recovering<'g, 's>(
     if !rule.params.is_empty() || !rule.excluded_text.is_empty() {
         return fallback();
     }
-    let (body, alternative_name) = match_input(&rule.expression);
+    let [branch] = rule.expression.alternatives() else {
+        return fallback();
+    };
+    let lookup = lookup.branch(lookup.origins(rule), 0);
+    let (body, alternative_name) = match_input(branch);
     let (inner, required) = match body {
         RuleExpression::ZeroOrMore(inner) => (inner, false),
         RuleExpression::OneOrMore(inner) => (inner, true),

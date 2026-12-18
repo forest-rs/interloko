@@ -98,6 +98,12 @@ pub enum GrammarSourceDiagnosticCode {
     DuplicateAlternative,
     /// A label has no name, is malformed, or is outside a rule-level branch.
     InvalidAlternative,
+    /// Subtraction expects a list of alternative labels.
+    InvalidSelector,
+    /// A subtraction names a label absent from the inherited choice.
+    UnknownAlternative,
+    /// Subtraction would remove every alternative from a rule.
+    EmptyChoice,
     /// A `rule` line carried an unrecognized modifier token between the
     /// name and the `=`. Recognized modifier tokens are `raw`, `local`, `@name`, and
     /// `@name=value`.
@@ -129,6 +135,9 @@ impl GrammarSourceDiagnosticCode {
             Self::ImplicitOverride => "implicit-override",
             Self::DuplicateAlternative => "duplicate-alternative",
             Self::InvalidAlternative => "invalid-alternative",
+            Self::InvalidSelector => "invalid-selector",
+            Self::UnknownAlternative => "unknown-alternative",
+            Self::EmptyChoice => "empty-choice",
             Self::UnknownRuleModifier => "unknown-rule-modifier",
             Self::InvalidParameters => "invalid-parameters",
             Self::InvalidExpression => "invalid-expression",
@@ -144,14 +153,17 @@ impl GrammarSourceDiagnosticCode {
     pub const fn message(self) -> &'static str {
         match self {
             Self::MissingRuleKeyword => "line must begin with `rule`, `grammar`, `end`, or `//`",
-            Self::MissingEquals => "rule is missing `=`, `:=`, or `+=` between name and body",
+            Self::MissingEquals => "rule is missing `=`, `:=`, `+=`, or `-=` between name and body",
             Self::EmptyName => "rule name must not be empty",
             Self::EmptyBody => "rule body must not be empty",
             Self::DuplicateName => "rule name was already declared in this grammar",
             Self::ImplicitOverride => {
-                "inherited rule requires an explicit override (`:=`) or extension (`+=`)"
+                "inherited rule requires an explicit override (`:=`) or edit (`+=` or `-=`)"
             }
             Self::DuplicateAlternative => "alternative label was already declared in this rule",
+            Self::InvalidSelector => "expected alternative names separated by `|` after `-=`",
+            Self::UnknownAlternative => "no inherited alternative has this label",
+            Self::EmptyChoice => "subtraction must leave at least one alternative",
             Self::InvalidAlternative => "expected a top-level alternative followed by #name",
             Self::UnknownRuleModifier => {
                 "unrecognized rule modifier; expected `raw`, `local`, `@name`, `@name=value`, or nothing"
