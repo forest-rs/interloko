@@ -236,7 +236,9 @@ impl fmt::Display for GrammarSourceDiagnostic {
 
 /// Error produced while resolving a grammar inheritance stack.
 ///
-/// Returned by [`CompiledGrammar::resolve_stack`](crate::CompiledGrammar::resolve_stack)
+/// Returned by [`CompiledGrammar::compose`](crate::CompiledGrammar::compose),
+/// [`CompiledGrammar::push_layer`](crate::CompiledGrammar::push_layer),
+/// [`CompiledGrammar::resolve_stack`](crate::CompiledGrammar::resolve_stack)
 /// and [`CompiledGrammar::resolve_target`](crate::CompiledGrammar::resolve_target)
 /// when a set of [`ParsedGrammarSource`](crate::ParsedGrammarSource) entries cannot
 /// be linked into a valid inheritance hierarchy.

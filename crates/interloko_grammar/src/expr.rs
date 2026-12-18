@@ -259,9 +259,13 @@ impl<'g> RuleExpression<'g> {
     /// Returns the explicitly authored label on this branch.
     #[must_use]
     pub fn alternative_name(&self) -> Option<&'g str> {
+        self.labeled_branch().map(|(name, _)| name)
+    }
+
+    pub(crate) fn labeled_branch(&self) -> Option<(&'g str, &Self)> {
         match self {
-            Self::Alternative { name, .. } => Some(name),
-            Self::Transform { input, .. } => input.alternative_name(),
+            Self::Alternative { name, inner } => Some((name, inner)),
+            Self::Transform { input, .. } => input.labeled_branch(),
             _ => None,
         }
     }
