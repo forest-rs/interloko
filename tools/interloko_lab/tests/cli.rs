@@ -192,12 +192,16 @@ fn pseudo_catalog_renders_runtime_condition_and_report() {
 }
 
 #[test]
-fn diagnostics_reject_unsupported_locales() {
+fn unknown_catalog_locale_warns_and_keeps_the_diagnostic() {
     let diagnostic = fixture("diagnostic_unknown_local.loko");
     let path = diagnostic.to_str().unwrap();
-    let stderr = run_lab_failure_with_env(
+    let (_, stderr) = run_lab_success_with_env(
         &["dump", path, "--stage", "sem"],
         &[("INTERLOKO_DIAGNOSTIC_LOCALE", "unknown")],
+    );
+    assert!(
+        stderr.contains("unresolved local `missing_value`"),
+        "{stderr}"
     );
     assert!(
         stderr.contains("unsupported diagnostic locale `unknown`"),
@@ -206,12 +210,16 @@ fn diagnostics_reject_unsupported_locales() {
 }
 
 #[test]
-fn diagnostics_reject_malformed_format_locale_override() {
+fn invalid_format_locale_warns_and_keeps_the_diagnostic() {
     let diagnostic = fixture("diagnostic_unknown_local.loko");
     let path = diagnostic.to_str().unwrap();
-    let stderr = run_lab_failure_with_env(
+    let (_, stderr) = run_lab_success_with_env(
         &["dump", path, "--stage", "sem"],
         &[("INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE", "not a locale")],
+    );
+    assert!(
+        stderr.contains("unresolved local `missing_value`"),
+        "{stderr}"
     );
     assert!(
         stderr.contains("invalid diagnostic format locale `not a locale`"),
@@ -252,7 +260,7 @@ one {{one: {$expected_count :number minimumFractionDigits=2}}}
         );
         assert!(stderr.contains(expected), "{language}: {stderr}");
     }
-    let invalid = run_lab_failure_with_env(
+    let (_, invalid) = run_lab_success_with_env(
         &["dump", path, "--stage", "sem"],
         &[
             ("INTERLOKO_DIAGNOSTIC_CATALOG", catalog),
@@ -267,28 +275,37 @@ one {{one: {$expected_count :number minimumFractionDigits=2}}}
 }
 
 #[test]
-fn diagnostics_fail_for_missing_catalog_entries() {
+fn partial_catalog_preserves_the_dump_and_html_report() {
     let catalog_path = std::env::temp_dir().join(format!(
         "interloko-partial-diagnostics-{}.mf2.toml",
         std::process::id()
     ));
     fs::write(
         &catalog_path,
-        "[messages]\n\"sem.unresolved-class\" = \"class { $class }\"\n",
+        "[messages]\n\"label.declared\" = \"custom label { $type }\"\n",
     )
     .expect("partial catalog should be written");
-    let diagnostic = fixture("diagnostic_unknown_local.loko");
+    let diagnostic = fixture("strict_digits.loko");
     let path = diagnostic.to_str().expect("fixture path should be utf8");
     let catalog = catalog_path.to_str().expect("catalog path should be utf8");
 
-    let stderr = run_lab_failure_with_env(
-        &["dump", path, "--stage", "sem"],
-        &[("INTERLOKO_DIAGNOSTIC_CATALOG", catalog)],
-    );
-    let _ = fs::remove_file(catalog_path);
+    let env = [("INTERLOKO_DIAGNOSTIC_CATALOG", catalog)];
+    let (dump, stderr) = run_lab_success_with_env(&["dump", path, "--stage", "sem"], &env);
+    assert!(dump.starts_with("sem "));
+    assert!(stderr.contains("typing.unproved-range"), "{stderr}");
+    assert!(stderr.contains("typing cannot prove"), "{stderr}");
 
-    assert!(stderr.contains("diagnostic catalog failed"));
-    assert!(stderr.contains("sem.unresolved-local"));
+    assert!(stderr.contains("custom label <integer>"), "{stderr}");
+    let output = catalog_path.with_extension("html");
+    run_lab_success_with_env(
+        &["report", path, "--output", output.to_str().unwrap()],
+        &env,
+    );
+    let html = fs::read_to_string(&output).unwrap();
+    fs::remove_file(output).unwrap();
+    fs::remove_file(catalog_path).unwrap();
+    assert!(html.contains("typing cannot prove"));
+    assert!(html.contains("custom label &lt;integer&gt;"));
 }
 
 #[test]

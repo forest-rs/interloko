@@ -37,25 +37,23 @@ entry ID is the diagnostic code:
 "sem.unresolved-local" = "unresolved local { $local }"
 ```
 
-Rendering is strict. A missing entry, missing argument or formatting error
-discards partial output. The lab reports the error without falling back to
-English.
-
 ### Choosing a catalog and locale
 
-The lab and REPL use `DiagnosticCatalog::from_env()`. By default they use the
-English catalog and English number formatting.
+The lab, HTML reports and REPL default to English. If a message is missing or
+fails to render, the tool retries that message in English. Other translations
+remain available. If English also fails, the diagnostic still shows its code,
+source span and arguments.
 
 - `INTERLOKO_DIAGNOSTIC_LOCALE` selects the built-in catalog (`en` or `pseudo`).
   Both use English plural rules.
-- `INTERLOKO_DIAGNOSTIC_CATALOG` points to a TOML file that replaces the entire
-  built-in catalog. Omitted entries fail when rendered.
+- `INTERLOKO_DIAGNOSTIC_CATALOG` selects a TOML file in preference to the
+  built-in catalog.
 - `INTERLOKO_DIAGNOSTIC_CATALOG_LOCALE` sets the translation language for that
   file. It determines which plural form to use.
 - `INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE` controls how numbers appear in any catalog.
 
-Both locale tags default to `en`. The tools report an error if the selected
-catalog is unreadable or a locale is invalid.
+Both locale tags default to `en`. An invalid setting or unreadable catalog
+produces a warning and the tool continues in English.
 
 To use a French translation with Canadian French number formatting, run
 
@@ -106,27 +104,23 @@ corresponding English message. Tests check both catalogs against
 
 ### Rendering diagnostics in Rust
 
-Create one renderer per worker and reuse it across a batch. It borrows the
-catalog and uses its translation language for plural selection. Use
-`catalog.renderer_for_locale("fr")` to format numbers for French readers.
+Reuse one `DiagnosticOutput` per worker for user-facing messages.
 
 ```rust
-let catalog = DiagnosticCatalog::english()?;
-let mut renderer = catalog.renderer()?;
+let catalog = DiagnosticCatalog::for_cli();
+let mut output = DiagnosticOutput::new(catalog.as_ref());
 for diagnostic in diagnostics {
-    eprintln!("{}", renderer.render(diagnostic)?);
+    eprintln!("{}", output.render(diagnostic));
     for note in &diagnostic.notes {
-        eprintln!("    {}", renderer.render_message(&note.message)?);
+        eprintln!("    {}", output.render_message(&note.message));
     }
 }
 ```
 
-Labels and notes carry structured messages. Use
-`DiagnosticMessage::new(id).with_arg(...)` with `DiagnosticLabel::secondary`
-or `Diagnostic::with_note`. If an auxiliary message fails to render,
-`DiagnosticRenderError::Message` identifies the entry. Inspection and
-`preview_strict` expose IDs and arguments. Use `preview_strict_with` to
-supply a note renderer for interactive output.
+For validation, load a catalog with `DiagnosticCatalog::from_env()?` or
+`DiagnosticCatalog::english()?` and call `catalog.renderer()?`. This strict
+renderer reports missing or malformed entries without fallback. The corpus
+checks both built-in catalogs this way.
 
 ### Custom catalogs
 
@@ -143,8 +137,8 @@ The English and pseudo catalogs provide examples of the `label.*` and
 `note.*` entries required by strict typing.
 
 For syntax diagnostics, `expected` can carry `grammar.*` messages, literal
-tokens and lists of choices. Override catalogs must define the nested entries
-used by their inputs. Parse traces expose IDs such as
+tokens and lists of choices. Include nested entries to keep the whole message in
+the translation language. Parse traces expose IDs such as
 `grammar.expected-expression` and separate alternatives with ` |`.
 Staged parse data identifies fragments as `rule:…`, `literal:…` and
 `character-class:…`.
@@ -211,10 +205,10 @@ came from; and notes:
   instance? against <circle> or <square> first`, `declare <shape> sealed
   abstract`, or `write as(<circle>, ...) to check deliberately`.
 
-Lab, its HTML reports and the REPL resolve notes and secondary labels through
-the same catalog as the primary diagnostic. Reason chains keep the technical
-notation of the typing dump. The EOP offers the fixes an
-annotation makes as `preview-fix` and `apply-fix` (see
+The lab, HTML reports and REPL render each note and secondary label
+independently, so a missing translation only affects that message.
+Reason chains keep the technical notation of the typing dump. The EOP offers
+annotation fixes as `preview-fix` and `apply-fix` (see
 [`eop_workbench.md`](eop_workbench.md#strict-typing)).
 
 Strict errors are errors like any other, so they block running (see
@@ -257,7 +251,7 @@ to strictness or an error-severity policy is unaffected.
 
 ## Runtime rendering
 
-Use `DiagnosticRenderer::render_runtime` for a session result and
+Use `DiagnosticOutput::render_runtime` for a session result and
 `render_call_error` for a failed direct call. Lab and the REPL keep successful
 values in source form. Embedding errors with no runtime diagnostic retain
 their existing display text. Trace dumps and the machine-readable data in

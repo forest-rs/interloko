@@ -6,7 +6,8 @@
 //! catalogs at runtime. Disable it to use only the embedded catalogs.
 //!
 //! The translation determines plural forms. The reader's locale controls
-//! number formatting.
+//! number formatting. Use [`DiagnosticOutput`] for user-facing text and
+//! [`DiagnosticRenderer`] to check a catalog without fallback.
 
 use std::error::Error;
 use std::fmt;
@@ -14,6 +15,7 @@ use std::fmt;
 use interloko_compiler::diagnostic::{
     Diagnostic, DiagnosticArg, DiagnosticArgValue, DiagnosticCode, DiagnosticMessage,
 };
+use interloko_compiler::session::{FunctionCallError, RuntimeResult};
 use message_format::{Catalog, FormatError, Formatter, Locale, Value, locale};
 
 #[cfg(feature = "toml")]
@@ -54,6 +56,17 @@ impl DiagnosticCatalog {
             catalog,
             format_locale: locale!("en"),
         })
+    }
+
+    /// Reads the tool settings, warning and selecting fallback output on error.
+    ///
+    /// Pass the result's `as_ref()` to [`DiagnosticOutput::new`].
+    #[cfg(feature = "toml")]
+    #[must_use]
+    pub fn for_cli() -> Option<Self> {
+        Self::from_env()
+            .inspect_err(|error| eprintln!("warning: {error}, using English diagnostics"))
+            .ok()
     }
 
     /// Loads the catalog selected by the Interloko command-line environment.
@@ -176,7 +189,7 @@ fn parse_format_locale(locale: &str) -> Result<Locale, DiagnosticCatalogError> {
         })
 }
 
-/// Reusable MessageFormat state for one diagnostic catalog.
+/// Strict renderer for one catalog. Any missing or invalid entry returns an error.
 ///
 /// Create one with [`DiagnosticCatalog::renderer`] and reuse it for a batch.
 #[derive(Debug)]
@@ -265,6 +278,79 @@ impl DiagnosticRenderer<'_> {
                 left
             }
         })
+    }
+}
+
+/// Human-readable diagnostics for the lab, reports and REPL.
+///
+/// Each failed message is retried in full with the embedded English catalog.
+/// The final fallback uses compiler facts and requires no working catalog.
+pub struct DiagnosticOutput<'a> {
+    selected: Option<DiagnosticRenderer<'a>>,
+    format_locale: Option<&'a Locale>,
+    english: Option<Box<DiagnosticRenderer<'static>>>,
+}
+
+impl<'a> DiagnosticOutput<'a> {
+    /// Reuse the selected catalog for a batch. Pass `None` to use English.
+    #[must_use]
+    pub fn new(catalog: Option<&'a DiagnosticCatalog>) -> Self {
+        Self {
+            selected: catalog.and_then(|catalog| catalog.renderer().ok()),
+            format_locale: catalog.map(|catalog| &catalog.format_locale),
+            english: None,
+        }
+    }
+
+    fn try_render(
+        &mut self,
+        render: impl Fn(&mut DiagnosticRenderer<'_>) -> Result<String, DiagnosticRenderError>,
+    ) -> Option<String> {
+        if let Some(selected) = &mut self.selected
+            && let Ok(text) = render(selected)
+        {
+            return Some(text);
+        }
+        // Only load the fallback when needed. Keep mutable formatting state local.
+        static ENGLISH: std::sync::LazyLock<Option<DiagnosticCatalog>> =
+            std::sync::LazyLock::new(|| DiagnosticCatalog::english().ok());
+        if self.english.is_none() {
+            let catalog = ENGLISH.as_ref()?;
+            let locale = self.format_locale.unwrap_or(&catalog.format_locale);
+            let renderer = catalog.renderer_for_parsed_locale(locale).ok()?;
+            self.english = Some(Box::new(renderer));
+        }
+        render(self.english.as_deref_mut()?).ok()
+    }
+
+    /// Render the text accompanying the diagnostic's severity, code and span.
+    pub fn render(&mut self, diagnostic: &Diagnostic) -> String {
+        self.try_render(|renderer| renderer.render(diagnostic))
+            .unwrap_or_else(|| {
+                DiagnosticMessage {
+                    id: diagnostic.code.as_str(),
+                    args: diagnostic.args.clone(),
+                }
+                .to_string()
+            })
+    }
+
+    /// Render a label or note, preserving its ID and arguments as a last resort.
+    pub fn render_message(&mut self, message: &DiagnosticMessage) -> String {
+        self.try_render(|renderer| renderer.render_message(message))
+            .unwrap_or_else(|| message.to_string())
+    }
+
+    /// Render the runtime result, preserving the runtime's own display on failure.
+    pub fn render_runtime(&mut self, result: &RuntimeResult) -> String {
+        self.try_render(|renderer| renderer.render_runtime(result))
+            .unwrap_or_else(|| result.to_string())
+    }
+
+    /// Render a call failure without terminating the REPL on a translation error.
+    pub fn render_call_error(&mut self, error: &FunctionCallError) -> String {
+        self.try_render(|renderer| renderer.render_call_error(error))
+            .unwrap_or_else(|| error.to_string())
     }
 }
 
@@ -380,6 +466,19 @@ mod tests {
     use interloko_compiler::syntax::Span;
 
     use super::*;
+
+    #[test]
+    fn unrenderable_messages_preserve_their_ids_and_arguments() {
+        let mut output = DiagnosticOutput::new(None);
+        let diagnostic = Diagnostic::error(Span::new(3, 8), DiagnosticCode::UnresolvedLocal)
+            .with_arg(DiagnosticArg::text("unexpected", "value"));
+        assert_eq!(
+            output.render(&diagnostic),
+            "sem.unresolved-local(unexpected=value)"
+        );
+        let note = DiagnosticMessage::new("note.unknown").with_arg(DiagnosticArg::number("n", 7));
+        assert_eq!(output.render_message(&note), "note.unknown(n=7)");
+    }
 
     #[test]
     fn english_catalog_covers_all_diagnostic_codes() {

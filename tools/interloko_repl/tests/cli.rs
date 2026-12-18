@@ -104,6 +104,27 @@ fn diagnostics_are_rendered_and_repl_continues() {
 }
 
 #[test]
+fn broken_translation_preserves_the_diagnostic_and_next_turn() {
+    let path = temp_loko_path("broken.mf2.toml");
+    fs::write(
+        &path,
+        r#"[messages]
+"sem.unresolved-local" = "partial text { $wrong }"
+"#,
+    )
+    .unwrap();
+    let (stdout, stderr) = run_repl_with_env(
+        "missing\n1 + 2\n:quit\n",
+        &[("INTERLOKO_DIAGNOSTIC_CATALOG", path.to_str().unwrap())],
+    );
+    fs::remove_file(path).unwrap();
+    assert!(stderr.contains("sem.unresolved-local"), "{stderr}");
+    assert!(stderr.contains("unresolved local `missing`"), "{stderr}");
+    assert!(!stderr.contains("partial text"));
+    assert!(stdout.lines().any(|line| line == "3"), "{stdout}");
+}
+
+#[test]
 fn catalog_override_takes_precedence_across_repl_turns() {
     let path = temp_loko_path("override.mf2.toml");
     fs::write(
