@@ -27,7 +27,7 @@ const RECORDS_GRAMMAR_SOURCE: &str = include_str!("../../grammars/records.gramma
 pub(super) fn parse_region(body: &str, source_offset: usize) -> StagedRegionEmission {
     let grammar = parse_source_authored_grammar(RECORDS_GRAMMAR_SOURCE);
     match interpret_records_region(&grammar, body, source_offset) {
-        Ok(parse) => emission_from_interpreted_parse(grammar.rules(), &parse),
+        Ok(parse) => emission_from_interpreted_parse(&grammar, &parse),
         Err(error) => records_parse_error_emission(body, source_offset, error),
     }
 }
@@ -41,7 +41,7 @@ fn interpret_records_region<'s>(
 }
 
 fn emission_from_interpreted_parse(
-    grammar_rules: &[super::interpreter::SourceAuthoredRule],
+    grammar: &super::interpreter::CompiledGrammar,
     parse: &InterpretedParse<'_>,
 ) -> StagedRegionEmission {
     let mut forms = Vec::new();
@@ -53,7 +53,7 @@ fn emission_from_interpreted_parse(
         .iter()
         .filter(|node| node.is_rule("record-definition"))
     {
-        match evaluate_rule_action(grammar_rules, record) {
+        match evaluate_rule_action(grammar, record) {
             Ok(Some(output)) => match output.value {
                 GrammarActionValue::FrontendForm(form) => {
                     forms.push(form);
@@ -184,10 +184,9 @@ fn parse_error_span(body: &str, source_offset: usize, span: interloko_grammar::S
 }
 
 pub(super) fn rules(grammar: GrammarId, grammar_slug: &str) -> Vec<GrammarRule> {
-    parse_source_authored_grammar(RECORDS_GRAMMAR_SOURCE)
-        .rules()
-        .iter()
-        .cloned()
+    super::interpreter::parse_source_rules(RECORDS_GRAMMAR_SOURCE)
+        .rules
+        .into_iter()
         .map(|rule| {
             let location = format!("resource:{RECORDS_GRAMMAR_RESOURCE}/{}", rule.name);
             GrammarRule {

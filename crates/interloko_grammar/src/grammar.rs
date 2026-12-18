@@ -8,6 +8,7 @@
 
 mod composition;
 
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::vec;
@@ -339,6 +340,23 @@ impl<'g> SourceAuthoredRule<'g> {
         }
     }
 
+    // Preserve declaration metadata without cloning the original expression.
+    // Actions stay on the branches contributed by their author.
+    fn effective_choice(&self, branches: Vec<RuleExpression<'g>>) -> Self {
+        Self {
+            name: self.name,
+            expression: RuleExpression::Choice(branches),
+            action: None,
+            excluded_text: self.excluded_text.clone(),
+            annotations: self.annotations.clone(),
+            source_span: self.source_span,
+            trivia: self.trivia,
+            local: self.local,
+            params: self.params.clone(),
+            definition_kind: self.definition_kind,
+        }
+    }
+
     /// Returns this rule with an explicit [`RuleDefinitionKind`].
     #[must_use]
     pub const fn with_definition_kind(mut self, kind: RuleDefinitionKind) -> Self {
@@ -385,46 +403,108 @@ impl<'g> SourceAuthoredRule<'g> {
 /// [`parse_grammar_source`](crate::parse_grammar_source)) and builds a sorted index alongside them. The
 /// `*_compiled` matching entry points ([`interpret_region_compiled`](crate::interpret_region_compiled),
 /// [`inspect_region_compiled`](crate::inspect_region_compiled), [`interpret_rule_error_compiled`](crate::interpret_rule_error_compiled)) use that
-/// index for O(log n) rule lookups instead of the linear scan used by the
-/// slice-taking entry points.
+/// index for O(log n) name lookup. Inherited rules then walk to their
+/// owning layer.
 ///
-/// Build once per grammar and reuse across many parses. The compiled form
-/// borrows nothing extra from the parsed grammar source; it owns the rule
-/// list and the sorted index.
+/// Build once per grammar and reuse across many parses. Composition can
+/// borrow parsed sources or take ownership of them. Each layer owns its
+/// index and any choices it edits.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CompiledGrammar<'g> {
     /// Declared grammar name (for example from `grammar X` or
     /// [`CompiledGrammar::compile_named`]).
     name: Option<&'g str>,
-    /// Effective rules in base-first order: inherited rules keep their
-    /// ancestor order (with overrides replacing them in-place), followed by
-    /// newly introduced direct rules in declaration order.
-    rules: Vec<SourceAuthoredRule<'g>>,
-    /// Indices into `rules` for rules authored directly on this grammar,
-    /// preserved in this grammar's original declaration order.
-    direct_rule_indices: Vec<usize>,
-    /// Indices into `rules`, sorted by `rules[i].name`. Ties (which only
-    /// occur if a caller manually constructs duplicates outside the
-    /// diagnostic-filtered [`parse_grammar_source_with_diagnostics`](crate::parse_grammar_source_with_diagnostics) path) are
-    /// broken by original position so [`CompiledGrammar::rule`] still returns
-    /// the first declaration to match the slice-based lookup behavior.
+    /// Authored rules, in source order. Only edits need a separate resolved body.
+    direct: Declarations<'g>,
+    /// Effective rules keep their position when a stronger layer replaces them.
+    slots: Vec<RuleSlot<'g>>,
+    /// Base-first slot indices sorted by name for binary search.
     sorted_indices: Vec<usize>,
     /// Previous composition state. Each branch uses its authoring
     /// layer for `local` helpers and `super`. Ordinary calls dispatch
     /// through the entry grammar.
     parent: Option<Box<CompiledGrammar<'g>>>,
-    /// Parallel to `rules`: the inheritance depth at which each rule
-    /// was originally authored. 0 means this grammar's own direct
-    /// rule; 1 means the immediate parent; 2 means the grandparent;
-    /// etc. The matcher uses this together with `parent` to switch
-    /// the active lookup to the rule's authoring ancestor before
-    /// running the rule body — so both ordinary inherited dispatch
-    /// and `super` resolve through the right grammar scope.
-    rule_owner_depths: Vec<u32>,
-    /// Direct edits retain authored expressions separately from the resolved choices.
     edits: BTreeMap<&'g str, Edit<'g>>,
     /// Grammar-wide policy for skipping trivia in non-`raw` rules.
     trivia_policy: TriviaPolicy<'g>,
+}
+
+/// Index into the owning grammar's declarations. Inheriting a rule copies
+/// this location, so all layers use the same expression and action.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct RuleSlot<'g> {
+    name: &'g str,
+    depth: u32,
+    index: usize,
+    // Computed on the effective choice once, including additions and removals.
+    left_recursive: bool,
+}
+
+impl<'g> RuleSlot<'g> {
+    fn standalone(
+        index: usize,
+        rule: &SourceAuthoredRule<'g>,
+        edits: &mut BTreeMap<&'g str, Edit<'g>>,
+    ) -> Self {
+        if rule.definition_kind != RuleDefinitionKind::Subtract {
+            return Self::new(index, rule);
+        }
+        // Keep selectors available through direct_rule, but never let the
+        // matcher or a subsequent extension treat them as branches.
+        let edit = edits.entry(rule.name).or_insert_with(|| Edit {
+            effective: rule.effective_choice(Vec::new()),
+            origins: Vec::new(),
+            error: Some(GrammarSourceDiagnosticCode::UnknownSuperRule),
+        });
+        Self::new(index, &edit.effective)
+    }
+
+    fn new(index: usize, rule: &SourceAuthoredRule<'g>) -> Self {
+        Self {
+            name: rule.name,
+            depth: 0,
+            index,
+            left_recursive: crate::matcher::has_direct_left_recursion(rule),
+        }
+    }
+}
+
+fn sorted_indices(slots: &[RuleSlot<'_>]) -> Vec<usize> {
+    let mut indices: Vec<_> = (0..slots.len()).collect();
+    indices.sort_unstable_by_key(|&i| (slots[i].name, i));
+    indices
+}
+
+// Keep CompiledGrammar covariant so a long-lived parent can contribute
+// to a shorter-lived dialect. Cow's associated Owned type makes it invariant.
+#[derive(Clone, Debug, Eq)]
+enum Declarations<'g> {
+    Borrowed(&'g [SourceAuthoredRule<'g>]),
+    Owned(Vec<SourceAuthoredRule<'g>>),
+}
+
+impl<'g> core::ops::Deref for Declarations<'g> {
+    type Target = [SourceAuthoredRule<'g>];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(rules) => rules,
+            Self::Owned(rules) => rules,
+        }
+    }
+}
+
+impl PartialEq for Declarations<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+fn layer_rules<'g>(source: Cow<'g, ParsedGrammarSource<'g>>) -> Declarations<'g> {
+    match source {
+        Cow::Borrowed(source) => Declarations::Borrowed(&source.rules),
+        Cow::Owned(source) => Declarations::Owned(source.rules),
+    }
 }
 
 fn default_trivia_policy_for_rules<'g>(rules: &[SourceAuthoredRule<'g>]) -> TriviaPolicy<'g> {
@@ -445,7 +525,7 @@ impl<'g> CompiledGrammar<'g> {
     /// override that selection explicitly.
     #[must_use]
     pub fn compile(rules: Vec<SourceAuthoredRule<'g>>) -> Self {
-        Self::compile_inner(None, rules)
+        Self::compile_inner(None, Declarations::Owned(rules))
     }
 
     /// Builds a named compiled grammar from a rule list.
@@ -453,47 +533,24 @@ impl<'g> CompiledGrammar<'g> {
     /// Equivalent to [`Self::compile`] followed by [`Self::with_name`].
     #[must_use]
     pub fn compile_named(name: &'g str, rules: Vec<SourceAuthoredRule<'g>>) -> Self {
-        Self::compile_inner(Some(name), rules)
+        Self::compile_inner(Some(name), Declarations::Owned(rules))
     }
 
-    fn standalone(
-        mut rule: SourceAuthoredRule<'g>,
-        edits: &mut BTreeMap<&'g str, Edit<'g>>,
-    ) -> SourceAuthoredRule<'g> {
-        if rule.definition_kind == RuleDefinitionKind::Subtract {
-            let authored = rule.clone();
-            rule.expression = RuleExpression::Choice(Vec::new());
-            edits.insert(
-                rule.name,
-                Edit {
-                    authored,
-                    origins: Vec::new(),
-                    error: Some(GrammarSourceDiagnosticCode::UnknownSuperRule),
-                },
-            );
-        }
-        rule
-    }
-
-    fn compile_inner(name: Option<&'g str>, rules: Vec<SourceAuthoredRule<'g>>) -> Self {
-        let mut edits = BTreeMap::new();
-        let rules: Vec<_> = rules
-            .into_iter()
-            .map(|rule| Self::standalone(rule, &mut edits))
-            .collect();
+    fn compile_inner(name: Option<&'g str>, rules: Declarations<'g>) -> Self {
         let trivia_policy = default_trivia_policy_for_rules(&rules);
-        let direct_rule_indices: Vec<usize> = (0..rules.len()).collect();
-        let mut sorted_indices: Vec<usize> = (0..rules.len()).collect();
-        sorted_indices.sort_by(|&a, &b| rules[a].name.cmp(rules[b].name).then(a.cmp(&b)));
-        let rule_owner_depths = vec![0; rules.len()];
+        let mut edits = BTreeMap::new();
+        let slots: Vec<_> = rules
+            .iter()
+            .enumerate()
+            .map(|(index, rule)| RuleSlot::standalone(index, rule, &mut edits))
+            .collect();
         Self {
             name,
-            rules,
-            direct_rule_indices,
-            sorted_indices,
+            direct: rules,
+            sorted_indices: sorted_indices(&slots),
+            slots,
             parent: None,
             edits,
-            rule_owner_depths,
             trivia_policy,
         }
     }
@@ -528,7 +585,7 @@ impl<'g> CompiledGrammar<'g> {
         parent: &CompiledGrammar<'g>,
     ) -> Self {
         let mut grammar = parent.clone();
-        grammar.push_rules(None, rules);
+        grammar.push_rules(None, Declarations::Owned(rules));
         grammar
     }
 
@@ -545,69 +602,49 @@ impl<'g> CompiledGrammar<'g> {
         Self::compile_with_parent(rules, parent).with_name(name)
     }
 
-    fn push_rules(&mut self, name: Option<&'g str>, rules: Vec<SourceAuthoredRule<'g>>) {
+    fn push_rules(&mut self, name: Option<&'g str>, rules: Declarations<'g>) {
         let parent = &*self;
         let trivia_policy = if rules.iter().any(|rule| rule.name == TRIVIA_RULE_NAME) {
             TriviaPolicy::Rule(TRIVIA_RULE_NAME)
         } else {
             parent.trivia_policy
         };
-        // Keep effective rules in base-first order (overrides replace the
-        // parent's slot in-place; new direct rules are appended in child
-        // declaration order) while preserving `direct_rule_indices` in the
-        // child's own declaration order.
+        let mut slots = Vec::with_capacity(parent.slots.len() + rules.len());
+        slots.extend(parent.slots.iter().map(|slot| RuleSlot {
+            depth: slot.depth + 1,
+            ..*slot
+        }));
         let mut edits = BTreeMap::new();
-        let mut merged = Vec::with_capacity(parent.rules.len() + rules.len());
-        let mut depths = Vec::with_capacity(parent.rules.len() + rules.len());
-        let mut child_rules: Vec<Option<SourceAuthoredRule<'g>>> =
-            rules.into_iter().map(Some).collect();
-        let mut direct_rule_indices = vec![0_usize; child_rules.len()];
-
-        for (parent_index, parent_rule) in parent.rules.iter().enumerate() {
-            if let Some((child_index, slot)) =
-                child_rules.iter_mut().enumerate().find(|(_, item)| {
-                    item.as_ref()
-                        .is_some_and(|rule| rule.name == parent_rule.name)
-                })
-            {
-                let mut child_rule = slot.take().expect("matched child rule is present");
-                if matches!(
-                    child_rule.definition_kind,
-                    RuleDefinitionKind::Extend | RuleDefinitionKind::Subtract
-                ) {
-                    let (effective, edit) = parent.compose_choice(
-                        child_rule,
-                        parent_rule,
-                        parent.rule_owner_depths[parent_index],
-                    );
-                    edits.insert(effective.name, edit);
-                    child_rule = effective;
-                }
-                direct_rule_indices[child_index] = merged.len();
-                merged.push(child_rule);
-                depths.push(0);
+        for (index, rule) in rules.iter().enumerate() {
+            let Some(position) = parent.slot_index(rule.name) else {
+                slots.push(RuleSlot::standalone(index, rule, &mut edits));
+                continue;
+            };
+            // Keep the first declaration for unchecked duplicate names.
+            if slots[position].depth == 0 {
+                slots.push(RuleSlot::new(index, rule));
+                continue;
+            }
+            let effective = if matches!(
+                rule.definition_kind,
+                RuleDefinitionKind::Extend | RuleDefinitionKind::Subtract
+            ) {
+                let inherited = parent.slots[position];
+                &edits
+                    .entry(rule.name)
+                    .or_insert_with(|| parent.compose_choice(rule, inherited))
+                    .effective
             } else {
-                merged.push(parent_rule.clone());
-                depths.push(parent.rule_owner_depths[parent_index] + 1);
-            }
+                rule
+            };
+            slots[position] = RuleSlot::new(index, effective);
         }
-        for (child_index, slot) in child_rules.into_iter().enumerate() {
-            if let Some(child_rule) = slot {
-                direct_rule_indices[child_index] = merged.len();
-                merged.push(Self::standalone(child_rule, &mut edits));
-                depths.push(0);
-            }
-        }
-
-        let mut sorted_indices: Vec<usize> = (0..merged.len()).collect();
-        sorted_indices.sort_by(|&a, &b| merged[a].name.cmp(merged[b].name).then(a.cmp(&b)));
         let child = Self {
             name,
-            rules: merged,
-            direct_rule_indices,
-            sorted_indices,
+            direct: rules,
+            sorted_indices: sorted_indices(&slots),
+            slots,
             parent: None,
-            rule_owner_depths: depths,
             edits,
             trivia_policy,
         };
@@ -649,12 +686,20 @@ impl<'g> CompiledGrammar<'g> {
     /// Returns the first invalid layer, including source diagnostics. Names
     /// must be unique. Rules share one namespace, including `local` helpers.
     /// The base alone is valid input.
-    pub fn compose(
-        base: ParsedGrammarSource<'g>,
-        layers: impl IntoIterator<Item = ParsedGrammarSource<'g>>,
-    ) -> Result<Self, GrammarInheritanceError<'g>> {
+    ///
+    /// Pass references to reuse sources across grammars, e.g.
+    /// `CompiledGrammar::compose(&base, [&color, &print])`. The sources
+    /// must then outlive the grammar. Pass owned sources to move them in.
+    pub fn compose<S>(
+        base: S,
+        layers: impl IntoIterator<Item = S>,
+    ) -> Result<Self, GrammarInheritanceError<'g>>
+    where
+        S: Into<Cow<'g, ParsedGrammarSource<'g>>>,
+    {
+        let base = base.into();
         let name = Self::layer_name(&base, None)?;
-        let mut grammar = Self::compile_named(name, base.rules);
+        let mut grammar = Self::compile_inner(Some(name), layer_rules(base));
         grammar.validate_layer(name)?;
         for source in layers {
             grammar.push_layer(source)?;
@@ -666,13 +711,15 @@ impl<'g> CompiledGrammar<'g> {
     /// ordering and dependency rules of [`Self::compose`].
     ///
     /// Builds and validates the new effective rule table while retaining
-    /// the previous layers. On error the grammar is unchanged.
+    /// the previous layers. On error the grammar is unchanged. The source
+    /// can be borrowed or moved independently of the previous layers.
     pub fn push_layer(
         &mut self,
-        source: ParsedGrammarSource<'g>,
+        source: impl Into<Cow<'g, ParsedGrammarSource<'g>>>,
     ) -> Result<(), GrammarInheritanceError<'g>> {
+        let source = source.into();
         let name = Self::layer_name(&source, Some(self))?;
-        self.push_rules(Some(name), source.rules);
+        self.push_rules(Some(name), layer_rules(source));
         if let Err(error) = self.validate_layer(name) {
             self.pop_layer();
             return Err(error);
@@ -866,12 +913,9 @@ impl<'g> CompiledGrammar<'g> {
     /// (`[base, ..., parent, self]`).
     #[must_use]
     pub fn inheritance_chain(&self) -> Vec<&CompiledGrammar<'g>> {
-        let mut chain = Vec::new();
-        let mut current = Some(self);
-        while let Some(grammar) = current {
-            chain.push(grammar);
-            current = grammar.parent.as_deref();
-        }
+        let ancestors = core::iter::successors(Some(self), |grammar| grammar.parent());
+        let mut chain = Vec::with_capacity(ancestors.clone().count());
+        chain.extend(ancestors);
         chain.reverse();
         chain
     }
@@ -889,35 +933,23 @@ impl<'g> CompiledGrammar<'g> {
         self
     }
 
-    /// Returns the effective rule list in base-first order.
-    #[must_use]
-    pub fn rules(&self) -> &[SourceAuthoredRule<'g>] {
-        &self.rules
+    /// Iterates over effective rules in base-first order, borrowing each
+    /// rule from the layer that supplied it.
+    pub fn rules(&self) -> impl ExactSizeIterator<Item = &SourceAuthoredRule<'g>> {
+        self.slots.iter().map(|&slot| self.resolve_slot(slot).0)
     }
 
-    /// Returns only the rules authored directly on this grammar, in this
-    /// grammar's declaration order.
+    /// Returns this layer's original declarations in source order.
     #[must_use]
-    pub fn direct_rules(&self) -> Vec<&SourceAuthoredRule<'g>> {
-        self.direct_rule_indices
-            .iter()
-            .map(|&index| self.authored(&self.rules[index]))
-            .collect()
+    pub fn direct_rules(&self) -> &[SourceAuthoredRule<'g>] {
+        &self.direct
     }
 
-    /// Looks up a rule authored directly on this grammar, returning `None` if
-    /// the rule is absent or only inherited from an ancestor.
+    /// Looks up a declaration authored directly on this layer.
     #[must_use]
     pub fn direct_rule(&self, name: &str) -> Option<&SourceAuthoredRule<'g>> {
-        let (rule, depth) = self.rule_with_depth(name)?;
-        (depth == 0).then(|| self.authored(rule))
-    }
-
-    fn authored<'a>(&'a self, rule: &'a SourceAuthoredRule<'g>) -> &'a SourceAuthoredRule<'g> {
-        self.edits
-            .get(rule.name)
-            .filter(|edit| edit.authored.definition_kind == rule.definition_kind)
-            .map_or(rule, |edit| &edit.authored)
+        let slot = self.slots[self.slot_index(name)?];
+        (slot.depth == 0).then(|| &self.direct[slot.index])
     }
 
     fn origins(&self, name: &str) -> &[Origin] {
@@ -962,10 +994,9 @@ impl<'g> CompiledGrammar<'g> {
     /// inheritance resolution and owning-grammar provenance.
     #[must_use]
     pub fn effective_rules(&self) -> Vec<EffectiveRule<'_, 'g>> {
-        self.rules
+        self.slots
             .iter()
-            .zip(self.rule_owner_depths.iter().copied())
-            .map(|(rule, owner_depth)| self.build_effective_rule(rule, owner_depth))
+            .map(|&slot| self.build_effective_rule(self.resolve_slot(slot).0, slot.depth))
             .collect()
     }
 
@@ -1028,13 +1059,33 @@ impl<'g> CompiledGrammar<'g> {
     ///
     /// [`rule`]: CompiledGrammar::rule
     fn rule_with_depth(&self, name: &str) -> Option<(&SourceAuthoredRule<'g>, u32)> {
-        let rules = self.rules.as_slice();
-        let indices = self.sorted_indices.as_slice();
-        let position = indices.partition_point(|&idx| rules[idx].name < name);
-        indices.get(position).and_then(|&idx| {
-            let rule = &rules[idx];
-            (rule.name == name).then_some((rule, self.rule_owner_depths[idx]))
-        })
+        let slot = self.slots[self.slot_index(name)?];
+        Some((self.resolve_slot(slot).0, slot.depth))
+    }
+
+    fn slot_index(&self, name: &str) -> Option<usize> {
+        let position = self
+            .sorted_indices
+            .partition_point(|&i| self.slots[i].name < name);
+        let index = *self.sorted_indices.get(position)?;
+        (self.slots[index].name == name).then_some(index)
+    }
+
+    fn resolve_slot(&self, slot: RuleSlot<'g>) -> (&SourceAuthoredRule<'g>, &Self) {
+        let owner = self.ancestor(slot.depth).expect("rule owner");
+        let direct = &owner.direct[slot.index];
+        (owner.effective_body(direct), owner)
+    }
+
+    fn effective_body<'a>(
+        &'a self,
+        direct: &'a SourceAuthoredRule<'g>,
+    ) -> &'a SourceAuthoredRule<'g> {
+        self.edits
+            .get(direct.name)
+            // A later unchecked duplicate may have an edit with the same name.
+            .filter(|edit| edit.effective.definition_kind == direct.definition_kind)
+            .map_or(direct, |edit| &edit.effective)
     }
 
     /// Walks the parent chain `depth` levels and returns the resulting
@@ -1110,10 +1161,8 @@ impl<'g> CompiledGrammar<'g> {
     }
 
     fn check_rules(&self, require_resolved: bool, diagnostics: &mut Vec<GrammarSourceDiagnostic>) {
-        for (rule, depth) in self.rules.iter().zip(&self.rule_owner_depths) {
-            let owner = self
-                .ancestor(*depth)
-                .expect("effective rule has an authoring grammar");
+        for &slot in &self.slots {
+            let (rule, owner) = self.resolve_slot(slot);
             let origins = owner.origins(rule.name);
             if origins.is_empty() {
                 owner
@@ -1133,8 +1182,7 @@ impl<'g> CompiledGrammar<'g> {
 
     pub(crate) fn lookup(&self) -> RuleLookup<'_, 'g> {
         RuleLookup {
-            rules: &self.rules,
-            sorted_indices: Some(&self.sorted_indices),
+            rules: &self.direct,
             grammar: Some(self),
             trivia_policy: self.trivia_policy,
         }
@@ -1169,7 +1217,6 @@ fn compile_stack_entry<'g>(
 #[derive(Clone, Copy)]
 pub(crate) struct RuleLookup<'a, 'g> {
     rules: &'a [SourceAuthoredRule<'g>],
-    sorted_indices: Option<&'a [usize]>,
     /// Compiled grammar this lookup belongs to. `None` for slice-mode
     /// lookups built from raw rule slices, which do not support
     /// inheritance (`Super`) since there is no parent chain.
@@ -1182,7 +1229,6 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
     pub(crate) fn from_slice(rules: &'a [SourceAuthoredRule<'g>]) -> Self {
         Self {
             rules,
-            sorted_indices: None,
             grammar: None,
             trivia_policy: default_trivia_policy_for_rules(rules),
         }
@@ -1193,23 +1239,9 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
     }
 
     pub(crate) fn rule(self, name: &str) -> Option<&'a SourceAuthoredRule<'g>> {
-        self.rule_with_depth(name).map(|(rule, _)| rule)
-    }
-
-    fn rule_with_depth(self, name: &str) -> Option<(&'a SourceAuthoredRule<'g>, u32)> {
-        if let Some(grammar) = self.grammar {
-            grammar.rule_with_depth(name)
-        } else if let Some(indices) = self.sorted_indices {
-            let position = indices.partition_point(|&idx| self.rules[idx].name < name);
-            indices.get(position).and_then(|&idx| {
-                let rule = &self.rules[idx];
-                (rule.name == name).then_some((rule, 0))
-            })
-        } else {
-            self.rules
-                .iter()
-                .find(|rule| rule.name == name)
-                .map(|rule| (rule, 0))
+        match self.grammar {
+            Some(grammar) => grammar.rule(name),
+            None => self.rules.iter().find(|rule| rule.name == name),
         }
     }
 
@@ -1242,7 +1274,8 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
     /// Bind the name in its authoring grammar. Only local helpers retain
     /// that binding. Ordinary calls dispatch through the composed grammar.
     pub(crate) fn dispatch(self, entry: Self, name: &str) -> Self {
-        if core::ptr::eq(self.rules, entry.rules) || self.rule(name).is_some_and(|rule| !rule.local)
+        if self.memo_scope() == entry.memo_scope()
+            || self.rule(name).is_some_and(|rule| !rule.local)
         {
             entry
         } else {
@@ -1250,29 +1283,21 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
         }
     }
 
-    /// Resolves `name` to its rule definition and the lookup scope
-    /// the rule was authored in. Both `Rule` dispatch and parametric
-    /// `Apply` go through this helper so the "switch active lookup
-    /// to the rule's authoring ancestor" invariant cannot drift
-    /// between call sites.
-    ///
-    /// Panics when [`CompiledGrammar::rule_owner_depths`] records a
-    /// depth that the parent chain cannot satisfy — that would mean
-    /// a kernel invariant was broken at compile time, not that the
-    /// caller passed bad data. Returning `None` is reserved for the
-    /// "name not found" case.
+    /// Looks up the body, authoring scope and compiled left-recursion flag.
+    /// Slice lookups defer the scan until a memo miss needs the body.
     pub(crate) fn resolve_rule(
         self,
         name: &str,
-    ) -> Option<(&'a SourceAuthoredRule<'g>, RuleLookup<'a, 'g>)> {
-        let (rule, depth) = self.rule_with_depth(name)?;
-        if self.grammar.is_none() && rule.definition_kind == RuleDefinitionKind::Subtract {
-            return None;
-        }
-        let active = self
-            .ancestor(depth)
-            .expect("rule_owner_depths invariant: ancestor must exist for any recorded depth");
-        Some((rule, active))
+    ) -> Option<(&'a SourceAuthoredRule<'g>, RuleLookup<'a, 'g>, Option<bool>)> {
+        let Some(grammar) = self.grammar else {
+            // Slice matching has no inherited choice to subtract from.
+            let rule = self.rule(name)?;
+            return (rule.definition_kind != RuleDefinitionKind::Subtract)
+                .then_some((rule, self, None));
+        };
+        let slot = grammar.slots[grammar.slot_index(name)?];
+        let (rule, owner) = grammar.resolve_slot(slot);
+        Some((rule, owner.lookup(), Some(slot.left_recursive)))
     }
 
     pub(crate) fn validate_references(

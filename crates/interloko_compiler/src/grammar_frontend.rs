@@ -2880,7 +2880,7 @@ pub fn base_loko_records() -> GrammarFrontendRecords {
     let compiled = compiled_grammar_for_projected_rules(BASE_LOKO_GRAMMAR_NAME, &rules, None);
     let direct_rules = compiled
         .direct_rules()
-        .into_iter()
+        .iter()
         .map(|rule| GrammarRuleId::new(grammar_id, rule.name))
         .collect();
     let effective_rules =
@@ -2979,7 +2979,7 @@ pub fn derived_host_records() -> GrammarFrontendRecords {
     );
     let derived_direct_rule_ids = derived_compiled
         .direct_rules()
-        .into_iter()
+        .iter()
         .map(|rule| GrammarRuleId::new(derived_grammar_id, rule.name))
         .collect();
     let derived_effective_rules = projected_effective_rules(
@@ -3056,7 +3056,7 @@ fn staged_registry_records(
         );
         let adapter_direct_rule_ids = adapter_compiled
             .direct_rules()
-            .into_iter()
+            .iter()
             .map(|rule| GrammarRuleId::new(grammar_id, rule.name))
             .collect();
         let adapter_effective_rules =
@@ -4585,7 +4585,7 @@ mod tests {
             Some(" 1 + 2\n")
         );
         assert_eq!(
-            rules.rules()[0].expression.to_string(),
+            rules.rule("block").unwrap().expression.to_string(),
             "`begin` until(`end`) `end`"
         );
     }

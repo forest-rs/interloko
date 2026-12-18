@@ -5,6 +5,7 @@
 //! [`parse_grammar_source_with_diagnostics`], [`parse_rule_expression`],
 //! [`parse_grammar_action`], and [`parse_grammar_action_with_bindings`].
 
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
@@ -55,6 +56,18 @@ pub struct ParsedGrammarSource<'g> {
     pub rules: Vec<SourceAuthoredRule<'g>>,
     /// Structural diagnostics from grammar-source parsing.
     pub diagnostics: Vec<GrammarSourceDiagnostic>,
+}
+
+impl<'g> From<ParsedGrammarSource<'g>> for Cow<'g, ParsedGrammarSource<'g>> {
+    fn from(source: ParsedGrammarSource<'g>) -> Self {
+        Self::Owned(source)
+    }
+}
+
+impl<'g> From<&'g ParsedGrammarSource<'g>> for Cow<'g, ParsedGrammarSource<'g>> {
+    fn from(source: &'g ParsedGrammarSource<'g>) -> Self {
+        Self::Borrowed(source)
+    }
 }
 
 /// Parses grammar source and returns rules, diagnostics, and the

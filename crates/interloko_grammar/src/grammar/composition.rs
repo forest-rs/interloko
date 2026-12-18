@@ -16,7 +16,7 @@ pub(crate) struct Origin {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Edit<'g> {
-    pub(super) authored: SourceAuthoredRule<'g>,
+    pub(super) effective: SourceAuthoredRule<'g>,
     pub(super) origins: Vec<Origin>,
     pub(super) error: Option<Code>,
 }
@@ -24,47 +24,41 @@ pub(super) struct Edit<'g> {
 impl<'g> CompiledGrammar<'g> {
     pub(super) fn compose_choice(
         &self,
-        authored: SourceAuthoredRule<'g>,
-        inherited: &SourceAuthoredRule<'g>,
-        depth: u32,
-    ) -> (SourceAuthoredRule<'g>, Edit<'g>) {
-        let parent = self.ancestor(depth).expect("inherited rule owner");
+        authored: &SourceAuthoredRule<'g>,
+        slot: super::RuleSlot<'g>,
+    ) -> Edit<'g> {
+        let (inherited, parent) = self.resolve_slot(slot);
         let old = parent.origins(inherited.name);
-        let mut origins: Vec<_> = (0..inherited.expression.alternatives().len())
-            .map(|index| {
-                let mut origin = old
-                    .get(index)
-                    .copied()
-                    .unwrap_or(Origin { depth: 0, index });
-                origin.depth += depth + 1;
-                origin
-            })
-            .collect();
-        let error = if authored.definition_kind == RuleDefinitionKind::Subtract {
+        let inherited_count = inherited.expression.alternatives().len();
+        let subtracting = authored.definition_kind == RuleDefinitionKind::Subtract;
+        let added = if subtracting {
+            0
+        } else {
+            authored.expression.alternatives().len()
+        };
+        let mut origins = Vec::with_capacity(inherited_count + added);
+        // New origins have depth zero and cannot collide with an inherited
+        // origin. Write the prefix directly, without a temporary list.
+        origins.extend((0..added).map(|index| Origin { depth: 0, index }));
+        origins.extend((0..inherited_count).map(|index| {
+            let mut origin = old
+                .get(index)
+                .copied()
+                .unwrap_or(Origin { depth: 0, index });
+            origin.depth += slot.depth + 1;
+            origin
+        }));
+        let error = if subtracting {
             subtract(&authored.expression, &inherited.expression, &mut origins).err()
         } else {
-            let new = (0..authored.expression.alternatives().len())
-                .map(|index| Origin { depth: 0, index })
-                .collect();
-            ListOp::prepended(new).apply_in_place(&mut origins);
             None
         };
 
-        let mut effective = authored.clone();
-        effective.local |= inherited.local;
-        if effective.trivia == super::TriviaMode::Default {
-            effective.trivia = inherited.trivia;
-        }
-        effective
-            .excluded_text
-            .extend_from_slice(&inherited.excluded_text);
-        // Actions apply only to the alternatives they were authored on.
-        effective.action = None;
         let branches = origins
             .iter()
             .map(|origin| {
                 let source = if origin.depth == 0 {
-                    &authored
+                    authored
                 } else {
                     self.ancestor(origin.depth - 1)
                         .and_then(|grammar| grammar.direct_rule(authored.name))
@@ -73,15 +67,19 @@ impl<'g> CompiledGrammar<'g> {
                 branch(&source.expression, origin.index)
             })
             .collect();
-        effective.expression = RuleExpression::Choice(branches);
-        (
+        let mut effective = authored.effective_choice(branches);
+        effective
+            .excluded_text
+            .extend_from_slice(&inherited.excluded_text);
+        if effective.trivia == super::TriviaMode::Default {
+            effective.trivia = inherited.trivia;
+        }
+        effective.local |= inherited.local;
+        Edit {
             effective,
-            Edit {
-                authored,
-                origins,
-                error,
-            },
-        )
+            origins,
+            error,
+        }
     }
 }
 

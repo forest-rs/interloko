@@ -585,7 +585,7 @@ pub fn interpret_region_recovering<'g, 's>(
             source_offset,
         ))
     };
-    let Some((rule, lookup)) = entry.resolve_rule(root_rule) else {
+    let Some((rule, lookup, _)) = entry.resolve_rule(root_rule) else {
         return fallback();
     };
     if !rule.params.is_empty() || !rule.excluded_text.is_empty() {
@@ -836,7 +836,7 @@ fn interpret_rule<'g>(
 ) -> Result<NodeId, ParseFailure<'g>> {
     context.metrics.rule_attempts = context.metrics.rule_attempts.saturating_add(1);
     let in_trivia = context.in_trivia();
-    if let Some((rule, active)) = lookup.resolve_rule(name) {
+    if let Some((rule, active, left_recursive)) = lookup.resolve_rule(name) {
         if !rule.params.is_empty() {
             return Err(context.expected_at_source(
                 position,
@@ -876,7 +876,7 @@ fn interpret_rule<'g>(
         // character failed is not what the source was expected to hold.
         let token = matches!(rule.trivia, TriviaMode::Raw);
         context.lookahead_depth += usize::from(token);
-        let result = interpret_rule_definition(context, active, rule, name, position);
+        let result = interpret_rule_definition(context, active, rule, left_recursive, position);
         context.lookahead_depth -= usize::from(token);
         context.active_rules.pop();
         context.memo.insert(position, key, result.clone());
@@ -903,8 +903,7 @@ fn interpret_rule<'g>(
     result
 }
 
-/// Runs `rule`'s body using `lookup` for inner rule references and
-/// `name` as the label on the produced node.
+/// Runs `rule`'s body using `lookup` for inner rule references.
 ///
 /// The authoring lookup binds local helpers and explicit `super` calls.
 /// Ordinary calls use the entry grammar held by the parse context.
@@ -912,16 +911,17 @@ fn interpret_rule_definition<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     lookup: RuleLookup<'_, 'g>,
     rule: &SourceAuthoredRule<'g>,
-    name: &'g str,
+    left_recursive: Option<bool>,
     position: usize,
 ) -> Result<NodeId, ParseFailure<'g>> {
+    let name = rule.name;
     let raw = matches!(rule.trivia, TriviaMode::Raw) || context.in_trivia();
     let start = if raw {
         position
     } else {
         context.skip_trivia(position)
     };
-    if has_direct_left_recursion(rule) {
+    if left_recursive.unwrap_or_else(|| has_direct_left_recursion(rule)) {
         let node = interpret_left_recursive_choice(
             context,
             lookup,
@@ -1574,7 +1574,7 @@ fn interpret_application<'g>(
     let RuleExpression::Apply { rule, args } = expression else {
         unreachable!("expression dispatched to the matching interpreter");
     };
-    let Some((target, active)) = lookup
+    let Some((target, active, _)) = lookup
         .dispatch(context.root_lookup, rule)
         .resolve_rule(rule)
     else {
