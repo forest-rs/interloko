@@ -132,6 +132,10 @@ pub enum TokenKind {
     LBracket = 42,
     /// `]`.
     RBracket = 43,
+    /// `{`.
+    LBrace = 74,
+    /// `}`.
+    RBrace = 75,
     /// `,`.
     Comma = 14,
     /// `+`.
@@ -275,6 +279,8 @@ impl TokenKind {
             | Self::RParen
             | Self::LBracket
             | Self::RBracket
+            | Self::LBrace
+            | Self::RBrace
             | Self::Comma
             | Self::Tilde
             | Self::Backslash
@@ -840,6 +846,14 @@ pub fn lex(source: &str) -> Vec<Token> {
                 pos += 1;
                 TokenKind::RBracket
             }
+            b'{' => {
+                pos += 1;
+                TokenKind::LBrace
+            }
+            b'}' => {
+                pos += 1;
+                TokenKind::RBrace
+            }
             b',' => {
                 pos += 1;
                 TokenKind::Comma
@@ -1209,6 +1223,21 @@ mod tests {
         );
         assert_eq!(tokens[0].kind, TokenKind::Define);
         assert_eq!(tokens[2].kind, TokenKind::Function);
+    }
+
+    #[test]
+    fn braces_are_delimiters_outside_strings_and_comments() {
+        use TokenKind::*;
+        let source = r#"{ "}" } // {"#;
+        let tokens = lex(source);
+        assert!(
+            tokens
+                .iter()
+                .filter(|t| !t.kind.is_trivia())
+                .map(|t| t.kind)
+                .eq([LBrace, String, RBrace])
+        );
+        assert_eq!(tokens.last().unwrap().kind, Comment);
     }
 
     #[test]
