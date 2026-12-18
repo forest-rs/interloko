@@ -1404,6 +1404,24 @@ pub trait GrammarEnvironmentProvider: Sync {
     /// Projected grammar records for this environment.
     fn records(&self) -> GrammarFrontendRecords;
 
+    /// Prepares the parser and its inspection records for a source file.
+    ///
+    /// The default preserves the parser selected by the environment slug.
+    /// Providers that compose layers can project the same compiled stack
+    /// they return for matching. Both products must describe the same rules.
+    fn prepare(
+        &self,
+    ) -> (
+        interloko_grammar::CompiledGrammar<'static>,
+        GrammarFrontendRecords,
+    ) {
+        let records = self.records();
+        (
+            compile_grammar_for_environment(&records.environment.slug),
+            records,
+        )
+    }
+
     /// Whether this environment scans source for staged grammar regions.
     fn discovers_staged_regions(&self) -> bool {
         false
@@ -1608,7 +1626,7 @@ impl GrammarFrontendRegistry {
     }
 
     fn staged_records(&self, adapter_names: &[&str]) -> GrammarFrontendRecords {
-        staged_registry_records(adapter_names, self)
+        prepare_staged_grammar(adapter_names, self).1
     }
 }
 
@@ -1658,10 +1676,14 @@ pub fn parse_file_with_registry(
         {
             return report;
         }
-        return parse_file_with_records(source_file, source, provider.records());
+        return parse_file_with_records(source_file, source, provider.prepare());
     }
 
-    let mut report = parse_file_with_records(source_file, source, base_loko_records());
+    let mut report = parse_file_with_records(
+        source_file,
+        source,
+        BASE_LOKO_ENVIRONMENT_PROVIDER.prepare(),
+    );
     push_report_diagnostic(
         &mut report,
         unknown_environment_diagnostic(Span::new(0, 0), environment.as_str(), registry),
@@ -1719,9 +1741,8 @@ fn compile_grammar_for_environment(environment_slug: &str) -> interpreter::Compi
 fn parse_file_with_records(
     source_file: SourceFileId,
     source: &str,
-    records: GrammarFrontendRecords,
+    (grammar, records): (interpreter::CompiledGrammar, GrammarFrontendRecords),
 ) -> GrammarParseReport {
-    let grammar = compile_grammar_for_environment(&records.environment.slug);
     let base_parse = base_loko_primary::parse_file(&grammar, source_file, source);
     let parse_metrics = base_parse.metrics;
     let syntax = base_parse.syntax;
@@ -1763,19 +1784,17 @@ fn parse_file_with_records(
         diagnostic_count: syntax.diagnostics.len(),
         parse_metrics,
     };
-    let active_effective_rules = records
-        .effective_rules
-        .iter()
-        .filter(|rule| rule.grammar == active_grammar)
-        .cloned()
-        .collect::<Vec<_>>();
-    let applications = rule_applications(&active_effective_rules, &activation, &syntax.root);
-    let provenance_rules = rule_provenance(&active_effective_rules, &applications);
+    let rules = &records.effective_rules;
+    let applications = rule_applications(rules, &activation, &syntax.root);
+    let provenance_rules = rule_provenance(
+        rules.iter().filter(|rule| rule.grammar == active_grammar),
+        &applications,
+    );
     let grammar_diagnostics = grammar_diagnostic_facts(
         source,
         &syntax.diagnostics,
         &activation,
-        &active_effective_rules,
+        rules,
         &applications,
     );
     let grammar_stack = GrammarStack {
@@ -2079,7 +2098,11 @@ fn parse_staged_file(
     let discovery = discover_staged_regions(source, registry);
     if discovery.regions.is_empty() {
         if !discovery.diagnostics.is_empty() {
-            let mut report = parse_file_with_records(source_file, source, base_loko_records());
+            let mut report = parse_file_with_records(
+                source_file,
+                source,
+                BASE_LOKO_ENVIRONMENT_PROVIDER.prepare(),
+            );
             report.diagnostics.extend(discovery.diagnostics);
             if let Some(activation) = report.activations.first() {
                 report.grammar_diagnostics = grammar_diagnostic_facts(
@@ -2096,7 +2119,7 @@ fn parse_staged_file(
         return None;
     }
     let adapter_names = staged_adapter_names(&discovery.regions);
-    let records = registry.staged_records(&adapter_names);
+    let (staged_grammar, records) = prepare_staged_grammar(&adapter_names, registry);
     let base_grammar = GrammarId::new(BASE_LOKO_GRAMMAR_NAME);
     let base_root_rule =
         effective_rule_id_by_name(&records.effective_rules, base_grammar, "source-file")
@@ -2212,16 +2235,15 @@ fn parse_staged_file(
     }
 
     let parser_source = source_with_staged_regions_blanked(source, &discovery.regions);
-    let staged_grammar = interpreter::compile_base_loko_grammar();
     let base_parse = base_loko_primary::parse_file(&staged_grammar, source_file, &parser_source);
     let parse_metrics = base_parse.metrics;
     let mut syntax = base_parse.syntax;
     let parse_tree = base_parse.parse_tree;
     syntax.diagnostics.extend(diagnostics);
 
-    let active_effective_rules = records.effective_rules.to_vec();
-    let applications = rule_applications(&active_effective_rules, &activations[0], &syntax.root);
-    let mut provenance_rules = rule_provenance(&active_effective_rules, &applications);
+    let rules = &records.effective_rules;
+    let applications = rule_applications(rules, &activations[0], &syntax.root);
+    let mut provenance_rules = rule_provenance(rules.iter(), &applications);
     for (grammar, rule_name, count) in staged_rule_counts {
         add_staged_rule_count(
             &mut provenance_rules,
@@ -2249,7 +2271,7 @@ fn parse_staged_file(
         source,
         &syntax.diagnostics,
         diagnostic_activation,
-        &active_effective_rules,
+        rules,
         &applications,
     );
     let frontend_parse = FrontendParseArtifact {
@@ -2415,7 +2437,13 @@ impl GrammarEnvironmentProvider for BaseLokoEnvironmentProvider {
     }
 
     fn records(&self) -> GrammarFrontendRecords {
-        base_loko_records()
+        self.prepare().1
+    }
+
+    fn prepare(&self) -> (interpreter::CompiledGrammar, GrammarFrontendRecords) {
+        let grammar = interpreter::compile_base_loko_grammar();
+        let records = loko_records(&grammar, self.environment_name());
+        (grammar, records)
     }
 
     fn discovers_staged_regions(&self) -> bool {
@@ -2433,7 +2461,13 @@ impl GrammarEnvironmentProvider for DerivedHostEnvironmentProvider {
     }
 
     fn records(&self) -> GrammarFrontendRecords {
-        derived_host_records()
+        self.prepare().1
+    }
+
+    fn prepare(&self) -> (interpreter::CompiledGrammar, GrammarFrontendRecords) {
+        let grammar = interpreter::compile_derived_host_grammar();
+        let records = loko_records(&grammar, self.environment_name());
+        (grammar, records)
     }
 }
 
@@ -2871,147 +2905,91 @@ fn usize_to_source_i64(value: usize) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-/// Returns the projected base Loko grammar records without parsing source.
+/// Returns the grammar records for the source that drives the base Loko parser.
 #[must_use]
 pub fn base_loko_records() -> GrammarFrontendRecords {
-    let environment_id = LanguageEnvironmentId::new(BASE_LOKO_ENVIRONMENT_NAME);
-    let grammar_id = GrammarId::new(BASE_LOKO_GRAMMAR_NAME);
-    let rules = base_loko_rules(grammar_id, BASE_LOKO_ENVIRONMENT_SLUG);
-    let compiled = compiled_grammar_for_projected_rules(BASE_LOKO_GRAMMAR_NAME, &rules, None);
-    let direct_rules = compiled
-        .direct_rules()
-        .iter()
-        .map(|rule| GrammarRuleId::new(grammar_id, rule.name))
-        .collect();
-    let effective_rules =
-        projected_effective_rules(&compiled, grammar_id, BASE_LOKO_ENVIRONMENT_SLUG);
-    let effective_rule_ids = effective_rules.iter().map(|rule| rule.id).collect();
-    let grammar = Grammar {
-        id: grammar_id,
-        slug: BASE_LOKO_ENVIRONMENT_SLUG.to_string(),
-        name: BASE_LOKO_GRAMMAR_NAME.to_string(),
-        extends: Vec::new(),
-        direct_rules,
-        effective_rules: effective_rule_ids,
-    };
-    let environment = LanguageEnvironment {
-        id: environment_id,
-        slug: BASE_LOKO_ENVIRONMENT_SLUG.to_string(),
-        name: BASE_LOKO_ENVIRONMENT_NAME.to_string(),
-        grammar_stack: vec![grammar_id],
-    };
-    GrammarFrontendRecords {
-        environment,
-        active_grammar: grammar_id,
-        grammars: vec![grammar],
-        rules,
-        effective_rules,
+    BASE_LOKO_ENVIRONMENT_PROVIDER.prepare().1
+}
+
+/// Returns the trusted host grammar stack, including the sources of inherited rules.
+#[must_use]
+pub fn derived_host_records() -> GrammarFrontendRecords {
+    DERIVED_HOST_ENVIRONMENT_PROVIDER.prepare().1
+}
+
+// A grammar header supplies a slug. Existing reflection clients use stable
+// display names for identity, including when a layer is viewed via a child.
+fn loko_grammar_name(name: &str) -> &str {
+    match name {
+        BASE_LOKO_ENVIRONMENT_SLUG => BASE_LOKO_GRAMMAR_NAME,
+        DERIVED_HOST_ENVIRONMENT_SLUG => DERIVED_HOST_GRAMMAR_NAME,
+        _ => name,
     }
 }
 
-/// Slug used by `derived_host.grammar`'s `grammar` header.
-const DERIVED_HOST_GRAMMAR_HEADER_NAME: &str = "derived-host";
-/// Slug used in `derived_host.grammar`'s `extends` clause.
-const DERIVED_HOST_PARENT_HEADER_NAME: &str = "base-loko";
+fn loko_records(
+    grammar: &interpreter::CompiledGrammar,
+    environment_name: &str,
+) -> GrammarFrontendRecords {
+    let slug = grammar.name().expect("named Loko grammar");
+    let mut grammars = Vec::new();
+    let mut rules = Vec::new();
+    let mut effective_rules = Vec::new();
+    let mut grammar_stack = Vec::new();
 
-/// Returns the trusted host-derived grammar records without parsing source.
-///
-/// The grammar source lives in `derived_host.grammar` (loaded via
-/// `interpreter::DERIVED_HOST_GRAMMAR_SOURCE`). Direct and effective rule
-/// resolution delegates to [`interloko_grammar::CompiledGrammar`].
-#[must_use]
-pub fn derived_host_records() -> GrammarFrontendRecords {
-    let parsed =
-        interloko_grammar::parse_grammar_source_full(interpreter::DERIVED_HOST_GRAMMAR_SOURCE);
-    assert!(
-        parsed.diagnostics.is_empty(),
-        "derived_host.grammar produced source diagnostics: {:?}",
-        parsed.diagnostics,
-    );
-    assert_eq!(
-        parsed.header.name,
-        Some(DERIVED_HOST_GRAMMAR_HEADER_NAME),
-        "derived_host.grammar must declare `grammar derived-host`",
-    );
-    assert_eq!(
-        parsed.header.extends,
-        Some(DERIVED_HOST_PARENT_HEADER_NAME),
-        "derived_host.grammar must declare `extends base-loko`",
-    );
-
-    let base_environment = base_loko_records();
-    let base_grammar_id = GrammarId::new(BASE_LOKO_GRAMMAR_NAME);
-    let derived_environment_id = LanguageEnvironmentId::new(DERIVED_HOST_ENVIRONMENT_NAME);
-    let derived_grammar_id = GrammarId::new(DERIVED_HOST_GRAMMAR_NAME);
-    let mut rules = base_environment.rules;
-    let base_compiled = compiled_grammar_for_projected_rules(BASE_LOKO_GRAMMAR_NAME, &rules, None);
-    let derived_direct_rules: Vec<GrammarRule> = parsed
-        .rules
-        .into_iter()
-        .map(|rule| {
-            let location = format!("resource:grammars/derived_host.grammar/{}", rule.name);
-            GrammarRule {
-                id: GrammarRuleId::new(derived_grammar_id, rule.name),
-                grammar: derived_grammar_id,
-                grammar_slug: DERIVED_HOST_ENVIRONMENT_SLUG.to_string(),
+    for layer in grammar.inheritance_chain() {
+        let layer_slug = layer.name().expect("named Loko layer");
+        let name = loko_grammar_name(layer_slug);
+        let id = GrammarId::new(name);
+        let file = layer_slug.replace('-', "_");
+        let mut direct_rules = Vec::with_capacity(layer.direct_rules().len());
+        for rule in layer.direct_rules() {
+            let rule_id = GrammarRuleId::new(id, rule.name);
+            let location = format!("resource:grammars/{file}.grammar/{}", rule.name);
+            let expression_data = grammar_rule_expression_data_from_expr(
+                rule.name,
+                &rule.expression,
+                &rule.annotations,
+                Some(layer),
+                &location,
+            );
+            direct_rules.push(rule_id);
+            rules.push(GrammarRule {
+                id: rule_id,
+                grammar: id,
+                grammar_slug: layer_slug.to_string(),
                 name: rule.name.to_string(),
-                expression_data: grammar_rule_expression_data_from_expr(
-                    rule.name,
-                    &rule.expression,
-                    &rule.annotations,
-                    None,
-                    &location,
-                ),
-                expression: rule.expression,
-                action: rule.action,
+                expression_data,
+                expression: rule.expression.clone(),
+                action: rule.action.clone(),
                 projection: GrammarProjection {
                     origin: ProjectionOrigin::SourceAuthored,
                     location,
                     source_span: Some(rule.source_span.into()),
                 },
-            }
-        })
-        .collect();
-    let derived_compiled = compiled_grammar_for_projected_rules(
-        DERIVED_HOST_GRAMMAR_NAME,
-        &derived_direct_rules,
-        Some(&base_compiled),
-    );
-    let derived_direct_rule_ids = derived_compiled
-        .direct_rules()
-        .iter()
-        .map(|rule| GrammarRuleId::new(derived_grammar_id, rule.name))
-        .collect();
-    let derived_effective_rules = projected_effective_rules(
-        &derived_compiled,
-        derived_grammar_id,
-        DERIVED_HOST_ENVIRONMENT_SLUG,
-    );
-    let derived_effective_rule_ids = derived_effective_rules
-        .iter()
-        .map(|rule| rule.id)
-        .collect::<Vec<_>>();
-    rules.extend(derived_direct_rules);
-    let mut grammars = base_environment.grammars;
-    grammars.push(Grammar {
-        id: derived_grammar_id,
-        slug: DERIVED_HOST_ENVIRONMENT_SLUG.to_string(),
-        name: DERIVED_HOST_GRAMMAR_NAME.to_string(),
-        extends: vec![base_grammar_id],
-        direct_rules: derived_direct_rule_ids,
-        effective_rules: derived_effective_rule_ids,
-    });
-    let mut effective_rules = base_environment.effective_rules;
-    effective_rules.extend(derived_effective_rules);
-    let environment = LanguageEnvironment {
-        id: derived_environment_id,
-        slug: DERIVED_HOST_ENVIRONMENT_SLUG.to_string(),
-        name: DERIVED_HOST_ENVIRONMENT_NAME.to_string(),
-        grammar_stack: vec![base_grammar_id, derived_grammar_id],
-    };
+            });
+        }
+
+        let effective = projected_effective_rules(layer, id, layer_slug);
+        grammars.push(Grammar {
+            id,
+            slug: layer_slug.to_string(),
+            name: name.to_string(),
+            extends: grammar_stack.last().copied().into_iter().collect(),
+            direct_rules,
+            effective_rules: effective.iter().map(|rule| rule.id).collect(),
+        });
+        grammar_stack.push(id);
+        effective_rules.extend(effective);
+    }
     GrammarFrontendRecords {
-        environment,
-        active_grammar: derived_grammar_id,
+        environment: LanguageEnvironment {
+            id: LanguageEnvironmentId::new(environment_name),
+            slug: slug.to_string(),
+            name: environment_name.to_string(),
+            grammar_stack,
+        },
+        active_grammar: GrammarId::new(loko_grammar_name(slug)),
         grammars,
         rules,
         effective_rules,
@@ -3024,15 +3002,13 @@ pub fn staged_calculator_records() -> GrammarFrontendRecords {
     GrammarFrontendRegistry::builtin().staged_records(&[CALCULATOR_GRAMMAR_SLUG])
 }
 
-fn staged_registry_records(
+fn prepare_staged_grammar(
     adapter_names: &[&str],
     registry: &GrammarFrontendRegistry,
-) -> GrammarFrontendRecords {
-    let base_environment = base_loko_records();
-    let base_grammar_id = GrammarId::new(BASE_LOKO_GRAMMAR_NAME);
+) -> (interpreter::CompiledGrammar, GrammarFrontendRecords) {
+    let (base_compiled, base_environment) = BASE_LOKO_ENVIRONMENT_PROVIDER.prepare();
+    let base_grammar_id = base_environment.active_grammar;
     let base_rules = base_environment.rules;
-    let base_compiled =
-        compiled_grammar_for_projected_rules(BASE_LOKO_GRAMMAR_NAME, &base_rules, None);
     let mut grammars = base_environment.grammars;
     let mut effective_rules = base_environment.effective_rules;
     let mut grammar_stack = vec![base_grammar_id];
@@ -3049,11 +3025,8 @@ fn staged_registry_records(
             continue;
         }
         let adapter_rules = adapter.direct_rules(grammar_id);
-        let adapter_compiled = compiled_grammar_for_projected_rules(
-            adapter.grammar_name(),
-            &adapter_rules,
-            Some(&base_compiled),
-        );
+        let adapter_compiled =
+            compiled_adapter_grammar(adapter.grammar_name(), &adapter_rules, &base_compiled);
         let adapter_direct_rule_ids = adapter_compiled
             .direct_rules()
             .iter()
@@ -3088,13 +3061,14 @@ fn staged_registry_records(
         name: STAGED_LOKO_ENVIRONMENT_NAME.to_string(),
         grammar_stack,
     };
-    GrammarFrontendRecords {
+    let records = GrammarFrontendRecords {
         environment,
         active_grammar,
         grammars,
         rules,
         effective_rules,
-    }
+    };
+    (base_compiled, records)
 }
 
 /// Projected grammar frontend records.
@@ -3112,565 +3086,18 @@ pub struct GrammarFrontendRecords {
     pub effective_rules: Vec<EffectiveGrammarRule>,
 }
 
-fn base_loko_rules(grammar: GrammarId, grammar_slug: &str) -> Vec<GrammarRule> {
-    const RULES: &[(&str, &str, &str)] = &[
-        ("source-file", "definition*", "syntax.rs:Parser::parse"),
-        (
-            "definition",
-            "class-definition | function-definition | generic-definition | method-definition | constant-definition",
-            "syntax.rs:Parser::parse",
-        ),
-        (
-            "class-definition",
-            "`define` class-adjective* `class` type-definition-name superclass? slot-declaration* `end`",
-            "syntax.rs:Parser::parse_class",
-        ),
-        (
-            "class-adjective",
-            "`sealed` | `open` | `abstract` | `concrete`",
-            "ast.rs:Lowering::lower_class",
-        ),
-        (
-            "type-definition-name",
-            "type-name",
-            "base_loko_primary::BaseLokoCstBuilder::build_class",
-        ),
-        (
-            "superclass-type",
-            "type-name",
-            "base_loko_primary::BaseLokoCstBuilder::build_class",
-        ),
-        (
-            "slot-declaration",
-            "(`slot` | `constant slot`) slot-name type-annotation? slot-init? slot-option* `;`?",
-            "syntax.rs:Parser::parse_slot_decl",
-        ),
-        (
-            "slot-init",
-            "`=` expression",
-            "base_loko_primary::BaseLokoCstBuilder::build_slot",
-        ),
-        (
-            "slot-name",
-            "name",
-            "base_loko_primary::BaseLokoCstBuilder::build_slot",
-        ),
-        (
-            "slot-option",
-            "init-value-option | init-function-option | init-keyword-option | required-init-keyword-option | extension-slot-option",
-            "syntax.rs:Parser::parse_slot_option",
-        ),
-        (
-            "init-function-option",
-            "`init-function` `:` expression",
-            "base_loko_primary::BaseLokoCstBuilder::build_slot_option",
-        ),
-        (
-            "slot-keyword",
-            "name `:`",
-            "base_loko_primary::BaseLokoCstBuilder::build_slot_option",
-        ),
-        (
-            "generic-definition",
-            "`define` generic-adjective* `generic` value-definition-name parameter-list result-annotation? `;`?",
-            "syntax.rs:Parser::parse_generic",
-        ),
-        (
-            "generic-adjective",
-            "`sealed` | `open` | `strict`",
-            "ast.rs:Lowering::lower_generic",
-        ),
-        (
-            "definition-adjective",
-            "`strict`",
-            "ast.rs:Lowering::adjectives",
-        ),
-        (
-            "method-definition",
-            "`define` definition-adjective* `method` value-definition-name parameter-list result-annotation? body `end`",
-            "syntax.rs:Parser::parse_method",
-        ),
-        (
-            "function-definition",
-            "`define` definition-adjective* `function` value-definition-name parameter-list result-annotation? body `end`",
-            "syntax.rs:Parser::parse_function",
-        ),
-        (
-            "constant-definition",
-            "`define` definition-adjective* `constant` value-definition-name type-annotation? `=` expression `;`",
-            "base_loko_primary::BaseLokoCstBuilder::build_constant",
-        ),
-        (
-            "value-definition-name",
-            "name",
-            "base_loko_primary::BaseLokoCstBuilder::build_definition",
-        ),
-        (
-            "parameter-list",
-            "parameter-tail | trailing-list-of<parameter, `,`> parameter-tail?",
-            "syntax.rs:Parser::parse_parameter_list",
-        ),
-        (
-            "parameter-tail",
-            "rest-parameter (`,` keyword-parameters)? | keyword-parameters",
-            "base_loko_primary::BaseLokoCstBuilder::build_parameter_list",
-        ),
-        (
-            "rest-parameter",
-            "`#rest` parameter-name type-annotation?",
-            "base_loko_primary::BaseLokoCstBuilder::build_parameter_list",
-        ),
-        (
-            "keyword-parameters",
-            "`#key` trailing-list-of<keyword-parameter, `,`>",
-            "base_loko_primary::BaseLokoCstBuilder::build_parameter_list",
-        ),
-        (
-            "keyword-parameter",
-            "keyword-parameter-name type-annotation? keyword-default?",
-            "base_loko_primary::BaseLokoCstBuilder::build_keyword_parameter",
-        ),
-        (
-            "keyword-parameter-name",
-            "name",
-            "base_loko_primary::BaseLokoCstBuilder::build_keyword_parameter",
-        ),
-        (
-            "keyword-default",
-            "`=` expression",
-            "base_loko_primary::BaseLokoCstBuilder::build_keyword_parameter",
-        ),
-        (
-            "parameter-name",
-            "name",
-            "base_loko_primary::BaseLokoCstBuilder::build_parameter_list",
-        ),
-        (
-            "annotation-type",
-            "type-name",
-            "base_loko_primary::BaseLokoCstBuilder::collect_annotation_type_roles",
-        ),
-        (
-            "class-object-annotation-type",
-            "`class` annotation-type",
-            "base_loko_primary::BaseLokoCstBuilder::collect_annotation_type_roles",
-        ),
-        (
-            "local-statement",
-            "`local` list-of<local-method, `,`> `;`",
-            "base_loko_primary::BaseLokoCstBuilder::build_local",
-        ),
-        (
-            "local-method",
-            "`method` value-definition-name `(` parameter-list? `)` result-annotation? body `end`",
-            "base_loko_primary::BaseLokoCstBuilder::build_local",
-        ),
-        (
-            "body",
-            "body-statement* expression?",
-            "base_loko_primary::BaseLokoCstBuilder::build_body",
-        ),
-        (
-            "body-statement",
-            "let-statement | expression-statement",
-            "base_loko_primary::BaseLokoCstBuilder::build_body",
-        ),
-        (
-            "expression-statement",
-            "expression `;` !case-label",
-            "base_loko_primary::BaseLokoCstBuilder::build_expression_statement",
-        ),
-        (
-            "let-statement",
-            "`let` let-binding `=` expression `;`",
-            "syntax.rs:Parser::parse_let",
-        ),
-        (
-            "let-binding",
-            "let-name-binding | let-values-binding",
-            "syntax.rs:Parser::parse_let",
-        ),
-        (
-            "let-name-binding",
-            "let-name type-annotation?",
-            "syntax.rs:Parser::parse_let",
-        ),
-        (
-            "let-name",
-            "name",
-            "base_loko_primary::BaseLokoCstBuilder::build_let",
-        ),
-        (
-            "let-values-binding",
-            "`(` trailing-list-of<let-name-binding, `,`> `)`",
-            "syntax.rs:Parser::parse_let",
-        ),
-        (
-            "expression",
-            "assignment-expression",
-            "syntax.rs:Parser::parse_expr",
-        ),
-        (
-            "handle-expression",
-            "`handle` body `with` restart-clause `end`",
-            "syntax.rs:Parser::parse_handle",
-        ),
-        (
-            "restart-clause",
-            "`restart` (restart-name type-annotation | restart-condition-type) restart-guard? body",
-            "syntax.rs:Parser::parse_restart_clause",
-        ),
-        (
-            "restart-guard",
-            "`when` expression `=>`",
-            "base_loko_primary::BaseLokoCstBuilder::build_restart",
-        ),
-        (
-            "restart-name",
-            "name",
-            "base_loko_primary::BaseLokoCstBuilder::build_restart",
-        ),
-        (
-            "restart-condition-type",
-            "type-name",
-            "base_loko_primary::BaseLokoCstBuilder::build_restart",
-        ),
-        (
-            "block-expression",
-            "`block` `(` block-exit-name? `)` body cleanup-clause? exception-clause? `end`",
-            "base_loko_primary::BaseLokoCstBuilder::build_block",
-        ),
-        (
-            "begin-expression",
-            "`begin` body `end`",
-            "base_loko_primary::BaseLokoCstBuilder::build_expr",
-        ),
-        (
-            "block-exit-name",
-            "name",
-            "base_loko_primary::BaseLokoCstBuilder::build_block",
-        ),
-        (
-            "cleanup-clause",
-            "`cleanup` body",
-            "base_loko_primary::BaseLokoCstBuilder::build_block",
-        ),
-        (
-            "exception-clause",
-            "`exception` `(` (restart-name type-annotation | restart-condition-type) `)` body",
-            "base_loko_primary::BaseLokoCstBuilder::build_restart",
-        ),
-        (
-            "while-expression",
-            "`while` `(` expression `)` body `end`",
-            "base_loko_primary::BaseLokoCstBuilder::build_loop",
-        ),
-        (
-            "until-expression",
-            "`until` `(` expression `)` body `end`",
-            "base_loko_primary::BaseLokoCstBuilder::build_loop",
-        ),
-        (
-            "for-expression",
-            "`for` `(` trailing-list-of<for-clause, `,`> `)` body `end`",
-            "base_loko_primary::BaseLokoCstBuilder::build_for",
-        ),
-        (
-            "for-clause",
-            "collection-for-clause | numeric-for-clause",
-            "base_loko_primary::BaseLokoCstBuilder::build_for",
-        ),
-        (
-            "collection-for-clause",
-            "let-name-binding `in` expression",
-            "base_loko_primary::BaseLokoCstBuilder::build_for",
-        ),
-        (
-            "numeric-for-clause",
-            "let-name-binding `from` expression for-bound? for-step?",
-            "base_loko_primary::BaseLokoCstBuilder::build_for",
-        ),
-        (
-            "for-bound",
-            "for-bound-word expression",
-            "base_loko_primary::BaseLokoCstBuilder::build_for",
-        ),
-        (
-            "for-bound-word",
-            "`to` | `below` | `above`",
-            "base_loko_primary::BaseLokoCstBuilder::build_for",
-        ),
-        (
-            "for-step",
-            "`by` expression",
-            "base_loko_primary::BaseLokoCstBuilder::build_for",
-        ),
-        (
-            "if-expression",
-            "`if` `(` expression `)` body elseif-clause* else-clause? `end`",
-            "base_loko_primary::BaseLokoCstBuilder::build_if",
-        ),
-        (
-            "elseif-clause",
-            "`elseif` `(` expression `)` body",
-            "base_loko_primary::BaseLokoCstBuilder::build_if",
-        ),
-        (
-            "else-clause",
-            "`else` body",
-            "base_loko_primary::BaseLokoCstBuilder::build_if",
-        ),
-        (
-            "unless-expression",
-            "`unless` `(` expression `)` body `end`",
-            "base_loko_primary::BaseLokoCstBuilder::build_unless",
-        ),
-        (
-            "case-expression",
-            "`case` case-clause* otherwise-clause? `end`",
-            "base_loko_primary::BaseLokoCstBuilder::build_case",
-        ),
-        (
-            "case-clause",
-            "expression `=>` body case-clause-end",
-            "base_loko_primary::BaseLokoCstBuilder::build_case",
-        ),
-        (
-            "case-clause-end",
-            "`;` | &`end`",
-            "base_loko_primary::BaseLokoCstBuilder::build_case",
-        ),
-        (
-            "case-label",
-            "list-of<expression, `,`> `=>` | `otherwise` `=>`",
-            "base_loko_primary::BaseLokoCstBuilder::build_expression_statement",
-        ),
-        (
-            "otherwise-clause",
-            "`otherwise` `=>` body `;`?",
-            "base_loko_primary::BaseLokoCstBuilder::build_case",
-        ),
-        (
-            "select-expression",
-            "`select` `(` expression select-test? `)` select-clause* otherwise-clause? `end`",
-            "base_loko_primary::BaseLokoCstBuilder::build_select",
-        ),
-        (
-            "select-test",
-            "`by` expression",
-            "base_loko_primary::BaseLokoCstBuilder::build_select",
-        ),
-        (
-            "select-clause",
-            "list-of<expression, `,`> `=>` body case-clause-end",
-            "base_loko_primary::BaseLokoCstBuilder::build_select",
-        ),
-        (
-            "assignment-expression",
-            "assignment-target `:=` expression | logical-expression",
-            "syntax.rs:Parser::parse_assignment",
-        ),
-        (
-            "logical-expression",
-            "comparison-expression (logical-op comparison-expression)*",
-            "base_loko_primary::BaseLokoCstBuilder::build_logical",
-        ),
-        (
-            "logical-op",
-            "`&` | `|`",
-            "base_loko_primary::BaseLokoCstBuilder::build_logical",
-        ),
-        (
-            "assignment-target",
-            "postfix-expression",
-            "syntax.rs:Parser::parse_assignment",
-        ),
-        (
-            "comparison-expression",
-            "additive-expression comparison-op additive-expression?",
-            "syntax.rs:Parser::parse_compare",
-        ),
-        (
-            "additive-expression",
-            "multiplicative-expression ((`+%` | `-%` | `+` | `-`) multiplicative-expression)*",
-            "syntax.rs:Parser::parse_add",
-        ),
-        (
-            "multiplicative-expression",
-            "power-expression ((`*%` | `*` | `/`) power-expression)*",
-            "syntax.rs:Parser::parse_mul",
-        ),
-        (
-            "power-expression",
-            "unary-expression (`^` power-expression)?",
-            "base_loko_primary::BaseLokoCstBuilder::build_power",
-        ),
-        (
-            "unary-expression",
-            "`-` unary-expression | `~` unary-expression | postfix-expression",
-            "syntax.rs:Parser::parse_unary",
-        ),
-        (
-            "postfix-expression",
-            "primary-expression (`.` member-name | index-access | call-arguments)*",
-            "syntax.rs:Parser::parse_postfix",
-        ),
-        (
-            "member-name",
-            "name",
-            "base_loko_primary::BaseLokoCstBuilder::build_postfix",
-        ),
-        (
-            "index-access",
-            "`[` expression `]`",
-            "base_loko_primary::BaseLokoCstBuilder::build_postfix",
-        ),
-        (
-            "call-arguments",
-            "`(` argument-list? `)`",
-            "base_loko_primary::BaseLokoCstBuilder::build_postfix",
-        ),
-        (
-            "statement",
-            "handle-expression | block-expression | begin-expression | while-expression | until-expression | for-expression | if-expression | unless-expression | case-expression | select-expression",
-            "base_loko_primary::BaseLokoCstBuilder::build_expr",
-        ),
-        (
-            "primary-expression",
-            "statement | method-expression | vector-expression | parenthesized-expression | call-expression | keyword-symbol | bool-literal | string-literal | character-literal | symbol-literal | number-literal | type-expression | operator-name | name-expression",
-            "syntax.rs:Parser::parse_primary",
-        ),
-        (
-            "operator-name",
-            "`\\` (`==` | `~==` | `~=` | `<=` | `>=` | `+` | `-` | `*` | `/` | `^` | `=` | `<` | `>`)",
-            "base_loko_primary::BaseLokoCstBuilder::build_expr",
-        ),
-        (
-            "method-expression",
-            "`method` `(` parameter-list? `)` result-annotation? body `end`",
-            "syntax.rs:Parser::parse_method_expr",
-        ),
-        (
-            "call-name",
-            "name",
-            "base_loko_primary::BaseLokoCstBuilder::build_call",
-        ),
-        (
-            "expression-type-name",
-            "type-name",
-            "base_loko_primary::BaseLokoCstBuilder::build_type_expr",
-        ),
-        (
-            "result-annotation-values",
-            "`(` trailing-list-of<result-value, `,`>? `)`",
-            "ast.rs:Lowering::result_annotation_from_tokens",
-        ),
-        (
-            "result-value",
-            "rest-result | type-annotation-value | named-result",
-            "ast.rs:Lowering::result_annotation_from_tokens",
-        ),
-        (
-            "rest-result",
-            "`#rest` (type-annotation-value | named-result)",
-            "ast.rs:Lowering::report_rest_results",
-        ),
-        (
-            "named-result",
-            "result-name type-annotation?",
-            "ast.rs:Lowering::result_annotation_from_tokens",
-        ),
-        (
-            "result-name",
-            "name",
-            "ast.rs:Lowering::result_annotation_from_tokens",
-        ),
-        (
-            "callable-parameter-types",
-            "callable-keyword-types | trailing-list-of<type-annotation-value, `,`> callable-keyword-types?",
-            "syntax.rs:Parser::parse_type_annotation",
-        ),
-        (
-            "callable-keyword-types",
-            "`#key` trailing-list-of<callable-keyword-type, `,`>",
-            "syntax.rs:Parser::parse_type_annotation",
-        ),
-        (
-            "callable-keyword-type",
-            "name type-annotation",
-            "syntax.rs:Parser::parse_type_annotation",
-        ),
-        (
-            "vector-expression",
-            "`#[` trailing-list-of<expression, `,`>? `]`",
-            "syntax.rs:Parser::parse_vector_literal",
-        ),
-        (
-            "argument-list",
-            "trailing-list-of<argument, `,`>",
-            "syntax.rs:Parser::parse_arg_list",
-        ),
-        (
-            "keyword-argument",
-            "argument-keyword expression",
-            "syntax.rs:Parser::parse_keyword_arg",
-        ),
-        (
-            "argument-keyword",
-            "(name | `end`) `:`",
-            "base_loko_primary::BaseLokoCstBuilder::build_keyword_arg",
-        ),
-        (
-            "keyword-symbol",
-            "explicit-keyword-symbol | expression-keyword-symbol",
-            "syntax.rs:Parser::parse_primary",
-        ),
-    ];
-
-    RULES
-        .iter()
-        .map(|(name, expression, location)| GrammarRule {
-            id: GrammarRuleId::new(grammar, name),
-            grammar,
-            grammar_slug: grammar_slug.to_string(),
-            name: (*name).to_string(),
-            expression: projected_rule_expression(expression),
-            action: parse_grammar_action(
-                expression
-                    .split_once("=>")
-                    .map_or("", |(_, output)| output.trim()),
-            ),
-            expression_data: grammar_rule_expression_data(name, expression, location),
-            projection: GrammarProjection {
-                origin: ProjectionOrigin::CompilerProjected,
-                location: (*location).to_string(),
-                source_span: None,
-            },
-        })
-        .collect()
-}
-
-fn grammar_rule_expression_data(
-    name: &str,
-    expression: &'static str,
-    location: &str,
-) -> SourceData {
-    let structured = projected_rule_expression(expression);
-    grammar_rule_expression_data_from_expr(name, &structured, &[], Some(expression), location)
-}
-
 fn grammar_rule_expression_data_from_expr(
     name: &str,
     expression: &RuleExpression<'_>,
     annotations: &[RuleAnnotation<'_>],
-    text: Option<&str>,
+    grammar: Option<&interpreter::CompiledGrammar>,
     location: &str,
 ) -> SourceData {
     let mut fields = vec![
         source_data::field("name", SourceData::symbol(name)),
         source_data::field("expression", rule_expression_source_data(expression)),
     ];
-    let list_patterns = grammar_list_pattern_source_data(expression);
+    let list_patterns = grammar_list_pattern_source_data(expression, grammar);
     if !list_patterns.is_empty() {
         fields.push(source_data::field(
             "list-patterns",
@@ -3684,8 +3111,11 @@ fn grammar_rule_expression_data_from_expr(
             SourceData::list(annotations),
         ));
     }
-    if let Some(text) = text {
-        fields.push(source_data::field("text", SourceData::string(text)));
+    if grammar.is_some() {
+        fields.push(source_data::field(
+            "text",
+            SourceData::string(expression.to_string()),
+        ));
     }
     fields.push(source_data::field("location", SourceData::string(location)));
     SourceData::record("grammar-rule", fields)
@@ -3711,15 +3141,19 @@ fn grammar_rule_annotation_source_data(annotations: &[RuleAnnotation<'_>]) -> Ve
 // and agent tooling answer questions like "what element belongs here?", "what
 // separator should I insert?", and "is an empty list legal?" without
 // reverse-engineering punctuation from the flattened parse tree.
-fn grammar_list_pattern_source_data(expression: &RuleExpression<'_>) -> Vec<SourceData> {
+fn grammar_list_pattern_source_data(
+    expression: &RuleExpression<'_>,
+    grammar: Option<&interpreter::CompiledGrammar>,
+) -> Vec<SourceData> {
     let mut patterns = Vec::new();
-    collect_grammar_list_patterns(expression, false, &mut patterns);
+    collect_grammar_list_patterns(expression, false, grammar, &mut patterns);
     patterns
 }
 
 fn collect_grammar_list_patterns(
     expression: &RuleExpression<'_>,
     optional_context: bool,
+    grammar: Option<&interpreter::CompiledGrammar>,
     out: &mut Vec<SourceData>,
 ) {
     match expression {
@@ -3753,32 +3187,43 @@ fn collect_grammar_list_patterns(
         }
         RuleExpression::Apply { args, .. } => {
             for arg in args {
-                collect_grammar_list_patterns(arg, false, out);
+                collect_grammar_list_patterns(arg, false, grammar, out);
             }
         }
         RuleExpression::Optional(inner) | RuleExpression::ZeroOrMore(inner) => {
-            collect_grammar_list_patterns(inner, true, out);
+            collect_grammar_list_patterns(inner, true, grammar, out);
         }
         RuleExpression::OneOrMore(inner)
         | RuleExpression::And(inner)
         | RuleExpression::Not(inner)
         | RuleExpression::Cut(inner)
         | RuleExpression::Named { inner, .. } => {
-            collect_grammar_list_patterns(inner, optional_context, out)
+            collect_grammar_list_patterns(inner, optional_context, grammar, out)
         }
         RuleExpression::Transform { input, .. } => {
-            collect_grammar_list_patterns(input, optional_context, out);
+            collect_grammar_list_patterns(input, optional_context, grammar, out);
         }
         RuleExpression::Alternative { inner, .. } => {
-            collect_grammar_list_patterns(inner, optional_context, out);
+            collect_grammar_list_patterns(inner, optional_context, grammar, out);
         }
         RuleExpression::Sequence(items) | RuleExpression::Choice(items) => {
             for item in items {
-                collect_grammar_list_patterns(item, optional_context, out);
+                collect_grammar_list_patterns(item, optional_context, grammar, out);
             }
         }
-        RuleExpression::Rule(_)
-        | RuleExpression::Super(_)
+        // A named list body (e.g. vector-items?) contributes the pattern
+        // at its use site, including optionality. Follow just this one edge.
+        RuleExpression::Rule(name) => {
+            if let Some(helper) = grammar.and_then(|g| g.rule(name))
+                && let RuleExpression::Apply {
+                    rule: "list-of" | "trailing-list-of",
+                    ..
+                } = &helper.expression
+            {
+                collect_grammar_list_patterns(&helper.expression, optional_context, None, out);
+            }
+        }
+        RuleExpression::Super(_)
         | RuleExpression::Literal(_)
         | RuleExpression::CharacterClass(_)
         | RuleExpression::UntilLiteral(_) => {}
@@ -3796,18 +3241,10 @@ fn expression_label(expression: &RuleExpression<'_>) -> String {
     }
 }
 
-fn projected_rule_expression(expression: &'static str) -> RuleExpression<'static> {
-    interloko_grammar::parse_rule_expression(expression)
-}
-
-fn parse_grammar_action(output: &'static str) -> Option<GrammarAction<'static>> {
-    interloko_grammar::parse_grammar_action(output)
-}
-
-fn compiled_grammar_for_projected_rules<'a>(
+fn compiled_adapter_grammar<'a>(
     grammar_name: &'a str,
     direct_rules: &'a [GrammarRule],
-    parent: Option<&interloko_grammar::CompiledGrammar<'a>>,
+    parent: &interloko_grammar::CompiledGrammar<'a>,
 ) -> interloko_grammar::CompiledGrammar<'a> {
     let authored: Vec<interloko_grammar::SourceAuthoredRule<'a>> = direct_rules
         .iter()
@@ -3815,14 +3252,7 @@ fn compiled_grammar_for_projected_rules<'a>(
             interloko_grammar::SourceAuthoredRule::new(rule.name.as_str(), rule.expression.clone())
         })
         .collect();
-    match parent {
-        Some(parent) => interloko_grammar::CompiledGrammar::compile_named_with_parent(
-            grammar_name,
-            authored,
-            parent,
-        ),
-        None => interloko_grammar::CompiledGrammar::compile_named(grammar_name, authored),
-    }
+    interloko_grammar::CompiledGrammar::compile_named_with_parent(grammar_name, authored, parent)
 }
 
 fn projected_effective_rules(
@@ -3837,13 +3267,13 @@ fn projected_effective_rules(
             let owner_name = effective
                 .owner_grammar
                 .expect("projected compiled grammars are always named");
-            let selected_rule_grammar = GrammarId::new(owner_name);
+            let selected_rule_grammar = GrammarId::new(loko_grammar_name(owner_name));
             let overridden_rule = effective.overridden.map(|overridden| {
-                let overridden_grammar = GrammarId::new(
+                let overridden_grammar = GrammarId::new(loko_grammar_name(
                     overridden
                         .owner_grammar
                         .expect("projected ancestor grammars are always named"),
-                );
+                ));
                 GrammarRuleId::new(overridden_grammar, overridden.rule.name)
             });
             let resolution = match effective.resolution {
@@ -4025,12 +3455,11 @@ fn collect_rule_applications(
     }
 }
 
-fn rule_provenance(
-    rules: &[EffectiveGrammarRule],
+fn rule_provenance<'a>(
+    rules: impl Iterator<Item = &'a EffectiveGrammarRule>,
     applications: &[GrammarRuleApplication],
 ) -> Vec<GrammarRuleProvenance> {
     let mut counts = rules
-        .iter()
         .map(|rule| (rule.id, rule.name.clone(), 0_usize))
         .collect::<Vec<_>>();
     for application in applications {
@@ -4198,7 +3627,8 @@ fn cst_rule_name(kind: CstKind) -> Option<&'static str> {
         CstKind::BinaryExpr => None,
         CstKind::UnaryExpr => Some("unary-expression"),
         CstKind::CallName => Some("call-name"),
-        CstKind::CallExpr | CstKind::ArgList => Some("argument-list"),
+        CstKind::CallExpr => Some("call-expression"),
+        CstKind::ArgList => Some("argument-list"),
         CstKind::MemberName => Some("member-name"),
         CstKind::SlotExpr | CstKind::IndexExpr | CstKind::ValueCallExpr => {
             Some("postfix-expression")
@@ -4709,7 +4139,10 @@ mod tests {
 
         assert_eq!(grammar.extends, vec![base_grammar]);
         assert!(grammar.direct_rules.is_empty());
-        assert_eq!(grammar.effective_rules.len(), 103);
+        assert_eq!(
+            grammar.effective_rules.len(),
+            interpreter::compile_base_loko_grammar().rules().len()
+        );
 
         assert!(
             !records
@@ -4791,6 +4224,29 @@ mod tests {
     }
 
     #[test]
+    fn base_records_cover_the_compiled_declarations_and_their_source_spans() {
+        let (grammar, records) = BASE_LOKO_ENVIRONMENT_PROVIDER.prepare();
+        assert_eq!(records.rules.len(), grammar.direct_rules().len());
+        for (record, rule) in records.rules.iter().zip(grammar.direct_rules()) {
+            assert_eq!(record.name, rule.name);
+            assert_eq!(record.expression, rule.expression);
+            assert_eq!(record.projection.origin, ProjectionOrigin::SourceAuthored);
+            let span = record.projection.source_span.unwrap();
+            let declaration = &interpreter::BASE_LOKO_GRAMMAR_SOURCE[span.start..span.end];
+            assert!(declaration.starts_with(&format!("rule {}", rule.name)));
+        }
+        let call = records
+            .rules
+            .iter()
+            .find(|r| r.name == "call-expression")
+            .unwrap();
+        assert_eq!(
+            call.projection.location,
+            "resource:grammars/base_loko.grammar/call-expression"
+        );
+    }
+
+    #[test]
     fn grammar_rule_source_data_preserves_list_patterns() {
         let records = base_loko_records();
 
@@ -4812,10 +4268,12 @@ mod tests {
         assert!(parameter_list.contains("minimum-count: 1"));
         assert!(parameter_list.contains("allows-empty: #f"));
 
-        let vector_expression = rule_data("vector-expression");
-        assert!(vector_expression.contains("element-text: \"expression\""));
-        assert!(vector_expression.contains("minimum-count: 0"));
-        assert!(vector_expression.contains("allows-empty: #t"));
+        let vector = rule_data("vector-expression");
+        assert!(vector.contains("allows-empty: #t"));
+        let vector_items = rule_data("vector-items");
+        assert!(vector_items.contains("element-text: \"expression\""));
+        assert!(vector_items.contains("minimum-count: 1"));
+        assert!(vector_items.contains("allows-empty: #f"));
 
         let argument_list = rule_data("argument-list");
         assert!(argument_list.contains("element-text: \"argument\""));
