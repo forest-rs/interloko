@@ -537,6 +537,7 @@ version = "0.1.0"
 dependencies = [
  "interloko_compiler",
  "interloko_diagnostics",
+ "interloko_grammar",
 ]
 
 [[package]]
