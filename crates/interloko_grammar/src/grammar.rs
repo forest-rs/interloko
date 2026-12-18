@@ -15,6 +15,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use composition::Edit;
 pub(crate) use composition::Origin;
+pub use composition::{AlternativeChange, AlternativeChangeKind, AlternativeExplanation};
 use core::fmt;
 
 use crate::Span;

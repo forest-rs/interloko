@@ -375,6 +375,44 @@ In `strict`, `super.value` sees both `base` and `flags`. Call
 [`CompiledGrammar::resolve_target`] instead to follow only the declared
 parent links.
 
+### Explaining a choice
+
+[`CompiledGrammar::explain_alternative`] returns the changes to one label
+in composition order. Each change points to the original declaration and
+its source span. A removed label has a history and no active branch. A label
+that never existed returns `None`. The query scans the authored edits for
+that label and looks up the final branch only if the label survived.
+
+```rust
+use interloko_grammar::{AlternativeChangeKind::*, CompiledGrammar, parse_grammar_source_full};
+
+let turtle = parse_grammar_source_full("grammar Turtle\nrule command = `forward` #forward | `wait` #wait");
+let color = parse_grammar_source_full("grammar Color extends Turtle\nrule command += `color` #color");
+let print = parse_grammar_source_full("grammar Print extends Turtle\nrule command -= wait");
+let mut grammar = CompiledGrammar::compose(&turtle, [&color]).unwrap();
+grammar.push_layer(&print).unwrap();
+
+let wait = grammar.explain_alternative("command", "wait").unwrap();
+assert_eq!(wait.changes.iter().map(|c| (c.kind, c.owner_grammar)).collect::<Vec<_>>(),
+           [(Defined, Some("Turtle")), (Removed, Some("Print"))]);
+assert!(wait.active.is_none());
+
+let color = grammar.explain_alternative("command", "color").unwrap();
+assert_eq!(color.active.unwrap().owner_grammar, Some("Color"));
+assert!(grammar.explain_alternative("command", "jump").is_none());
+
+// Undo Print. Color stays in place and wait is available again.
+assert!(grammar.pop_layer());
+let wait = grammar.explain_alternative("command", "wait").unwrap();
+assert_eq!(wait.active.unwrap().owner_grammar, Some("Turtle"));
+assert_eq!(wait.changes.len(), 1);
+```
+
+A whole-rule replacement (`:=`) can remove labels or supply new bodies
+for existing ones. Inspect [`AlternativeChange::rule`] to distinguish a
+replacement from an explicit subtraction. Use [`CompiledGrammar::named_alternatives`]
+for the active labels in matching order.
+
 ### Changing the stack
 
 Use [`CompiledGrammar::push_layer`] to try a new dialect on an existing

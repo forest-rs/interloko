@@ -20,9 +20,9 @@ pub use expr::{
     GrammarAction, GrammarActionArg, GrammarActionTerm, RuleExpression, TransformOutput,
 };
 pub use grammar::{
-    CompiledGrammar, EffectiveRule, EffectiveRuleResolution, NamedAlternative, OverriddenRule,
-    RuleAnnotation, RuleDefinitionKind, SourceAuthoredRule, TRIVIA_RULE_NAME, TriviaMode,
-    TriviaPolicy,
+    AlternativeChange, AlternativeChangeKind, AlternativeExplanation, CompiledGrammar,
+    EffectiveRule, EffectiveRuleResolution, NamedAlternative, OverriddenRule, RuleAnnotation,
+    RuleDefinitionKind, SourceAuthoredRule, TRIVIA_RULE_NAME, TriviaMode, TriviaPolicy,
 };
 pub use matcher::{
     inspect_region, inspect_region_compiled, interpret_region, interpret_region_compiled,
