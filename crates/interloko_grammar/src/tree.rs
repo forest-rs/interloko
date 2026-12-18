@@ -208,6 +208,8 @@ pub struct RuleNode<'g, 's> {
     /// `name`. Actions can resolve such children by name via
     /// [`RuleNode::find_by_binding`].
     pub binding_name: Option<&'g str>,
+    /// Explicit label of the successful branch on this rule node.
+    pub alternative_name: Option<&'g str>,
 }
 
 impl<'g, 's> RuleNode<'g, 's> {
@@ -401,6 +403,8 @@ pub struct OwnedRuleNode {
     pub children: Vec<OwnedRuleNode>,
     /// Optional binding name attached by a parent `name:expr` wrapper.
     pub binding_name: Option<String>,
+    /// Owned label of the successful branch on this rule node.
+    pub alternative_name: Option<String>,
 }
 
 /// Owned analogue of [`RuleNodeKind`].
@@ -479,6 +483,7 @@ impl OwnedRuleNode {
             text: node.text.to_string(),
             children: node.children.iter().map(Self::from_rule_node).collect(),
             binding_name: node.binding_name.map(ToString::to_string),
+            alternative_name: node.alternative_name.map(ToString::to_string),
         }
     }
 

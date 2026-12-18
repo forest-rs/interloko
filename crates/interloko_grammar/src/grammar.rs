@@ -243,6 +243,20 @@ pub struct EffectiveRule<'a, 'g> {
     pub overridden: Option<OverriddenRule<'a, 'g>>,
 }
 
+/// A labeled branch and its origin in an effective rule.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct NamedAlternative<'a, 'g> {
+    /// Label without the leading `#`.
+    pub name: &'g str,
+    /// Matched expression inside the label.
+    pub expression: &'a RuleExpression<'g>,
+    /// Grammar that contributed this branch, when named.
+    pub owner_grammar: Option<&'g str>,
+    /// Distance from the entry grammar to the contributing grammar.
+    pub owner_depth: u32,
+}
+
 /// A rule parsed from grammar source.
 ///
 /// [`parse_grammar_source`](crate::parse_grammar_source) returns a list of these. Pass that list to
@@ -770,6 +784,39 @@ impl<'g> CompiledGrammar<'g> {
         (depth == 0).then_some(rule)
     }
 
+    /// Returns explicitly labeled alternatives in matching order.
+    ///
+    /// Follows the parent fallback of `+=` through inherited definitions,
+    /// stopping at a replacement. Explicit calls to other rules or `super`
+    /// are ordinary expressions and do not import labels. An unknown rule
+    /// or a rule without labels yields an empty list.
+    #[must_use]
+    pub fn named_alternatives(&self, name: &str) -> Vec<NamedAlternative<'_, 'g>> {
+        let mut result = Vec::new();
+        let mut current = Some(self);
+        let mut owner_depth = 0;
+        while let Some(grammar) = current {
+            if let Some(rule) = grammar.direct_rule(name) {
+                rule.expression.visit(&mut |expr| {
+                    if let RuleExpression::Alternative { name, inner } = expr {
+                        result.push(NamedAlternative {
+                            name,
+                            expression: inner,
+                            owner_grammar: grammar.name(),
+                            owner_depth,
+                        });
+                    }
+                });
+                if rule.definition_kind != RuleDefinitionKind::Extend {
+                    break;
+                }
+            }
+            current = grammar.parent();
+            owner_depth += 1;
+        }
+        result
+    }
+
     /// Returns every effective rule in base-first order along with its
     /// inheritance resolution and owning-grammar provenance.
     #[must_use]
@@ -868,6 +915,18 @@ impl<'g> CompiledGrammar<'g> {
     pub fn validate_inheritance(&self) -> Vec<GrammarSourceDiagnostic> {
         let mut diagnostics = Vec::new();
         for rule in self.direct_rules() {
+            let labels = self.named_alternatives(rule.name);
+            if labels.iter().enumerate().any(|(i, branch)| {
+                branch.owner_depth == 0
+                    && labels[i + 1..]
+                        .iter()
+                        .any(|other| other.name == branch.name)
+            }) {
+                diagnostics.push(GrammarSourceDiagnostic::new(
+                    rule.source_span,
+                    GrammarSourceDiagnosticCode::DuplicateAlternative,
+                ));
+            }
             let target = self.parent().and_then(|parent| parent.rule(rule.name));
             let code = match target {
                 Some(_) if rule.definition_kind == RuleDefinitionKind::Define => {

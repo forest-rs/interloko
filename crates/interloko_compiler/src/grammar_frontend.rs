@@ -433,6 +433,13 @@ pub fn rule_expression_source_data(expression: &RuleExpression<'_>) -> SourceDat
                 rule_expression_source_data(item),
             )],
         ),
+        RuleExpression::Alternative { name, inner } => SourceData::record(
+            "named-alternative",
+            vec![
+                source_data::field("name", SourceData::symbol(*name)),
+                source_data::field("inner", rule_expression_source_data(inner)),
+            ],
+        ),
         RuleExpression::Named { name, inner } => SourceData::record(
             "named-subexpression",
             vec![
@@ -3755,11 +3762,14 @@ fn collect_grammar_list_patterns(
         RuleExpression::OneOrMore(inner)
         | RuleExpression::And(inner)
         | RuleExpression::Not(inner)
-        | RuleExpression::Cut(inner) => collect_grammar_list_patterns(inner, optional_context, out),
+        | RuleExpression::Cut(inner)
+        | RuleExpression::Named { inner, .. } => {
+            collect_grammar_list_patterns(inner, optional_context, out)
+        }
         RuleExpression::Transform { input, .. } => {
             collect_grammar_list_patterns(input, optional_context, out);
         }
-        RuleExpression::Named { inner, .. } => {
+        RuleExpression::Alternative { inner, .. } => {
             collect_grammar_list_patterns(inner, optional_context, out);
         }
         RuleExpression::Sequence(items) | RuleExpression::Choice(items) => {
@@ -4353,6 +4363,17 @@ fn stable_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alternative_labels_are_visible_in_grammar_and_parse_tree_data() {
+        let rules =
+            interloko_grammar::parse_grammar_source("rule expr = [0-9] #digit | [a-z] #letter");
+        let grammar = rule_expression_source_data(&rules[0].expression);
+        assert!(source_data::dump(&grammar).contains("named-alternative"));
+        let parsed = interloko_grammar::interpret_region(&rules, "expr", "a", 0).unwrap();
+        let tree = interpreter::owned_rule_node_source_data(&parsed.root.to_owned_tree());
+        assert!(source_data::dump(&tree).contains("alternative: letter"));
+    }
 
     #[test]
     fn frontend_float_expressions_materialize_as_loko_source() {

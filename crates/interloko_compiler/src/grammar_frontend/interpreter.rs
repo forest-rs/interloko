@@ -130,6 +130,12 @@ pub(super) fn owned_rule_node_source_data(node: &interloko_grammar::OwnedRuleNod
         source_span_data(node.span),
         source_data::field("text", SourceData::string(node.text.as_str())),
     ];
+    if let Some(label) = &node.alternative_name {
+        fields.push(source_data::field(
+            "alternative",
+            SourceData::symbol(label.as_str()),
+        ));
+    }
     match &node.kind {
         interloko_grammar::OwnedRuleNodeKind::Rule { name } => {
             fields.push(source_data::field(

@@ -94,6 +94,10 @@ pub enum GrammarSourceDiagnosticCode {
     DuplicateName,
     /// A definition with `=` would implicitly replace an inherited rule.
     ImplicitOverride,
+    /// Two alternatives in the same rule have the same explicit label.
+    DuplicateAlternative,
+    /// A label has no name, is malformed, or is outside a rule-level branch.
+    InvalidAlternative,
     /// A `rule` line carried an unrecognized modifier token between the
     /// name and the `=`. Recognized modifier tokens are `raw`, `local`, `@name`, and
     /// `@name=value`.
@@ -123,6 +127,8 @@ impl GrammarSourceDiagnosticCode {
             Self::EmptyBody => "empty-body",
             Self::DuplicateName => "duplicate-name",
             Self::ImplicitOverride => "implicit-override",
+            Self::DuplicateAlternative => "duplicate-alternative",
+            Self::InvalidAlternative => "invalid-alternative",
             Self::UnknownRuleModifier => "unknown-rule-modifier",
             Self::InvalidParameters => "invalid-parameters",
             Self::InvalidExpression => "invalid-expression",
@@ -145,6 +151,8 @@ impl GrammarSourceDiagnosticCode {
             Self::ImplicitOverride => {
                 "inherited rule requires an explicit override (`:=`) or extension (`+=`)"
             }
+            Self::DuplicateAlternative => "alternative label was already declared in this rule",
+            Self::InvalidAlternative => "expected a top-level alternative followed by #name",
             Self::UnknownRuleModifier => {
                 "unrecognized rule modifier; expected `raw`, `local`, `@name`, `@name=value`, or nothing"
             }
