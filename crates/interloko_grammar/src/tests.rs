@@ -2939,6 +2939,134 @@ fn calls_inside_super_keep_the_entry_grammar() {
 }
 
 #[test]
+fn alternative_labels_parse_and_round_trip_without_creating_captures() {
+    use alloc::string::ToString;
+    let text = "lhs:digit `+` digit #sum | digit #atom => emit(value: lhs)";
+    let expression = parse_rule_expression(text);
+    assert_eq!(expression.to_string(), text);
+    assert_eq!(parse_rule_expression(&expression.to_string()), expression);
+    let source = alloc::format!("rule expr = {text}\nrule digit = [0-9]");
+    let (rules, diagnostics) = parse_grammar_source_with_diagnostics(&source);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let tree = interpret_region(&rules, "expr", "2+3", 0).unwrap().root;
+    assert_eq!(tree.children.len(), 3);
+    assert_eq!(tree.children[0].binding_name, Some("lhs"));
+    assert!(tree.find_by_binding("sum").is_none());
+    assert_eq!(tree.alternative_name, Some("sum"));
+    assert_eq!(
+        tree.to_owned_tree().alternative_name.as_deref(),
+        Some("sum")
+    );
+    let single = interpret_region(&rules, "expr", "2", 0).unwrap().root;
+    assert_eq!(single.children.len(), 1);
+    assert_eq!(single.children[0].binding_name, None);
+    assert_eq!(single.alternative_name, Some("atom"));
+    assert_eq!(expression.alternatives().len(), 2);
+}
+
+#[test]
+fn rejects_invalid_alternative_labels() {
+    for body in [
+        "#orphan",
+        "a #",
+        "a #bad!",
+        "a #first #second",
+        "(a #nested)*",
+        "a #foo b",
+    ] {
+        let input = alloc::format!("rule expr = {body}");
+        let (_, diagnostics) = parse_grammar_source_with_diagnostics(&input);
+        assert!(!diagnostics.is_empty(), "{body}");
+    }
+    let (_, diagnostics) =
+        parse_grammar_source_with_diagnostics("rule root = [a] #same | [b] #same");
+    assert_eq!(diagnostics[0].code().as_str(), "duplicate-alternative");
+}
+
+#[test]
+fn labeled_left_recursion_tracks_seed_and_each_growth() {
+    let rules = parse_grammar_source(
+        "rule expr = lhs:expr `+` digit #add | expr `-` digit #subtract | digit #atom\nrule digit = [0-9]",
+    );
+    let root = interpret_region(&rules, "expr", "1+2-3", 0).unwrap().root;
+    assert_eq!(root.alternative_name, Some("subtract"));
+    let add = &root.children[0];
+    assert_eq!(add.alternative_name, Some("add"));
+    let seed = add.find_by_binding("lhs").unwrap();
+    assert_eq!(seed.alternative_name, Some("atom"));
+    assert_eq!(seed.text, "1");
+}
+
+#[test]
+fn labels_survive_applied_rule_memoization_and_backtracking() {
+    let rules = parse_grammar_source(
+        "rule root = pair<[0-9]> `!` #first | pair<[0-9]> `?` #second\nrule pair<x> = x x #double",
+    );
+    let report = inspect_region(&rules, "root", "12?", 0);
+    assert!(report.metrics.memo_hits > 0);
+    let root = report.root.unwrap();
+    assert_eq!(root.alternative_name, Some("second"));
+    assert_eq!(root.children.len(), 2);
+    assert_eq!(root.children[0].alternative_name, Some("double"));
+    assert_eq!(root.children[0].text, "12");
+}
+
+#[test]
+fn named_alternatives_follow_extension_order_and_stop_at_replacement() {
+    let base = parse_grammar_source_full(
+        "grammar base\nrule root = item+ #items\nrule item = [0-9] #digit",
+    );
+    let mid = parse_grammar_source_full("grammar mid extends base\nrule item += [a-z] #letter");
+    let leaf = parse_grammar_source_full("grammar leaf extends mid\nrule item += [!] #bang");
+    let grammar = CompiledGrammar::resolve_target(&[base, mid, leaf], "leaf").unwrap();
+    let labels = grammar.named_alternatives("item");
+    let origins: Vec<_> = labels
+        .iter()
+        .map(|a| (a.name, a.owner_depth, a.owner_grammar))
+        .collect();
+    assert_eq!(
+        origins,
+        [
+            ("bang", 0, Some("leaf")),
+            ("letter", 1, Some("mid")),
+            ("digit", 2, Some("base"))
+        ]
+    );
+    let report = interpret_region_recovering(&grammar, "root", "!%a7", 0);
+    assert_eq!(report.errors.len(), 1);
+    let root = report.root.unwrap();
+    assert_eq!(root.alternative_name, Some("items"));
+    assert_eq!(root.children[0].alternative_name, Some("bang"));
+    assert_eq!(root.children[1].alternative_name, None);
+    assert_eq!(
+        root.children[2].children[0].alternative_name,
+        Some("letter")
+    );
+    assert_eq!(
+        root.children[3].children[0].children[0].alternative_name,
+        Some("digit")
+    );
+
+    let duplicate = parse_grammar_source("rule item += [x] #digit");
+    let errors = CompiledGrammar::try_compile_with_parent(duplicate, &grammar).unwrap_err();
+    assert_eq!(
+        errors[0].code(),
+        GrammarSourceDiagnosticCode::DuplicateAlternative
+    );
+    let replacement = parse_grammar_source("rule item := [1-9] #digit");
+    let child = CompiledGrammar::try_compile_with_parent(replacement, &grammar).unwrap();
+    assert_eq!(child.named_alternatives("item").len(), 1);
+}
+
+#[test]
+fn labeling_a_grouped_choice_keeps_direct_left_recursion() {
+    let rules = parse_grammar_source("rule expr = (expr `+` [0-9] | [0-9]) #sum");
+    let root = interpret_region(&rules, "expr", "1+2", 0).unwrap().root;
+    assert_eq!(root.alternative_name, Some("sum"));
+    assert_eq!(root.children[0].alternative_name, Some("sum"));
+}
+
+#[test]
 fn inherited_entry_uses_composed_rules_but_super_selects_the_previous_body() {
     let base = parse_grammar_source_full(
         "grammar base\nrule root = outer\nrule outer = inner\nrule inner = [a]",

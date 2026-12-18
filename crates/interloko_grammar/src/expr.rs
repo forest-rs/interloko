@@ -5,6 +5,10 @@
 //! along with their constructors and [`core::fmt::Display`] formatters.
 
 use alloc::boxed::Box;
+#[cfg(not(target_has_atomic = "ptr"))]
+use alloc::boxed::Box as BranchBody;
+#[cfg(target_has_atomic = "ptr")]
+use alloc::sync::Arc as BranchBody;
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -67,6 +71,16 @@ pub enum RuleExpression<'g> {
     /// It does not bubble past an [`RuleExpression::Optional`], a repetition,
     /// or an outer choice; nor does it cross rule boundaries.
     Cut(Box<RuleExpression<'g>>),
+    /// A labeled top-level branch, written `expression #label`. The label
+    /// identifies the selected alternative on the enclosing rule node.
+    Alternative {
+        /// Unique name within the rule.
+        name: &'g str,
+        /// Expression to match. Cloned choices share this body on targets
+        /// with atomic pointers. Use [`RuleExpression::alternative`] to
+        /// construct a branch portably.
+        inner: BranchBody<RuleExpression<'g>>,
+    },
     /// Named subexpression binding.
     ///
     /// Surface syntax: `name:expr` inside a rule body (glued colon,
@@ -233,6 +247,35 @@ impl<'g> GrammarActionArg<'g> {
 }
 
 impl<'g> RuleExpression<'g> {
+    /// Labels a top-level branch without binding any of its children.
+    #[must_use]
+    pub fn alternative(name: &'g str, inner: Self) -> Self {
+        Self::Alternative {
+            name,
+            inner: BranchBody::new(inner),
+        }
+    }
+
+    /// Returns the explicitly authored label on this branch.
+    #[must_use]
+    pub fn alternative_name(&self) -> Option<&'g str> {
+        match self {
+            Self::Alternative { name, .. } => Some(name),
+            _ => None,
+        }
+    }
+
+    /// Top-level branches in matching order, before any rule-wide action.
+    /// An expression without a choice contributes one branch.
+    #[must_use]
+    pub fn alternatives(&self) -> &[Self] {
+        match self {
+            Self::Transform { input, .. } => input.alternatives(),
+            Self::Choice(items) => items,
+            _ => core::slice::from_ref(self),
+        }
+    }
+
     /// Creates a rule reference.
     #[must_use]
     pub const fn rule(name: &'g str) -> Self {
@@ -375,6 +418,13 @@ impl fmt::Display for RuleExpression<'_> {
             Self::And(item) => write!(formatter, "&{}", Grouped(item, Prefix)),
             Self::Not(item) => write!(formatter, "!{}", Grouped(item, Prefix)),
             Self::Cut(item) => write!(formatter, "^{}", Grouped(item, Prefix)),
+            Self::Alternative { name, inner } => {
+                write!(
+                    formatter,
+                    "{} #{name}",
+                    Grouped(inner, Precedence::Alternative)
+                )
+            }
             Self::Named { name, inner } => write!(formatter, "{name}:{}", Grouped(inner, Prefix)),
             Self::Apply { rule, args } => {
                 formatter.write_str(rule)?;
@@ -465,6 +515,7 @@ fn collapse_expression<'g>(expression: RuleExpression<'g>) -> RuleExpression<'g>
 enum Precedence {
     Transform,
     Choice,
+    Alternative,
     Sequence,
     Prefix,
     Postfix,
@@ -479,6 +530,7 @@ impl fmt::Display for Grouped<'_, '_> {
         let precedence = match self.0 {
             Expr::Transform { .. } => Precedence::Transform,
             Expr::Choice(_) => Precedence::Choice,
+            Expr::Alternative { .. } => Precedence::Alternative,
             Expr::Sequence(_) => Precedence::Sequence,
             Expr::And(_) | Expr::Not(_) | Expr::Cut(_) | Expr::Named { .. } => Precedence::Prefix,
             Expr::Optional(_) | Expr::OneOrMore(_) | Expr::ZeroOrMore(_) => Precedence::Postfix,
@@ -496,7 +548,7 @@ impl fmt::Display for Grouped<'_, '_> {
 
 impl<'g> RuleExpression<'g> {
     /// Visits every expression, including arguments in the caller's scope.
-    pub(crate) fn visit(&self, visit: &mut impl FnMut(&Self)) {
+    pub(crate) fn visit<'a>(&'a self, visit: &mut impl FnMut(&'a Self)) {
         visit(self);
         match self {
             Self::Apply { args: items, .. } | Self::Sequence(items) | Self::Choice(items) => {
@@ -512,6 +564,7 @@ impl<'g> RuleExpression<'g> {
             | Self::Cut(item)
             | Self::Transform { input: item, .. }
             | Self::Named { inner: item, .. } => item.visit(visit),
+            Self::Alternative { inner, .. } => inner.visit(visit),
             Self::Rule(_)
             | Self::Super(_)
             | Self::Literal(_)

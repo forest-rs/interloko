@@ -234,7 +234,22 @@ fn parse_grammar_source_inner(
 fn expression_error(expression: &RuleExpression<'_>) -> Option<GrammarSourceDiagnosticCode> {
     use GrammarSourceDiagnosticCode as Code;
     let mut error = None;
+    let branches = expression.alternatives();
+    for (i, branch) in branches.iter().enumerate() {
+        if let Some(name) = branch.alternative_name()
+            && branches[..i]
+                .iter()
+                .any(|prior| prior.alternative_name() == Some(name))
+        {
+            return Some(Code::DuplicateAlternative);
+        }
+    }
     expression.visit(&mut |expr| match expr {
+        RuleExpression::Alternative { name, .. }
+            if !valid_name(name) || !branches.iter().any(|branch| core::ptr::eq(branch, expr)) =>
+        {
+            error.get_or_insert(Code::InvalidAlternative);
+        }
         RuleExpression::Rule(name) if !valid_name(name) => {
             error.get_or_insert(Code::InvalidExpression);
         }
@@ -394,8 +409,16 @@ pub fn parse_rule_expression(expression: &str) -> RuleExpression<'_> {
                 .collect::<Vec<_>>(),
         );
     }
-    let terms = split_whitespace_top_level(trimmed);
-    RuleExpression::sequence(terms.into_iter().map(parse_rule_term).collect::<Vec<_>>())
+    let mut terms = split_whitespace_top_level(trimmed);
+    let label = terms.last().and_then(|term| term.strip_prefix('#'));
+    if label.is_some() {
+        terms.pop();
+    }
+    let body = RuleExpression::sequence(terms.into_iter().map(parse_rule_term).collect::<Vec<_>>());
+    match label {
+        Some(name) => RuleExpression::alternative(name, body),
+        None => body,
+    }
 }
 
 fn split_transform_top_level(input: &str) -> Option<(&str, &str)> {

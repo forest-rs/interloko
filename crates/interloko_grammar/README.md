@@ -50,7 +50,7 @@ noncyclic alternative. This does not add indirect-left-recursion support or an
 unbounded-depth guarantee.
 
 Parametric applications take exactly the declared arguments. They inline
-their children and respect the target rule's trivia mode, excluded text and
+their children unless a matched branch has a label. They respect the target rule's trivia mode, excluded text and
 cut boundary. Argument expressions resolve in the caller's grammar. Re-entering
 the same application site without consuming input on a chain of calls fails
 that path. Forwarding a parameter returns to its original caller, so finite
@@ -132,6 +132,35 @@ Supported expression forms include:
   alternative, sibling alternatives are no longer tried)
 - opaque regions: `` until(`end`) ``
 - transforms: `item => emit-item(name: name)`
+
+### Named alternatives
+
+Give a top-level branch a name with a trailing `#label` before the next
+`|` or the rule's action. Labels are optional and local to a rule.
+
+Construct labeled branches with [`RuleExpression::alternative`] in Rust.
+
+```text
+rule expr = lhs:expr `+` digit #add | digit #atom
+rule digit = [0-9]
+```
+
+For `1+2`, the root's [`RuleNode::alternative_name`] is `Some("add")`.
+The child captured as `lhs` has label `atom`. A label identifies a branch
+even when it matches no children. It never introduces a capture. Owned
+trees preserve the label too.
+
+Use [`CompiledGrammar::named_alternatives`] to inspect labels in priority
+order, including their grammar of origin. An extension (`+=`) cannot
+reuse an inherited label. Replacement (`:=`) starts a new set. On fallback
+through `super`, the matching parent node carries its own label.
+
+Adding a label to an inlined parametric branch creates a rule node for
+that branch so its label has an owner. Code that visits [`RuleExpression`]
+directly should descend into [`RuleExpression::Alternative`]. Source
+diagnostics report malformed or nested labels and duplicate names.
+
+### Lookahead and cuts
 
 The lookahead and cut prefixes bind looser than the trailing repetition
 operators, so `&item*` means `&(item*)`, not `(&item)*`. Whitespace between
