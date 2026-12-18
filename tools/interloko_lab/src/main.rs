@@ -23,7 +23,7 @@ use interloko_compiler::session::{
     SessionArtifacts, SessionMutation, SourceFacet,
 };
 use interloko_compiler::typing;
-use interloko_diagnostics::{DiagnosticCatalog, DiagnosticCatalogError, DiagnosticRenderError};
+use interloko_diagnostics::{DiagnosticCatalog, DiagnosticOutput};
 
 mod report;
 
@@ -131,7 +131,7 @@ fn codegen_policy_labels() -> String {
 fn command_run(args: &[String], codegen: CodegenPolicy) -> Result<()> {
     let (file, trace) = run_args(args)?;
     let artifacts = compile_path(file, trace.runtime_mode(), codegen)?;
-    print_diagnostics(&artifacts.diagnostics)?;
+    print_diagnostics(&artifacts.diagnostics);
     print_runtime_result(&artifacts)?;
     if trace.enabled {
         print!("{}", artifacts.dump_execution_trace());
@@ -142,7 +142,7 @@ fn command_run(args: &[String], codegen: CodegenPolicy) -> Result<()> {
 fn command_trace(args: &[String], codegen: CodegenPolicy) -> Result<()> {
     let (file, trace) = trace_args(args)?;
     let artifacts = compile_path(file, trace.runtime_mode(), codegen)?;
-    print_diagnostics(&artifacts.diagnostics)?;
+    print_diagnostics(&artifacts.diagnostics);
     print!("{}", artifacts.dump_execution_trace());
     Ok(())
 }
@@ -150,7 +150,7 @@ fn command_trace(args: &[String], codegen: CodegenPolicy) -> Result<()> {
 fn command_dump(args: &[String], codegen: CodegenPolicy) -> Result<()> {
     let (file, stage) = dump_args(args)?;
     let workbench = compile_workbench_path(file, RuntimeMode::CompileOnly, codegen)?;
-    print_diagnostics(&workbench.artifacts.diagnostics)?;
+    print_diagnostics(&workbench.artifacts.diagnostics);
     print!("{}", workbench.dump_stage(stage));
     Ok(())
 }
@@ -158,7 +158,7 @@ fn command_dump(args: &[String], codegen: CodegenPolicy) -> Result<()> {
 fn command_mop(args: &[String], codegen: CodegenPolicy) -> Result<()> {
     let file = single_file_arg(args)?;
     let artifacts = compile_path(file, RuntimeMode::CompileOnly, codegen)?;
-    print_diagnostics(&artifacts.diagnostics)?;
+    print_diagnostics(&artifacts.diagnostics);
     print!("{}", artifacts.dump_stage(DumpStage::Mop));
     Ok(())
 }
@@ -166,7 +166,7 @@ fn command_mop(args: &[String], codegen: CodegenPolicy) -> Result<()> {
 fn command_eop(args: &[String], codegen: CodegenPolicy) -> Result<()> {
     let file = single_file_arg(args)?;
     let workbench = compile_workbench_path(file, RuntimeMode::CompileOnly, codegen)?;
-    print_diagnostics(&workbench.artifacts.diagnostics)?;
+    print_diagnostics(&workbench.artifacts.diagnostics);
     print!("{}", workbench.dump_eop());
     Ok(())
 }
@@ -174,7 +174,7 @@ fn command_eop(args: &[String], codegen: CodegenPolicy) -> Result<()> {
 fn command_registry(args: &[String], codegen: CodegenPolicy) -> Result<()> {
     let file = single_file_arg(args)?;
     let artifacts = compile_path(file, RuntimeMode::CompileOnly, codegen)?;
-    print_diagnostics(&artifacts.diagnostics)?;
+    print_diagnostics(&artifacts.diagnostics);
     print!("{}", artifacts.dump_grammar_registry());
     Ok(())
 }
@@ -182,7 +182,7 @@ fn command_registry(args: &[String], codegen: CodegenPolicy) -> Result<()> {
 fn command_extensions(args: &[String], codegen: CodegenPolicy) -> Result<()> {
     let file = single_file_arg(args)?;
     let artifacts = compile_path(file, RuntimeMode::CompileOnly, codegen)?;
-    print_diagnostics(&artifacts.diagnostics)?;
+    print_diagnostics(&artifacts.diagnostics);
     print!("{}", artifacts.dump_grammar_extensions());
     Ok(())
 }
@@ -190,7 +190,7 @@ fn command_extensions(args: &[String], codegen: CodegenPolicy) -> Result<()> {
 fn command_dispatch(args: &[String], codegen: CodegenPolicy) -> Result<()> {
     let (file, dispatch_id) = dispatch_args(args)?;
     let artifacts = compile_path(file, RuntimeMode::CompileOnly, codegen)?;
-    print_diagnostics(&artifacts.diagnostics)?;
+    print_diagnostics(&artifacts.diagnostics);
     if let Some(dispatch_id) = dispatch_id {
         print!("{}", dispatch_explanation(&artifacts, dispatch_id)?);
     } else {
@@ -202,7 +202,7 @@ fn command_dispatch(args: &[String], codegen: CodegenPolicy) -> Result<()> {
 fn command_inspect(args: &[String], codegen: CodegenPolicy) -> Result<()> {
     let (file, object_id) = object_args(args)?;
     let workbench = compile_workbench_path(file, RuntimeMode::CompileOnly, codegen)?;
-    print_diagnostics(&workbench.artifacts.diagnostics)?;
+    print_diagnostics(&workbench.artifacts.diagnostics);
     let object = workbench.object(object_id)?;
     print!("{}", format_environment_object(&object));
     Ok(())
@@ -211,7 +211,7 @@ fn command_inspect(args: &[String], codegen: CodegenPolicy) -> Result<()> {
 fn command_affordances(args: &[String], codegen: CodegenPolicy) -> Result<()> {
     let (file, object_id) = object_args(args)?;
     let workbench = compile_workbench_path(file, RuntimeMode::CompileOnly, codegen)?;
-    print_diagnostics(&workbench.artifacts.diagnostics)?;
+    print_diagnostics(&workbench.artifacts.diagnostics);
     let object = workbench.object(object_id)?;
     print!("{}", format_affordances(&object));
     Ok(())
@@ -692,7 +692,7 @@ fn invoke_affordance(
             )));
         }
         let workbench = compile_workbench_path(file, RuntimeMode::RunMain, codegen)?;
-        print_diagnostics(&workbench.artifacts.diagnostics)?;
+        print_diagnostics(&workbench.artifacts.diagnostics);
         let object = workbench.object(object_id)?;
         ensure_object_has_affordance(&object, affordance)?;
         return print_runtime_result(&workbench.artifacts);
@@ -740,7 +740,7 @@ fn invoke_affordance(
     }
 
     let workbench = compile_workbench_path(file, RuntimeMode::CompileOnly, codegen)?;
-    print_diagnostics(&workbench.artifacts.diagnostics)?;
+    print_diagnostics(&workbench.artifacts.diagnostics);
     let object = workbench.object(object_id)?;
     ensure_object_has_affordance(&object, affordance)?;
     match affordance {
@@ -980,15 +980,15 @@ fn invoke_affordance(
             Ok(())
         }
         EnvironmentAffordance::PreviewStrict => {
-            let catalog = DiagnosticCatalog::from_env().map_err(LabError::DiagnosticCatalog)?;
-            let mut renderer = catalog.renderer().map_err(LabError::DiagnosticCatalog)?;
+            let catalog = DiagnosticCatalog::for_cli();
+            let mut renderer = DiagnosticOutput::new(catalog.as_ref());
             print!(
                 "{}",
                 workbench
                     .artifacts
-                    .preview_strict_with(object.id.as_str(), |message| renderer
-                        .render_message(message))
-                    .map_err(LabError::DiagnosticRender)?
+                    .preview_strict_with(object.id.as_str(), |message| {
+                        Ok::<_, LabError>(renderer.render_message(message))
+                    })?
                     .ok_or_else(|| LabError::UnsupportedAffordance {
                         name: affordance.as_str().into(),
                     })?
@@ -1073,7 +1073,7 @@ fn invoke_add_method(
     codegen: CodegenPolicy,
 ) -> Result<()> {
     let mut workbench = compile_workbench_path(file, RuntimeMode::CompileOnly, codegen)?;
-    print_diagnostics(&workbench.artifacts.diagnostics)?;
+    print_diagnostics(&workbench.artifacts.diagnostics);
     let object = workbench.object(object_id)?;
     ensure_object_has_affordance(&object, EnvironmentAffordance::AddMethod)?;
     let generic = parse_generic_object_id(object_id).ok_or_else(|| {
@@ -1125,7 +1125,7 @@ fn invoke_fix(
     codegen: CodegenPolicy,
 ) -> Result<()> {
     let workbench = compile_workbench_path(file, RuntimeMode::CompileOnly, codegen)?;
-    print_diagnostics(&workbench.artifacts.diagnostics)?;
+    print_diagnostics(&workbench.artifacts.diagnostics);
     let object = workbench.object(object_id)?;
     ensure_object_has_affordance(&object, affordance)?;
     let (target, type_source) = workbench
@@ -1180,7 +1180,7 @@ fn show_claims(
     codegen: CodegenPolicy,
 ) -> Result<()> {
     let workbench = compile_workbench_path(file, RuntimeMode::CompileOnly, codegen)?;
-    print_diagnostics(&workbench.artifacts.diagnostics)?;
+    print_diagnostics(&workbench.artifacts.diagnostics);
     let object = workbench.object(object_id)?;
     ensure_object_has_affordance(&object, EnvironmentAffordance::ShowClaims)?;
     print!(
@@ -1245,7 +1245,7 @@ fn invoke_annotate(
         EnvironmentAffordance::Annotate
     };
     let workbench = compile_workbench_path(file, RuntimeMode::CompileOnly, codegen)?;
-    print_diagnostics(&workbench.artifacts.diagnostics)?;
+    print_diagnostics(&workbench.artifacts.diagnostics);
     let object = workbench.object(object_id)?;
     ensure_object_has_affordance(&object, affordance)?;
     let target = AnnotationTarget::parse(object_id).ok_or_else(|| {
@@ -1316,7 +1316,7 @@ fn invoke_set_policy(
     codegen: CodegenPolicy,
 ) -> Result<()> {
     let workbench = compile_workbench_path(file, RuntimeMode::CompileOnly, codegen)?;
-    print_diagnostics(&workbench.artifacts.diagnostics)?;
+    print_diagnostics(&workbench.artifacts.diagnostics);
     let object = workbench.object(object_id)?;
     ensure_object_has_affordance(&object, affordance)?;
     let before = &workbench.artifacts;
@@ -1360,7 +1360,8 @@ fn invoke_set_policy(
             .filter(|diagnostic| !before.diagnostics.contains(diagnostic))
             .cloned()
             .collect::<Vec<_>>(),
-    )
+    );
+    Ok(())
 }
 
 fn parse_generic_object_id(id: &str) -> Option<GenericFunctionId> {
@@ -1398,9 +1399,8 @@ fn print_mutation_outcome(outcome: &MutationOutcome, log_size: usize) {
 fn mutation_failed(request: &'static str, error: &MutationError) -> LabError {
     if let MutationError::ParseFailed { diagnostics }
     | MutationError::SemanticFailed { diagnostics } = error
-        && let Err(error) = print_diagnostics(diagnostics)
     {
-        return error;
+        print_diagnostics(diagnostics);
     }
     LabError::MutationFailed {
         request,
@@ -1491,13 +1491,9 @@ fn print_runtime_result(artifacts: &SessionArtifacts) -> Result<()> {
             Ok(())
         }
         Some(result) => {
-            let catalog = DiagnosticCatalog::from_env().map_err(LabError::DiagnosticCatalog)?;
-            let mut renderer = catalog.renderer().map_err(LabError::DiagnosticCatalog)?;
-            Err(LabError::Runtime(
-                renderer
-                    .render_runtime(result)
-                    .map_err(LabError::DiagnosticRender)?,
-            ))
+            let catalog = DiagnosticCatalog::for_cli();
+            let mut renderer = DiagnosticOutput::new(catalog.as_ref());
+            Err(LabError::Runtime(renderer.render_runtime(result)))
         }
         None => Err(missing_runtime_error(artifacts)),
     }
@@ -1741,12 +1737,12 @@ fn invalid_host_eop_header(path: &Path, line: usize, message: &str) -> LabError 
     }
 }
 
-fn print_diagnostics(diagnostics: &[interloko_compiler::diagnostic::Diagnostic]) -> Result<()> {
+fn print_diagnostics(diagnostics: &[interloko_compiler::diagnostic::Diagnostic]) {
     if diagnostics.is_empty() {
-        return Ok(());
+        return;
     }
-    let catalog = DiagnosticCatalog::from_env().map_err(LabError::DiagnosticCatalog)?;
-    let mut renderer = catalog.renderer().map_err(LabError::DiagnosticCatalog)?;
+    let catalog = DiagnosticCatalog::for_cli();
+    let mut renderer = DiagnosticOutput::new(catalog.as_ref());
     eprintln!("diagnostics:");
     for diagnostic in diagnostics {
         eprintln!(
@@ -1755,9 +1751,7 @@ fn print_diagnostics(diagnostics: &[interloko_compiler::diagnostic::Diagnostic])
             diagnostic.code,
             diagnostic.span.start,
             diagnostic.span.end,
-            renderer
-                .render(diagnostic)
-                .map_err(LabError::DiagnosticRender)?
+            renderer.render(diagnostic)
         );
         for label in &diagnostic.labels {
             if let Some(message) = &label.message {
@@ -1765,22 +1759,14 @@ fn print_diagnostics(diagnostics: &[interloko_compiler::diagnostic::Diagnostic])
                     "    {}..{} {}",
                     label.span.start,
                     label.span.end,
-                    renderer
-                        .render_message(message)
-                        .map_err(LabError::DiagnosticRender)?
+                    renderer.render_message(message)
                 );
             }
         }
         for note in &diagnostic.notes {
-            eprintln!(
-                "    {}",
-                renderer
-                    .render_message(&note.message)
-                    .map_err(LabError::DiagnosticRender)?
-            );
+            eprintln!("    {}", renderer.render_message(&note.message));
         }
     }
-    Ok(())
 }
 
 fn usage() -> String {
@@ -1844,8 +1830,6 @@ enum LabError {
     Runtime(String),
     /// Compilation errors kept `main` from running.
     RunBlocked(String),
-    DiagnosticCatalog(DiagnosticCatalogError),
-    DiagnosticRender(DiagnosticRenderError),
 }
 
 impl LabError {
@@ -1861,11 +1845,7 @@ impl LabError {
             | Self::AffordanceUnavailable { .. }
             | Self::UnsupportedAffordance { .. }
             | Self::MutationFailed { .. } => 2,
-            Self::Io { .. }
-            | Self::Runtime(_)
-            | Self::RunBlocked(_)
-            | Self::DiagnosticCatalog(_)
-            | Self::DiagnosticRender(_) => 1,
+            Self::Io { .. } | Self::Runtime(_) | Self::RunBlocked(_) => 1,
         }
     }
 }
@@ -1925,8 +1905,6 @@ impl fmt::Display for LabError {
             }
             Self::Runtime(message) => write!(f, "runtime failed: {message}"),
             Self::RunBlocked(message) => f.write_str(message),
-            Self::DiagnosticCatalog(error) => write!(f, "diagnostic catalog failed: {error}"),
-            Self::DiagnosticRender(error) => write!(f, "diagnostic catalog failed: {error}"),
         }
     }
 }

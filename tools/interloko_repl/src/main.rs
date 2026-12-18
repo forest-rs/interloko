@@ -23,7 +23,7 @@ use interloko_compiler::session::{
 };
 use interloko_compiler::syntax::{self, TokenKind};
 use interloko_compiler::typing::{self, TypingConfig};
-use interloko_diagnostics::{DiagnosticCatalog, DiagnosticRenderer};
+use interloko_diagnostics::{DiagnosticCatalog, DiagnosticOutput};
 use nu_ansi_term::{Color, Style as AnsiStyle};
 use reedline::{
     ColumnarMenu, Completer, EditCommand, Emacs, Highlighter, KeyCode, KeyModifiers, Keybindings,
@@ -105,8 +105,8 @@ where
     W: Write,
     E: Write,
 {
-    let catalog = DiagnosticCatalog::from_env()?;
-    let mut repl = Repl::new(OutputStyle::Plain, catalog.renderer()?);
+    let catalog = DiagnosticCatalog::for_cli();
+    let mut repl = Repl::new(OutputStyle::Plain, DiagnosticOutput::new(catalog.as_ref()));
 
     let mut lines = BufLines(input.lines());
     while let Some(line) = lines.next_line(false)? {
@@ -127,8 +127,8 @@ where
     W: Write,
     E: Write,
 {
-    let catalog = DiagnosticCatalog::from_env()?;
-    let mut repl = Repl::new(style, catalog.renderer()?);
+    let catalog = DiagnosticCatalog::for_cli();
+    let mut repl = Repl::new(style, DiagnosticOutput::new(catalog.as_ref()));
     let completion_state = Arc::new(Mutex::new(CompletionState::default()));
     let mut line_editor = reedline_editor(completion_state.clone(), style);
 
@@ -220,12 +220,12 @@ struct Repl<'catalog> {
     last_loaded_path: Option<PathBuf>,
     last_checkpoint: Option<BufferCheckpoint>,
     dirty: bool,
-    renderer: DiagnosticRenderer<'catalog>,
+    renderer: DiagnosticOutput<'catalog>,
     style: OutputStyle,
 }
 
 impl<'catalog> Repl<'catalog> {
-    fn new(style: OutputStyle, renderer: DiagnosticRenderer<'catalog>) -> Self {
+    fn new(style: OutputStyle, renderer: DiagnosticOutput<'catalog>) -> Self {
         let source_file = SourceFileId::from_path(SOURCE_NAME);
         let mut session = IncrementalCompilerSession::new();
         session.add_source_with_id(source_file, SOURCE_NAME, "");
@@ -504,7 +504,7 @@ impl<'catalog> Repl<'catalog> {
             stderr,
             "{} {}",
             self.style.error_label("runtime error:"),
-            self.renderer.render_call_error(error)?
+            self.renderer.render_call_error(error)
         )?;
         Ok(())
     }
@@ -823,7 +823,7 @@ impl<'catalog> Repl<'catalog> {
                 diagnostic.code,
                 diagnostic.span.start,
                 diagnostic.span.end,
-                self.renderer.render(diagnostic)?
+                self.renderer.render(diagnostic)
             )?;
             for label in &diagnostic.labels {
                 if let Some(message) = &label.message {
@@ -832,7 +832,7 @@ impl<'catalog> Repl<'catalog> {
                         "    {}..{} {}",
                         label.span.start,
                         label.span.end,
-                        self.renderer.render_message(message)?
+                        self.renderer.render_message(message)
                     )?;
                 }
             }
@@ -840,7 +840,7 @@ impl<'catalog> Repl<'catalog> {
                 writeln!(
                     stderr,
                     "    {}",
-                    self.renderer.render_message(&note.message)?
+                    self.renderer.render_message(&note.message)
                 )?;
             }
         }
@@ -1423,7 +1423,7 @@ impl<'catalog> Repl<'catalog> {
                 stdout,
                 stderr,
                 artifacts.preview_strict_with(object.id.as_str(), |message| {
-                    self.renderer.render_message(message)
+                    Ok::<_, ReplError>(self.renderer.render_message(message))
                 })?,
                 affordance,
                 object.id.as_str(),
@@ -3988,8 +3988,6 @@ impl LineSource for EditorLines<'_> {
 enum ReplError {
     Io { path: String, error: io::Error },
     Stdio(io::Error),
-    DiagnosticCatalog(interloko_diagnostics::DiagnosticCatalogError),
-    DiagnosticRender(interloko_diagnostics::DiagnosticRenderError),
     LineEditor(ReedlineError),
     MissingSource,
 }
@@ -3999,8 +3997,6 @@ impl fmt::Display for ReplError {
         match self {
             Self::Io { path, error } => write!(formatter, "{path}: {error}"),
             Self::Stdio(error) => write!(formatter, "{error}"),
-            Self::DiagnosticCatalog(error) => write!(formatter, "{error}"),
-            Self::DiagnosticRender(error) => write!(formatter, "{error}"),
             Self::LineEditor(error) => write!(formatter, "{error}"),
             Self::MissingSource => write!(formatter, "internal error: missing REPL source file"),
         }
@@ -4011,8 +4007,6 @@ impl Error for ReplError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Io { error, .. } | Self::Stdio(error) => Some(error),
-            Self::DiagnosticCatalog(error) => Some(error),
-            Self::DiagnosticRender(error) => Some(error),
             Self::LineEditor(error) => Some(error),
             Self::MissingSource => None,
         }
@@ -4022,18 +4016,6 @@ impl Error for ReplError {
 impl From<io::Error> for ReplError {
     fn from(error: io::Error) -> Self {
         Self::Stdio(error)
-    }
-}
-
-impl From<interloko_diagnostics::DiagnosticCatalogError> for ReplError {
-    fn from(error: interloko_diagnostics::DiagnosticCatalogError) -> Self {
-        Self::DiagnosticCatalog(error)
-    }
-}
-
-impl From<interloko_diagnostics::DiagnosticRenderError> for ReplError {
-    fn from(error: interloko_diagnostics::DiagnosticRenderError) -> Self {
-        Self::DiagnosticRender(error)
     }
 }
 
@@ -4078,7 +4060,7 @@ mod tests {
     #[test]
     fn form_records_summarize_accepted_definitions() {
         let catalog = DiagnosticCatalog::english().unwrap();
-        let mut repl = Repl::new(OutputStyle::Plain, catalog.renderer().unwrap());
+        let mut repl = Repl::new(OutputStyle::Plain, DiagnosticOutput::new(Some(&catalog)));
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         for line in [
@@ -4156,7 +4138,7 @@ mod tests {
     #[test]
     fn completes_object_and_dispatch_ids_from_last_artifacts() {
         let catalog = DiagnosticCatalog::english().unwrap();
-        let mut repl = Repl::new(OutputStyle::Plain, catalog.renderer().unwrap());
+        let mut repl = Repl::new(OutputStyle::Plain, DiagnosticOutput::new(Some(&catalog)));
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         for line in [
