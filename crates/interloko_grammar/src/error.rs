@@ -92,8 +92,10 @@ pub enum GrammarSourceDiagnosticCode {
     EmptyBody,
     /// A rule name appeared more than once in the same grammar source.
     DuplicateName,
+    /// A definition with `=` would implicitly replace an inherited rule.
+    ImplicitOverride,
     /// A `rule` line carried an unrecognized modifier token between the
-    /// name and the `=`. Recognized modifier tokens are `raw`, `@name`, and
+    /// name and the `=`. Recognized modifier tokens are `raw`, `local`, `@name`, and
     /// `@name=value`.
     UnknownRuleModifier,
     /// A formal parameter is missing, malformed or repeated.
@@ -120,6 +122,7 @@ impl GrammarSourceDiagnosticCode {
             Self::EmptyName => "empty-name",
             Self::EmptyBody => "empty-body",
             Self::DuplicateName => "duplicate-name",
+            Self::ImplicitOverride => "implicit-override",
             Self::UnknownRuleModifier => "unknown-rule-modifier",
             Self::InvalidParameters => "invalid-parameters",
             Self::InvalidExpression => "invalid-expression",
@@ -139,8 +142,11 @@ impl GrammarSourceDiagnosticCode {
             Self::EmptyName => "rule name must not be empty",
             Self::EmptyBody => "rule body must not be empty",
             Self::DuplicateName => "rule name was already declared in this grammar",
+            Self::ImplicitOverride => {
+                "inherited rule requires an explicit override (`:=`) or extension (`+=`)"
+            }
             Self::UnknownRuleModifier => {
-                "unrecognized rule modifier; expected `raw`, `@name`, `@name=value`, or nothing"
+                "unrecognized rule modifier; expected `raw`, `local`, `@name`, `@name=value`, or nothing"
             }
             Self::InvalidParameters => "formal parameters must be distinct nonempty names",
             Self::InvalidExpression => "malformed rule expression or missing operand",

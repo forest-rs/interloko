@@ -97,34 +97,10 @@ pub enum RuleExpression<'g> {
     },
     /// Parent-grammar rule reference.
     ///
-    /// Surface syntax: `super.rule-name` inside a rule body. Only
-    /// meaningful when the containing grammar was built via
-    /// [`CompiledGrammar::compile_with_parent`](crate::CompiledGrammar::compile_with_parent). The kernel switches
-    /// to the parent grammar's own rule lookup and runs `rule-name`
-    /// the way the parent would on its own — inner `Rule(...)`
-    /// references inside the parent's body resolve against the
-    /// parent's grammar (with its own parent chain), not against the
-    /// child's overrides. This makes the semantics deterministic
-    /// across multi-level inheritance: every `super.foo` resolves to
-    /// "the foo this grammar's immediate parent would match," and a
-    /// `super.foo` inside the parent's body reaches the grandparent.
-    ///
-    /// Practical consequence: an override that wants to add an
-    /// alternative on top of the parent's behavior (a common case)
-    /// composes cleanly via `super`. An override that wants child
-    /// rule changes to propagate into the parent's body when reached
-    /// through `super` is *not* what this implements — call the
-    /// child's rules directly in those cases.
-    ///
-    /// `Super` is one face of a broader invariant: the matcher
-    /// always runs a rule body in the grammar that authored it.
-    /// That applies to *every* inherited rule, not only the ones
-    /// that contain an explicit `super`. When a child looks up a
-    /// rule inherited from an ancestor, the body executes against
-    /// the ancestor's lookup — so any `Rule(...)` references inside
-    /// resolve in the authoring grammar's scope. `Super` is the
-    /// explicit version of that same routing rule, lifted one level
-    /// up the chain.
+    /// `super.rule-name` selects the immediate parent of the grammar
+    /// that authored this expression. The selected rule runs in its own
+    /// lexical scope. Calls within the body follow the composed grammar
+    /// unless the referenced rule is declared `local`.
     ///
     /// Currently only bare rule names are accepted after `super.`.
     /// Parametric parent references (`super.rule-name<args>`) are

@@ -698,7 +698,7 @@ fn compiled_grammar_with_parent_inherits_lookups() {
     let parent = CompiledGrammar::compile(parse_grammar_source(
         "grammar parent\nrule digit = [0-9]\nrule shared = `parent`\nend\n",
     ));
-    let child_rules = parse_grammar_source("grammar child\nrule shared = `child`\nend\n");
+    let child_rules = parse_grammar_source("grammar child\nrule shared := `child`\nend\n");
     let child = CompiledGrammar::compile_with_parent(child_rules, &parent);
 
     // Child override wins for `shared`.
@@ -770,7 +770,7 @@ fn super_rule_dispatches_to_parent_definition() {
         "grammar parent\nrule greeting = `hello`\nend\n",
     ));
     let child_rules = parse_grammar_source(
-        "grammar child extends parent\nrule greeting = super.greeting `world`\nend\n",
+        "grammar child extends parent\nrule greeting := super.greeting `world`\nend\n",
     );
     let child = CompiledGrammar::compile_with_parent(child_rules, &parent);
     let parse = interpret_region_compiled(&child, "greeting", "hello world", 0)
@@ -779,19 +779,14 @@ fn super_rule_dispatches_to_parent_definition() {
 }
 
 #[test]
-fn super_rule_runs_parent_body_with_parents_lookup() {
-    // `super.outer` runs the parent's `outer` rule with the
-    // parent's own grammar in scope. The parent's body references
-    // `inner`; that `Rule("inner")` resolves to the parent's
-    // inner, NOT to the child's override. The child's override
-    // only applies to references inside the child's own bodies.
+fn super_rule_keeps_local_helpers_in_the_parent_scope() {
     let parent = CompiledGrammar::compile(parse_grammar_source(
-        "grammar parent\nrule outer = inner\nrule inner = `1`\nend\n",
+        "grammar parent\nrule outer = inner\nrule inner local = `1`\nend\n",
     ));
     let child_rules = parse_grammar_source(
         "grammar child extends parent\n\
-         rule outer = super.outer `2`\n\
-         rule inner = `9`\n\
+         rule outer := super.outer `2`\n\
+         rule inner := `9`\n\
          end\n",
     );
     let child = CompiledGrammar::compile_with_parent(child_rules, &parent);
@@ -833,7 +828,7 @@ fn super_rule_inside_inherited_rule_targets_the_rules_own_parent() {
     ));
     let parent_rules = parse_grammar_source(
         "grammar parent extends grand\n\
-         rule item = `p`\n\
+         rule item := `p`\n\
          rule wrapper = super.item\n\
          end\n",
     );
@@ -870,7 +865,7 @@ fn super_rule_inside_inherited_parametric_rule_targets_authoring_parent() {
     ));
     let parent_rules = parse_grammar_source(
         "grammar parent extends grand\n\
-         rule item = `p`\n\
+         rule item := `p`\n\
          rule wrapper<x> = x super.item\n\
          end\n",
     );
@@ -885,24 +880,16 @@ fn super_rule_inside_inherited_parametric_rule_targets_authoring_parent() {
 }
 
 #[test]
-fn super_rule_inherited_parametric_inner_ref_uses_parent_scope() {
-    // Parent defines a parametric wrapper that calls an inner
-    // rule by name. Child inherits the parametric wrapper and
-    // overrides the inner rule with a different body. The
-    // inherited wrapper's `Rule("inner")` reference must resolve
-    // in the parent's scope (where the wrapper was authored), so
-    // the child's override does NOT apply when the wrapper is
-    // reached through inheritance — matching the verbatim
-    // semantics used for ordinary inherited bodies.
+fn inherited_parametric_rule_keeps_local_helpers_in_scope() {
     let parent = CompiledGrammar::compile(parse_grammar_source(
         "grammar parent\n\
-         rule inner = `1`\n\
+         rule inner local = `1`\n\
          rule wrapper<x> = x inner\n\
          end\n",
     ));
     let child_rules = parse_grammar_source(
         "grammar child extends parent\n\
-         rule inner = `9`\n\
+         rule inner := `9`\n\
          rule root = wrapper<`!`>\n\
          end\n",
     );
@@ -976,11 +963,13 @@ fn super_rule_resolves_to_immediate_parent_in_multi_level_chain() {
     let grandparent = CompiledGrammar::compile(parse_grammar_source(
         "grammar grand\nrule digits = `1`\nend\n",
     ));
-    let parent_rules =
-        parse_grammar_source("grammar parent extends grand\nrule digits = super.digits `2`\nend\n");
+    let parent_rules = parse_grammar_source(
+        "grammar parent extends grand\nrule digits := super.digits `2`\nend\n",
+    );
     let parent = CompiledGrammar::compile_with_parent(parent_rules, &grandparent);
-    let child_rules =
-        parse_grammar_source("grammar child extends parent\nrule digits = super.digits `3`\nend\n");
+    let child_rules = parse_grammar_source(
+        "grammar child extends parent\nrule digits := super.digits `3`\nend\n",
+    );
     let child = CompiledGrammar::compile_with_parent(child_rules, &parent);
 
     let parent_match = interpret_region_compiled(&parent, "digits", "12", 0)
@@ -2114,7 +2103,7 @@ end
     let child_override = CompiledGrammar::compile_with_parent(
         parse_grammar_source(
             "grammar child extends parent\n\
-             rule trivia raw = [\\s] | `--` [^\\n]*\n\
+             rule trivia raw := [\\s] | `--` [^\\n]*\n\
              end\n",
         ),
         &parent,
@@ -2128,7 +2117,7 @@ end
     let child_compose = CompiledGrammar::compile_with_parent(
         parse_grammar_source(
             "grammar child extends parent\n\
-             rule trivia raw = super.trivia | `/*` until(`*/`) `*/`\n\
+             rule trivia raw := super.trivia | `/*` until(`*/`) `*/`\n\
              end\n",
         ),
         &parent,
@@ -2309,7 +2298,7 @@ end
     );
     // `:=` overrode `ident` in `leaf` to allow digits and underscores.
     assert_eq!(
-        interpret_region_compiled(&compiled, "ident", "foo_1", 0)
+        interpret_region_compiled(&compiled, "expr", "foo_1", 0)
             .expect("leaf ident override")
             .root
             .text,
@@ -2626,14 +2615,20 @@ fn parametric_recursion_can_consume_input_and_nest_finite_arguments() {
 }
 
 #[test]
-fn validation_resolves_references_in_the_authoring_grammar() {
+fn composed_rule_signature_cannot_invalidate_inherited_calls() {
     let base =
         parse_grammar_source_full("grammar base\nrule pair<x> = x x\nrule root = pair<[0-9]>\nend");
     let child =
         parse_grammar_source_full("grammar child extends base\nrule pair<x, y> := x y\nend");
-    let grammar = CompiledGrammar::resolve_target(&[base, child], "child").unwrap();
-    assert!(grammar.validate_parametric_arity().is_empty());
-    assert!(interpret_region_compiled(&grammar, "root", "42", 0).is_ok());
+    let Err(GrammarInheritanceError::ValidationFailed { diagnostics, .. }) =
+        CompiledGrammar::resolve_target(&[base, child], "child")
+    else {
+        panic!("incompatible signature accepted")
+    };
+    assert_eq!(
+        diagnostics[0].code(),
+        GrammarSourceDiagnosticCode::ParametricRuleArityMismatch
+    );
 }
 
 #[test]
@@ -2707,9 +2702,9 @@ fn recovery_preserves_skipped_unicode_and_ignores_zero_width_resyncs() {
 }
 
 #[test]
-fn recovery_uses_the_root_authors_rules_and_entry_grammars_trivia() {
+fn recovery_uses_local_helpers_and_entry_grammars_trivia() {
     let parent = CompiledGrammar::compile(parse_grammar_source(
-        "rule root = item+\nrule item = [a] `!`\n",
+        "rule root = item+\nrule item local = [a] `!`\n",
     ));
     let grammar = CompiledGrammar::compile_with_parent(
         parse_grammar_source("rule item := [b]\nrule trivia raw = [#]\n"),
@@ -2884,4 +2879,92 @@ fn malformed_parameter_lists_and_missing_operands_have_source_diagnostics() {
         assert_eq!(rules.len(), 1, "{line}");
         assert_eq!(rules[0].name, "valid");
     }
+}
+
+#[test]
+fn composed_rule_dispatches_from_inherited_entry_and_recovery() {
+    let base = parse_grammar_source_full(
+        "grammar base\nrule program = expr+\nrule expr = digit\nrule digit local = [0-9]\nend",
+    );
+    let mid = parse_grammar_source_full(
+        "grammar mid extends base\nrule expr += hex\nrule hex raw = `0` [x] [a-f]+\nrule pair = expr expr\nend",
+    );
+    let leaf = parse_grammar_source_full(
+        "grammar leaf extends mid\nrule expr += `yes`\nrule digit := `no`\nrule original = super.expr\nend",
+    );
+    let g = CompiledGrammar::resolve_target(&[leaf, base, mid], "leaf").unwrap();
+    let text = "yes 0xff 7";
+    let parsed = interpret_region_compiled(&g, "program", text, 12).unwrap();
+    assert_eq!(parsed.root.children.len(), 3);
+    let report = interpret_region_recovering(&g, "program", text, 12);
+    assert!(report.errors.is_empty());
+    assert_eq!(report.root.unwrap(), parsed.root);
+    assert!(interpret_region_compiled(&g, "pair", "yes yes", 0).is_ok());
+    assert!(interpret_region_compiled(&g, "program", "no", 0).is_err());
+    assert!(interpret_region_compiled(&g, "original", "yes", 0).is_err());
+    assert!(interpret_region_compiled(&g, "original", "0xff", 0).is_ok());
+}
+
+#[test]
+fn composed_rule_dispatch_preserves_parameters_and_checks_arity() {
+    let base = CompiledGrammar::compile(parse_grammar_source(
+        "rule root = wrap<digit>\nrule wrap<x> = x\nrule digit local = [0-9]",
+    ));
+    let child = CompiledGrammar::try_compile_with_parent(
+        parse_grammar_source("rule wrap<value> := `(` value `)`\nrule digit := [a-z]"),
+        &base,
+    )
+    .unwrap();
+    assert!(interpret_region_compiled(&child, "root", "(7)", 0).is_ok());
+    assert!(interpret_region_compiled(&child, "root", "(x)", 0).is_err());
+    let errors = CompiledGrammar::try_compile_with_parent(
+        parse_grammar_source("rule wrap := `bad`"),
+        &child,
+    )
+    .unwrap_err();
+    assert_eq!(
+        errors[0].code(),
+        GrammarSourceDiagnosticCode::ParametricRuleArityMismatch
+    );
+}
+
+#[test]
+fn calls_inside_super_keep_the_entry_grammar() {
+    let base = CompiledGrammar::compile(parse_grammar_source("rule expr = `(` expr `)` | [0-9]"));
+    let child =
+        CompiledGrammar::try_compile_with_parent(parse_grammar_source("rule expr += `yes`"), &base)
+            .unwrap();
+    assert!(interpret_region_compiled(&child, "expr", "(yes)", 0).is_ok());
+    assert!(interpret_region_compiled(&base, "expr", "(yes)", 0).is_err());
+}
+
+#[test]
+fn inherited_entry_uses_composed_rules_but_super_selects_the_previous_body() {
+    let base = parse_grammar_source_full(
+        "grammar base\nrule root = outer\nrule outer = inner\nrule inner = [a]",
+    );
+    let child = parse_grammar_source_full(
+        "grammar child extends base\nrule outer := super.outer [!]\nrule inner := [b]",
+    );
+    let grammar = CompiledGrammar::resolve_target(&[base, child], "child").unwrap();
+    let root = interpret_region_compiled(&grammar, "root", "b!", 0)
+        .unwrap()
+        .root;
+    assert_eq!(root.children[0].children[0].name(), Some("outer"));
+    assert!(interpret_region_compiled(&grammar, "root", "a!", 0).is_err());
+}
+
+#[test]
+fn explicit_override_required_even_when_the_rule_is_inherited_indirectly() {
+    let base = CompiledGrammar::compile(parse_grammar_source("rule item = [a]"));
+    let mid = CompiledGrammar::compile_with_parent(vec![], &base);
+    let errors =
+        CompiledGrammar::try_compile_with_parent(parse_grammar_source("rule item = [b]"), &mid)
+            .unwrap_err();
+    assert_eq!(errors[0].code().as_str(), "implicit-override");
+    let (_, diagnostics) = parse_grammar_source_with_diagnostics("rule item open = [a]");
+    assert_eq!(
+        diagnostics[0].code(),
+        GrammarSourceDiagnosticCode::UnknownRuleModifier
+    );
 }

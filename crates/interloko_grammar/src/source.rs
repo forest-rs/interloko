@@ -174,7 +174,7 @@ fn parse_grammar_source_inner(
             ));
             continue;
         }
-        let Some((trivia, annotations)) = parse_rule_modifiers(modifier_remainder) else {
+        let Some((trivia, local, annotations)) = parse_rule_modifiers(modifier_remainder) else {
             diagnostics.push(GrammarSourceDiagnostic::new(
                 trimmed_span,
                 GrammarSourceDiagnosticCode::UnknownRuleModifier,
@@ -216,6 +216,7 @@ fn parse_grammar_source_inner(
             annotations,
             source_span: trimmed_span,
             trivia,
+            local,
             params,
             definition_kind,
         });
@@ -331,18 +332,21 @@ fn find_first_rule_separator(input: &str) -> Option<(usize, RuleDefinitionKind, 
     None
 }
 
-fn parse_rule_modifiers(input: &str) -> Option<(TriviaMode, Vec<RuleAnnotation<'_>>)> {
+fn parse_rule_modifiers(input: &str) -> Option<(TriviaMode, bool, Vec<RuleAnnotation<'_>>)> {
     let mut trivia = TriviaMode::Default;
+    let mut local = false;
     let mut annotations = Vec::new();
     for modifier in split_whitespace_top_level(input) {
         if modifier == "raw" {
             trivia = TriviaMode::Raw;
+        } else if modifier == "local" {
+            local = true;
         } else {
             let annotation = parse_rule_annotation(modifier)?;
             annotations.push(annotation);
         }
     }
-    Some((trivia, annotations))
+    Some((trivia, local, annotations))
 }
 
 fn parse_rule_annotation(input: &str) -> Option<RuleAnnotation<'_>> {
