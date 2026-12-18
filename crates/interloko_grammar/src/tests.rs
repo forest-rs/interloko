@@ -3425,3 +3425,126 @@ fn recovery_uses_the_surviving_branch_author() {
     assert_eq!(report.errors.len(), 1);
     assert_eq!(root.children[1].text, "!");
 }
+
+#[test]
+fn host_order_composes_independent_layers_and_anchors_super() {
+    let base = parse_grammar_source_full("grammar base\nrule token = [a] #base");
+    let first = parse_grammar_source_full("grammar one extends base\nrule token += [b] #one");
+    let second = parse_grammar_source_full(
+        "grammar two extends base\nrule token += [b] #two\nrule prior = super.token",
+    );
+    let header_only =
+        CompiledGrammar::resolve_target(&[base.clone(), first.clone(), second.clone()], "two")
+            .unwrap();
+    assert!(interpret_region_compiled(&header_only, "prior", "b", 0).is_err());
+    let g = CompiledGrammar::compose(base.clone(), [first.clone(), second.clone()]).unwrap();
+    assert_eq!(
+        interpret_region_compiled(&g, "token", "b", 0)
+            .unwrap()
+            .root
+            .alternative_name,
+        Some("two")
+    );
+    assert_eq!(
+        interpret_region_compiled(&g, "prior", "b", 0)
+            .unwrap()
+            .root
+            .children[0]
+            .alternative_name,
+        Some("one")
+    );
+    let reversed = CompiledGrammar::compose(base, [second, first]).unwrap();
+    assert_eq!(
+        interpret_region_compiled(&reversed, "token", "b", 0)
+            .unwrap()
+            .root
+            .alternative_name,
+        Some("one")
+    );
+    assert!(interpret_region_compiled(&reversed, "prior", "b", 0).is_err());
+}
+
+#[test]
+fn composition_reports_the_first_invalid_layer() {
+    use GrammarInheritanceError as Error;
+    let base = parse_grammar_source_full("grammar base\nrule item = [a]");
+    let compose = |text| CompiledGrammar::compose(base.clone(), [parse_grammar_source_full(text)]);
+    assert!(CompiledGrammar::compose(base.clone(), []).is_ok());
+    assert!(matches!(
+        compose("rule other = [b]"),
+        Err(Error::MissingGrammarName { index: 1 })
+    ));
+    assert!(matches!(
+        compose("grammar base"),
+        Err(Error::DuplicateGrammarName { .. })
+    ));
+    assert!(matches!(
+        compose("grammar next extends missing"),
+        Err(Error::MissingParent { .. })
+    ));
+    for source in [
+        "grammar bad\nrule item += ",
+        "grammar bad\nrule item -= absent",
+    ] {
+        assert!(matches!(
+            compose(source),
+            Err(Error::ValidationFailed { grammar: "bad", .. })
+        ));
+    }
+}
+
+#[test]
+fn pushing_and_popping_layers_reuses_earlier_grammars() {
+    let turtle = parse_grammar_source_full(
+        "grammar Turtle\nrule drawing = command+\nrule command = [f] #forward | [w] #wait",
+    );
+    let color =
+        parse_grammar_source_full("grammar Color extends Turtle\nrule command += [c] #color");
+    let print = parse_grammar_source_full("grammar Print extends Turtle\nrule command -= wait");
+    let mut g = CompiledGrammar::compose(turtle.clone(), []).unwrap();
+    let original = g.rules().as_ptr();
+    assert!(!g.pop_layer());
+    g.push_layer(color.clone()).unwrap();
+    let colored = g.rules().as_ptr();
+    g.push_layer(print.clone()).unwrap();
+    assert_eq!(
+        g,
+        CompiledGrammar::compose(turtle, [color, print.clone()]).unwrap()
+    );
+    assert!(interpret_region_compiled(&g, "drawing", "fcw", 0).is_err());
+    assert!(g.pop_layer());
+    assert_eq!(g.rules().as_ptr(), colored);
+    assert!(interpret_region_compiled(&g, "drawing", "fcw", 0).is_ok());
+    assert!(g.pop_layer());
+    assert_eq!(g.rules().as_ptr(), original);
+    g.push_layer(print).unwrap();
+    assert!(interpret_region_compiled(&g, "drawing", "f", 0).is_ok());
+    assert!(interpret_region_compiled(&g, "drawing", "c", 0).is_err());
+    assert!(interpret_region_compiled(&g, "drawing", "w", 0).is_err());
+}
+
+#[test]
+fn failed_pushes_restore_the_full_stack() {
+    let mut g = CompiledGrammar::compose(
+        parse_grammar_source_full("grammar base\nrule item = [a] #a"),
+        [parse_grammar_source_full(
+            "grammar more\nrule item += [b] #b",
+        )],
+    )
+    .unwrap();
+    let before = g.clone();
+    let original = g.rules().as_ptr();
+    for source in [
+        "rule unnamed = [x]",
+        "grammar base",
+        "grammar bad extends missing",
+        "grammar bad\nrule item += ",
+        "grammar bad\nrule item -= a | b",
+        "grammar bad\nrule item := missing",
+        "grammar bad\nrule item += [a] #b",
+    ] {
+        assert!(g.push_layer(parse_grammar_source_full(source)).is_err());
+        assert_eq!(g, before);
+        assert_eq!(g.rules().as_ptr(), original);
+    }
+}

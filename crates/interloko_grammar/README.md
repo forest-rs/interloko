@@ -342,7 +342,43 @@ assert!(parse.root.find_rules("trivia").is_empty());
 assert!(interpret_region_compiled(&compiled, "pair", "// nope\nalpha: beta", 0).is_err());
 ```
 
-## Grammar Inheritance and Effective Rules
+## Grammar composition
+
+Use [`CompiledGrammar::compose`] to combine independent layers in host order.
+The base comes first. Later layers take priority. Each layer can omit `extends`
+or name an earlier layer it requires. All layers share a rule namespace.
+Give independent helpers distinct names. Two definitions of `helper` with
+`=` conflict even if both mark it `local`. The modifier controls how
+calls resolve within the shared namespace.
+
+```rust
+use interloko_grammar::{CompiledGrammar, interpret_region_compiled, parse_grammar_source_full};
+
+let base = parse_grammar_source_full("grammar base\nrule value = [0-9] #digit | `nil` #nil");
+let flags = parse_grammar_source_full("grammar flags extends base\nrule value += `yes` #yes");
+let strict = parse_grammar_source_full("grammar strict extends base\nrule value -= nil");
+let grammar = CompiledGrammar::compose(base, [flags, strict]).unwrap();
+let parsed = interpret_region_compiled(&grammar, "value", "yes", 0).unwrap();
+assert_eq!(parsed.root.alternative_name, Some("yes"));
+assert!(interpret_region_compiled(&grammar, "value", "nil", 0).is_err());
+```
+
+In `strict`, `super.value` sees both `base` and `flags`. Call
+[`CompiledGrammar::resolve_target`] instead to follow only the declared
+parent links.
+
+### Changing the stack
+
+Use [`CompiledGrammar::push_layer`] to try a new dialect on an existing
+grammar. It builds and checks one new effective rule table. A failed push
+leaves the grammar unchanged. [`CompiledGrammar::pop_layer`] restores the
+previous table without recompiling. At the base it returns `false`.
+
+To change an earlier layer, pop back to the last unchanged layer and push
+the revised sources in order. Keep the parsed sources you want to reuse.
+[`CompiledGrammar::compose`] remains the one-call option for a fixed stack.
+
+### Inheritance and effective rules
 
 Grammars can extend another grammar with `grammar Child extends Parent`. Child
 rules may introduce new rules (`=`), explicitly override an ancestor rule
