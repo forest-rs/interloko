@@ -196,7 +196,19 @@ fn parse_grammar_source_inner(
             ));
             continue;
         }
-        let parsed = parse_rule_expression(expression);
+        let parsed = if definition_kind == RuleDefinitionKind::Subtract {
+            let names = expression.split('|').map(str::trim);
+            if !names.clone().all(valid_name) {
+                diagnostics.push(GrammarSourceDiagnostic::new(
+                    trimmed_span,
+                    GrammarSourceDiagnosticCode::InvalidSelector,
+                ));
+                continue;
+            }
+            RuleExpression::Choice(names.map(RuleExpression::rule).collect())
+        } else {
+            parse_rule_expression(expression)
+        };
         if let Some(code) = expression_error(&parsed) {
             diagnostics.push(GrammarSourceDiagnostic::new(trimmed_span, code));
             continue;
@@ -268,83 +280,34 @@ fn expression_error(expression: &RuleExpression<'_>) -> Option<GrammarSourceDiag
 }
 
 fn split_rule_definition(input: &str) -> Option<(&str, RuleDefinitionKind, &str)> {
-    if let Some((index, kind, op_len)) = find_spaced_rule_separator(input) {
-        return Some((&input[..index], kind, &input[index + op_len..]));
-    }
-    let (index, kind, op_len) = find_first_rule_separator(input)?;
-    let header = &input[..index];
-    (!header.contains('@')).then_some((header, kind, &input[index + op_len..]))
-}
-
-fn find_spaced_rule_separator(input: &str) -> Option<(usize, RuleDefinitionKind, usize)> {
+    // Prefer a spaced operator so annotation values such as @kind=atom
+    // stay in the header. Keep the first compact form for plain headers.
+    let mut compact = None;
     let mut in_literal = false;
     for (index, ch) in input.char_indices() {
-        match ch {
-            '`' => in_literal = !in_literal,
-            ':' | '+' if !in_literal => {
-                let kind = if ch == ':' {
-                    RuleDefinitionKind::Override
-                } else {
-                    RuleDefinitionKind::Extend
-                };
-                let rest = &input[index + ch.len_utf8()..];
-                if rest.starts_with('=')
-                    && input[..index]
-                        .chars()
-                        .next_back()
-                        .is_some_and(char::is_whitespace)
-                    && rest['='.len_utf8()..]
-                        .chars()
-                        .next()
-                        .is_some_and(char::is_whitespace)
-                {
-                    return Some((index, kind, ch.len_utf8() + '='.len_utf8()));
-                }
-            }
-            '=' if !in_literal
-                && input[..index]
-                    .chars()
-                    .next_back()
-                    .is_some_and(char::is_whitespace)
-                && input[index + ch.len_utf8()..]
-                    .chars()
-                    .next()
-                    .is_some_and(char::is_whitespace) =>
-            {
-                return Some((index, RuleDefinitionKind::Define, '='.len_utf8()));
-            }
-            _ => {}
+        if ch == '`' {
+            in_literal = !in_literal;
+        }
+        if in_literal || ch != '=' {
+            continue;
+        }
+        let before = &input[..index];
+        let (header, kind) = match before.chars().next_back() {
+            Some(':') => (&before[..index - 1], RuleDefinitionKind::Override),
+            Some('+') => (&before[..index - 1], RuleDefinitionKind::Extend),
+            Some('-') => (&before[..index - 1], RuleDefinitionKind::Subtract),
+            _ => (before, RuleDefinitionKind::Define),
+        };
+        let body = &input[index + 1..];
+        let parts = (header, kind, body);
+        if header.ends_with(char::is_whitespace) && body.starts_with(char::is_whitespace) {
+            return Some(parts);
+        }
+        if !header.contains('@') {
+            compact.get_or_insert(parts);
         }
     }
-    None
-}
-
-fn find_first_rule_separator(input: &str) -> Option<(usize, RuleDefinitionKind, usize)> {
-    let mut in_literal = false;
-    for (index, ch) in input.char_indices() {
-        match ch {
-            '`' => in_literal = !in_literal,
-            ':' if !in_literal && input[index + ch.len_utf8()..].starts_with('=') => {
-                return Some((
-                    index,
-                    RuleDefinitionKind::Override,
-                    ch.len_utf8() + '='.len_utf8(),
-                ));
-            }
-            '+' if !in_literal && input[index + ch.len_utf8()..].starts_with('=') => {
-                return Some((
-                    index,
-                    RuleDefinitionKind::Extend,
-                    ch.len_utf8() + '='.len_utf8(),
-                ));
-            }
-            '=' if !in_literal => {
-                return Some((index, RuleDefinitionKind::Define, '='.len_utf8()));
-            }
-            _ => {}
-        }
-    }
-    None
+    compact
 }
 
 fn parse_rule_modifiers(input: &str) -> Option<(TriviaMode, bool, Vec<RuleAnnotation<'_>>)> {

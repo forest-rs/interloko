@@ -346,13 +346,37 @@ assert!(interpret_region_compiled(&compiled, "pair", "// nope\nalpha: beta", 0).
 
 Grammars can extend another grammar with `grammar Child extends Parent`. Child
 rules may introduce new rules (`=`), explicitly override an ancestor rule
-(`:=`), or prepend alternatives to an inherited choice (`+=`).
-Each branch keeps the scope of the grammar that contributed it.
+(`:=`), prepend alternatives to an inherited choice (`+=`), or remove
+alternatives by label (`-=`). Each branch keeps the scope of the grammar
+that contributed it.
+
+```text
+grammar expressions
+rule expr = expr `+` [0-9] #sum | expr `-` [0-9] #difference | [0-9] #digit
+end
+
+grammar digits extends expressions
+rule expr -= sum | difference
+end
+```
+
+The right side of `-=` lists labels without the `#`. Unlabeled alternatives
+and the relative order of surviving branches are preserved. Strict compilation
+rejects missing or repeated labels and edits that leave no alternatives.
+Another layer can reuse a removed label. For a parameterized rule, repeat
+its parameter list on the edit. Write `rule a- = b` with a space if
+the rule name ends in a hyphen. The compact form `rule a-=b` subtracts
+the label `b` from `a`.
+
+Selectors never call rules. Without an inherited target, unchecked
+compilation keeps the declaration for inspection and gives the rule an
+empty choice that cannot match. Strict compilation reports
+`unknown-super-rule`.
 
 [`CompiledGrammar::resolve_stack`] and [`CompiledGrammar::resolve_target`]
 resolve a set of [`ParsedGrammarSource`] values by header name and `extends`
 clauses, checking for missing parents, inheritance cycles, duplicate names,
-invalid override/extend targets, unresolved references and argument counts.
+invalid edit targets, unresolved references and argument counts.
 
 ### Dispatch and migration
 
@@ -388,7 +412,7 @@ Calling `digit` directly in the dialect selects its new definition.
   rule itself, including for inherited alternatives. New and inherited
   branches share a cut boundary. Use `rule expr := extra | super.expr`
   when you want a separate parent node.
-- After `+=`, the effective rule's [`SourceAuthoredRule::action`] is
+- After `+=` or `-=`, the effective rule's [`SourceAuthoredRule::action`] is
   `None`. Actions stay on their original branches as
   [`RuleExpression::Transform`] values. Label branches if a host needs to
   identify the selected action. Unlabeled branches have no identity on
