@@ -3627,6 +3627,8 @@ fn style_for_token(kind: TokenKind) -> AnsiStyle {
         | TokenKind::RParen
         | TokenKind::LBracket
         | TokenKind::RBracket
+        | TokenKind::LBrace
+        | TokenKind::RBrace
         | TokenKind::VectorStart
         | TokenKind::ListStart
         | TokenKind::Comma

@@ -101,6 +101,10 @@ the grammar source, including helper rules such as `vector-items`. Base
 rules have `SourceAuthored` origin and byte spans in their grammar resource.
 Call nodes refer to `call-expression` and argument lists to `argument-list`.
 
+Exhaustive matches on `TokenKind` should handle `LBrace` and `RBrace` as
+delimiters. The lexer preserves braces even in environments whose grammar
+rejects them.
+
 Existing environment providers can continue to implement `records()`.
 Providers that compose grammars can override `prepare()` to supply the
 compiled grammar and its matching inspection records together.
