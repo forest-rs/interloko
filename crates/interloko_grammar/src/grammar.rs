@@ -6,9 +6,14 @@
 //! [`CompiledGrammar`], and the internal [`RuleLookup`] adapter used by the
 //! matcher to resolve rules across single-slice and inherited grammars.
 
+mod composition;
+
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
+use composition::Edit;
+pub(crate) use composition::Origin;
 use core::fmt;
 
 use crate::Span;
@@ -148,11 +153,8 @@ pub enum RuleDefinitionKind {
     Override,
     /// Explicit extension of an ancestor rule (`rule name += body`).
     ///
-    /// When compiled against a parent grammar that defines `name`, the
-    /// effective rule expression tries `body` first and falls back to
-    /// `super.<name>` (PEG ordered choice: `body | super.<name>`). Fails
-    /// [`CompiledGrammar::validate_inheritance`] when no ancestor defines that
-    /// rule.
+    /// Prepends branches to the inherited ordered choice. Each branch
+    /// retains the scope of its author. No implicit parent call is made.
     Extend,
 }
 
@@ -278,7 +280,8 @@ pub struct SourceAuthoredRule<'g> {
     /// Optional deterministic action descriptor parsed from `=> ...`.
     ///
     /// This crate records the action so callers can interpret it later; the
-    /// matcher does not execute it.
+    /// matcher does not execute it. After `+=`, this field is `None`.
+    /// Each branch keeps its own [`RuleExpression::Transform`].
     pub action: Option<GrammarAction<'g>>,
     /// Complete matched text values rejected after the expression matches.
     ///
@@ -416,6 +419,8 @@ pub struct CompiledGrammar<'g> {
     /// running the rule body — so both ordinary inherited dispatch
     /// and `super` resolve through the right grammar scope.
     rule_owner_depths: Vec<u32>,
+    /// Direct edits retain authored expressions separately from the resolved choices.
+    edits: BTreeMap<&'g str, Edit<'g>>,
     /// Grammar-wide policy for skipping trivia in non-`raw` rules.
     trivia_policy: TriviaPolicy<'g>,
 }
@@ -426,15 +431,6 @@ fn default_trivia_policy_for_rules<'g>(rules: &[SourceAuthoredRule<'g>]) -> Triv
     } else {
         TriviaPolicy::Default
     }
-}
-
-fn extend_rule_expression<'g>(name: &'g str, extension: RuleExpression<'g>) -> RuleExpression<'g> {
-    let mut alternatives = match extension {
-        RuleExpression::Choice(items) => items,
-        other => vec![other],
-    };
-    alternatives.push(RuleExpression::Super(name));
-    RuleExpression::choice(alternatives)
 }
 
 impl<'g> CompiledGrammar<'g> {
@@ -470,6 +466,7 @@ impl<'g> CompiledGrammar<'g> {
             direct_rule_indices,
             sorted_indices,
             parent: None,
+            edits: BTreeMap::new(),
             rule_owner_depths,
             trivia_policy,
         }
@@ -480,10 +477,8 @@ impl<'g> CompiledGrammar<'g> {
     /// Child rules take precedence over parent rules with the same name
     /// (override). Effective rules are ordered base-first: parent rules keep
     /// their order (with overrides replacing them in-place), followed by newly
-    /// introduced child rules in declaration order. Child rules authored with
-    /// [`RuleDefinitionKind::Extend`] (`+=`) that match an ancestor rule are
-    /// desugared to try the child's expression first and fall back to
-    /// `super.<name>`.
+    /// introduced child rules in declaration order. Extensions (`+=`)
+    /// prepend alternatives to the inherited choice in source order.
     ///
     /// Trivia policy inheritance: when `rules` directly declares a rule named
     /// [`TRIVIA_RULE_NAME`] (`"trivia"`), the compiled child selects
@@ -536,6 +531,7 @@ impl<'g> CompiledGrammar<'g> {
         // parent's slot in-place; new direct rules are appended in child
         // declaration order) while preserving `direct_rule_indices` in the
         // child's own declaration order.
+        let mut edits = BTreeMap::new();
         let mut merged = Vec::with_capacity(parent.rules.len() + rules.len());
         let mut depths = Vec::with_capacity(parent.rules.len() + rules.len());
         let mut child_rules: Vec<Option<SourceAuthoredRule<'g>>> =
@@ -551,8 +547,13 @@ impl<'g> CompiledGrammar<'g> {
             {
                 let mut child_rule = slot.take().expect("matched child rule is present");
                 if child_rule.definition_kind == RuleDefinitionKind::Extend {
-                    child_rule.expression =
-                        extend_rule_expression(child_rule.name, child_rule.expression);
+                    let (effective, edit) = parent.compose_choice(
+                        child_rule,
+                        parent_rule,
+                        parent.rule_owner_depths[parent_index],
+                    );
+                    edits.insert(effective.name, edit);
+                    child_rule = effective;
                 }
                 direct_rule_indices[child_index] = merged.len();
                 merged.push(child_rule);
@@ -579,6 +580,7 @@ impl<'g> CompiledGrammar<'g> {
             sorted_indices,
             parent: Some(Box::new(parent.clone())),
             rule_owner_depths: depths,
+            edits,
             trivia_policy,
         }
     }
@@ -772,7 +774,7 @@ impl<'g> CompiledGrammar<'g> {
     pub fn direct_rules(&self) -> Vec<&SourceAuthoredRule<'g>> {
         self.direct_rule_indices
             .iter()
-            .map(|&index| &self.rules[index])
+            .map(|&index| self.authored(&self.rules[index]))
             .collect()
     }
 
@@ -781,38 +783,42 @@ impl<'g> CompiledGrammar<'g> {
     #[must_use]
     pub fn direct_rule(&self, name: &str) -> Option<&SourceAuthoredRule<'g>> {
         let (rule, depth) = self.rule_with_depth(name)?;
-        (depth == 0).then_some(rule)
+        (depth == 0).then(|| self.authored(rule))
+    }
+
+    fn authored<'a>(&'a self, rule: &'a SourceAuthoredRule<'g>) -> &'a SourceAuthoredRule<'g> {
+        self.edits
+            .get(rule.name)
+            .map_or(rule, |edit| &edit.authored)
+    }
+
+    fn origins(&self, name: &str) -> &[Origin] {
+        self.edits.get(name).map_or(&[], |edit| &edit.origins)
     }
 
     /// Returns explicitly labeled alternatives in matching order.
     ///
-    /// Follows the parent fallback of `+=` through inherited definitions,
-    /// stopping at a replacement. Explicit calls to other rules or `super`
-    /// are ordinary expressions and do not import labels. An unknown rule
-    /// or a rule without labels yields an empty list.
+    /// Each label identifies its author, including across intervening edits.
+    /// Explicit calls to other rules or `super` do not import their labels.
     #[must_use]
     pub fn named_alternatives(&self, name: &str) -> Vec<NamedAlternative<'_, 'g>> {
+        let Some((rule, depth)) = self.rule_with_depth(name) else {
+            return Vec::new();
+        };
+        let origins = self.ancestor(depth).expect("rule owner").origins(name);
         let mut result = Vec::new();
-        let mut current = Some(self);
-        let mut owner_depth = 0;
-        while let Some(grammar) = current {
-            if let Some(rule) = grammar.direct_rule(name) {
-                rule.expression.visit(&mut |expr| {
-                    if let RuleExpression::Alternative { name, inner } = expr {
-                        result.push(NamedAlternative {
-                            name,
-                            expression: inner,
-                            owner_grammar: grammar.name(),
-                            owner_depth,
-                        });
-                    }
-                });
-                if rule.definition_kind != RuleDefinitionKind::Extend {
-                    break;
+        for (index, branch) in rule.expression.alternatives().iter().enumerate() {
+            let owner_depth = depth + origins.get(index).map_or(0, |origin| origin.depth);
+            branch.visit(&mut |expr| {
+                if let RuleExpression::Alternative { name, inner } = expr {
+                    result.push(NamedAlternative {
+                        name,
+                        expression: inner,
+                        owner_depth,
+                        owner_grammar: self.ancestor(owner_depth).and_then(Self::name),
+                    });
                 }
-            }
-            current = grammar.parent();
-            owner_depth += 1;
+            });
         }
         result
     }
@@ -971,9 +977,20 @@ impl<'g> CompiledGrammar<'g> {
             let owner = self
                 .ancestor(*depth)
                 .expect("effective rule has an authoring grammar");
-            owner
-                .lookup()
-                .validate_references(rule, require_resolved, diagnostics);
+            let origins = owner.origins(rule.name);
+            if origins.is_empty() {
+                owner
+                    .lookup()
+                    .validate_references(rule, require_resolved, diagnostics);
+                continue;
+            }
+            for (branch, origin) in rule.expression.alternatives().iter().zip(origins) {
+                let scope = owner.ancestor(origin.depth).expect("branch owner");
+                let source = scope.direct_rule(rule.name).expect("branch source");
+                scope
+                    .lookup()
+                    .check_expression(branch, source, require_resolved, diagnostics);
+            }
         }
     }
 
@@ -1077,6 +1094,17 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
             .map(|g| g.lookup())
     }
 
+    pub(crate) fn origins(self, rule: &SourceAuthoredRule<'g>) -> &'a [Origin] {
+        self.grammar
+            .map_or(&[], |grammar| grammar.origins(rule.name))
+    }
+
+    pub(crate) fn branch(self, origins: &[Origin], index: usize) -> Self {
+        origins.get(index).map_or(self, |origin| {
+            self.ancestor(origin.depth).expect("branch owner")
+        })
+    }
+
     pub(crate) fn parent(self) -> Option<RuleLookup<'a, 'g>> {
         self.grammar
             .and_then(|g| g.parent.as_deref())
@@ -1122,8 +1150,18 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
         require_resolved: bool,
         diagnostics: &mut Vec<GrammarSourceDiagnostic>,
     ) {
+        self.check_expression(&rule.expression, rule, require_resolved, diagnostics);
+    }
+
+    fn check_expression(
+        self,
+        expression: &RuleExpression<'g>,
+        rule: &SourceAuthoredRule<'g>,
+        require_resolved: bool,
+        diagnostics: &mut Vec<GrammarSourceDiagnostic>,
+    ) {
         use GrammarSourceDiagnosticCode as Code;
-        rule.expression.visit(&mut |expression| {
+        expression.visit(&mut |expression| {
             let (target, arity, missing) = match expression {
                 RuleExpression::Rule(name) if !rule.params.contains(name) => {
                     (self.rule(name), 0, Code::UnknownRule)

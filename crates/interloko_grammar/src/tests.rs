@@ -2931,9 +2931,11 @@ fn composed_rule_dispatch_preserves_parameters_and_checks_arity() {
 #[test]
 fn calls_inside_super_keep_the_entry_grammar() {
     let base = CompiledGrammar::compile(parse_grammar_source("rule expr = `(` expr `)` | [0-9]"));
-    let child =
-        CompiledGrammar::try_compile_with_parent(parse_grammar_source("rule expr += `yes`"), &base)
-            .unwrap();
+    let child = CompiledGrammar::try_compile_with_parent(
+        parse_grammar_source("rule expr := `yes` | super.expr"),
+        &base,
+    )
+    .unwrap();
     assert!(interpret_region_compiled(&child, "expr", "(yes)", 0).is_ok());
     assert!(interpret_region_compiled(&base, "expr", "(yes)", 0).is_err());
 }
@@ -3038,14 +3040,8 @@ fn named_alternatives_follow_extension_order_and_stop_at_replacement() {
     assert_eq!(root.alternative_name, Some("items"));
     assert_eq!(root.children[0].alternative_name, Some("bang"));
     assert_eq!(root.children[1].alternative_name, None);
-    assert_eq!(
-        root.children[2].children[0].alternative_name,
-        Some("letter")
-    );
-    assert_eq!(
-        root.children[3].children[0].children[0].alternative_name,
-        Some("digit")
-    );
+    assert_eq!(root.children[2].alternative_name, Some("letter"));
+    assert_eq!(root.children[3].alternative_name, Some("digit"));
 
     let duplicate = parse_grammar_source("rule item += [x] #digit");
     let errors = CompiledGrammar::try_compile_with_parent(duplicate, &grammar).unwrap_err();
@@ -3094,5 +3090,175 @@ fn explicit_override_required_even_when_the_rule_is_inherited_indirectly() {
     assert_eq!(
         diagnostics[0].code(),
         GrammarSourceDiagnosticCode::UnknownRuleModifier
+    );
+}
+
+#[test]
+fn composed_choices_keep_branch_owners_without_implicit_rule_nodes() {
+    let base = parse_grammar_source_full(
+        "grammar base\nrule token local = [a]\nrule atom = token #first | [b] #second",
+    );
+    let middle = parse_grammar_source_full(
+        "grammar mid extends base\nrule token local := [m]\nrule atom += super.token [!] #marked | token #middle",
+    );
+    let leaf = parse_grammar_source_full(
+        "grammar leaf extends mid\nrule token := [z]\nrule atom += token #last",
+    );
+    let grammar = CompiledGrammar::resolve_target(&[base, middle, leaf], "leaf").unwrap();
+    for (text, label) in [
+        ("a", "first"),
+        ("b", "second"),
+        ("a!", "marked"),
+        ("m", "middle"),
+        ("z", "last"),
+    ] {
+        let root = interpret_region_compiled(&grammar, "atom", text, 0)
+            .unwrap()
+            .root;
+        assert_eq!(root.alternative_name, Some(label));
+        assert!(!root.children.iter().any(|node| node.is_rule("atom")));
+    }
+    assert_eq!(
+        grammar
+            .rule("atom")
+            .unwrap()
+            .expression
+            .alternatives()
+            .len(),
+        5
+    );
+    assert_eq!(
+        grammar
+            .direct_rule("atom")
+            .unwrap()
+            .expression
+            .alternatives()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn extending_a_labeled_group_keeps_its_left_recursion_and_scope() {
+    let base = CompiledGrammar::compile(parse_grammar_source(
+        "rule expr = (expr `+` digit | digit) #sum\nrule digit local = [0-9]",
+    ));
+    let grammar = CompiledGrammar::try_compile_with_parent(
+        parse_grammar_source(
+            "rule expr += expr `*` [0-9] #product | [x] #variable\nrule digit := [a-z]",
+        ),
+        &base,
+    )
+    .unwrap();
+    let root = interpret_region_compiled(&grammar, "expr", "1+2+3", 0)
+        .unwrap()
+        .root;
+    assert_eq!(root.alternative_name, Some("sum"));
+    assert_eq!(root.children[0].alternative_name, Some("sum"));
+    assert_eq!(root.children[0].text, "1+2");
+    // The group grows before the outer choice. A product cannot restart it.
+    assert!(interpret_region_compiled(&grammar, "expr", "1*2+3", 0).is_err());
+    let product = interpret_region_compiled(&grammar, "expr", "1+2*3", 0).unwrap();
+    assert_eq!(product.root.alternative_name, Some("product"));
+    assert_eq!(product.root.children[0].alternative_name, Some("sum"));
+    let variable = interpret_region_compiled(&grammar, "expr", "x", 0).unwrap();
+    assert_eq!(variable.root.alternative_name, Some("variable"));
+}
+
+#[test]
+fn prepended_atoms_take_priority_over_inherited_recursive_branches() {
+    let base = CompiledGrammar::compile(parse_grammar_source(
+        "rule expr = expr `+` [0-9] #plus | [0-9] #number",
+    ));
+    let g = CompiledGrammar::try_compile_with_parent(
+        parse_grammar_source("rule expr += [x] #variable"),
+        &base,
+    )
+    .unwrap();
+    assert!(interpret_region_compiled(&g, "expr", "1+1", 0).is_ok());
+    let report = inspect_region_compiled(&g, "expr", "x+1", 0);
+    let root = report.root.unwrap();
+    assert_eq!(root.alternative_name, Some("variable"));
+    assert_eq!(root.text, "x");
+    assert!(report.error.is_some());
+}
+
+#[test]
+fn composing_direct_left_recursion_grows_from_inherited_seeds() {
+    let parent = CompiledGrammar::compile(parse_grammar_source(
+        "rule expr = expr `+` [0-9] #plus | [0-9] #number",
+    ));
+    let g = CompiledGrammar::try_compile_with_parent(
+        parse_grammar_source("rule expr += expr `-` [0-9] #minus"),
+        &parent,
+    )
+    .unwrap();
+    let root = interpret_region_compiled(&g, "expr", "1-2+3", 0)
+        .unwrap()
+        .root;
+    assert_eq!(root.alternative_name, Some("plus"));
+    assert_eq!(root.children[0].alternative_name, Some("minus"));
+    assert_eq!(
+        root.children[0].children[0].alternative_name,
+        Some("number")
+    );
+}
+
+#[test]
+fn unchecked_composition_does_not_bind_missing_arguments() {
+    let parent = CompiledGrammar::compile(parse_grammar_source("rule pair<x,y> = x y"));
+    let g = CompiledGrammar::compile_with_parent(
+        parse_grammar_source("rule root = pair<[a]>\nrule pair<item> += [z]"),
+        &parent,
+    );
+    assert_eq!(
+        g.validate()[0].code(),
+        GrammarSourceDiagnosticCode::ParametricRuleArityMismatch
+    );
+    assert!(interpret_region_compiled(&g, "root", "aa", 0).is_err());
+}
+
+#[test]
+fn composing_parameterized_choices_preserves_each_declared_parameter_name() {
+    let parent = CompiledGrammar::compile(parse_grammar_source(
+        "rule root = pair<[0-9]>\nrule pair<x> = x x #double",
+    ));
+    let g = CompiledGrammar::try_compile_with_parent(
+        parse_grammar_source("rule pair<item> += item `!` #marked"),
+        &parent,
+    )
+    .unwrap();
+    for (input, label) in [("44", "double"), ("7!", "marked")] {
+        let root = interpret_region_compiled(&g, "root", input, 0)
+            .unwrap()
+            .root;
+        assert_eq!(root.children[0].alternative_name, Some(label));
+    }
+}
+
+#[test]
+fn extending_a_token_retains_its_policy_and_branch_actions() {
+    let base = CompiledGrammar::compile(parse_grammar_source(
+        "rule token raw local = [a] [b] #old => emit()",
+    ));
+    let g = CompiledGrammar::try_compile_with_parent(
+        parse_grammar_source("rule token += [c] [d] #new"),
+        &base,
+    )
+    .unwrap();
+    let token = g.rule("token").unwrap();
+    assert!(token.local);
+    assert!(token.action.is_none());
+    assert!(interpret_region_compiled(&g, "token", "a b", 0).is_err());
+    assert!(interpret_region_compiled(&g, "token", "c d", 0).is_err());
+    let branches = token.expression.alternatives();
+    assert!(matches!(branches[1], RuleExpression::Transform { .. }));
+    assert_eq!(branches[1].alternative_name(), Some("old"));
+    assert_eq!(
+        interpret_region_compiled(&g, "token", "ab", 0)
+            .unwrap()
+            .root
+            .alternative_name,
+        Some("old")
     );
 }

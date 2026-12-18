@@ -152,8 +152,7 @@ trees preserve the label too.
 
 Use [`CompiledGrammar::named_alternatives`] to inspect labels in priority
 order, including their grammar of origin. An extension (`+=`) cannot
-reuse an inherited label. Replacement (`:=`) starts a new set. On fallback
-through `super`, the matching parent node carries its own label.
+reuse an inherited label. Replacement (`:=`) starts a new set.
 
 Adding a label to an inlined parametric branch creates a rule node for
 that branch so its label has an owner. Code that visits [`RuleExpression`]
@@ -347,8 +346,8 @@ assert!(interpret_region_compiled(&compiled, "pair", "// nope\nalpha: beta", 0).
 
 Grammars can extend another grammar with `grammar Child extends Parent`. Child
 rules may introduce new rules (`=`), explicitly override an ancestor rule
-(`:=`), or explicitly extend an ancestor rule (`+=`, which tries the new
-alternatives first and falls back to `super.<rule>`).
+(`:=`), or prepend alternatives to an inherited choice (`+=`).
+Each branch keeps the scope of the grammar that contributed it.
 
 [`CompiledGrammar::resolve_stack`] and [`CompiledGrammar::resolve_target`]
 resolve a set of [`ParsedGrammarSource`] values by header name and `extends`
@@ -385,6 +384,15 @@ Calling `digit` directly in the dialect selects its new definition.
 - Use `=` for new rules and `:=` to replace an inherited rule. Strict
   compilation reports `implicit-override` for accidental replacements.
   Keep the parameter count of the inherited rule.
+- `+=` now builds a single ordered choice. Read the matched label on the
+  rule itself, including for inherited alternatives. New and inherited
+  branches share a cut boundary. Use `rule expr := extra | super.expr`
+  when you want a separate parent node.
+- After `+=`, the effective rule's [`SourceAuthoredRule::action`] is
+  `None`. Actions stay on their original branches as
+  [`RuleExpression::Transform`] values. Label branches if a host needs to
+  identify the selected action. Unlabeled branches have no identity on
+  the parse node.
 - `super.name` selects the previous definition relative to the layer that
   wrote the reference. Calls inside that definition follow the same dispatch
   rules as any other body.
@@ -392,6 +400,32 @@ Calling `digit` directly in the dialect selects its new definition.
 Use [`parse_grammar_source_with_diagnostics`] for source checks and
 [`CompiledGrammar::validate`] after composition. Unchecked compilation is
 available to tools inspecting incomplete grammars.
+
+### Extending a left-recursive rule
+
+Only recursive alternatives **before** the first successful base case
+can grow it. Given ``expr = expr `+` digit | digit``, prepending `[x]` to
+`expr` makes `x` match immediately and leaves `+1` unmatched in `x+1`.
+To extend the operands, give them a separate rule.
+
+```rust
+use interloko_grammar::{CompiledGrammar, interpret_region_compiled, parse_grammar_source};
+
+let base = CompiledGrammar::compile(parse_grammar_source(
+    "rule expr = expr `+` atom #sum | atom\nrule atom = [0-9] #number",
+));
+let grammar = CompiledGrammar::try_compile_with_parent(
+    parse_grammar_source("rule atom += [x] #variable"),
+    &base,
+).unwrap();
+let parsed = interpret_region_compiled(&grammar, "expr", "x+1", 0).unwrap();
+assert_eq!(parsed.root.alternative_name, Some("sum"));
+```
+
+A labeled group grows inside its own choice before the outer choice grows.
+For ``expr = (expr `+` digit | digit) #sum`` extended with
+``expr += expr `*` digit #product``, `1+2*3` matches. In `1*2+3` the product
+has already grown, so the group cannot resume to consume `+3`.
 
 ### Inspecting a compiled grammar
 
