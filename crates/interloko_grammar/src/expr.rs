@@ -261,6 +261,7 @@ impl<'g> RuleExpression<'g> {
     pub fn alternative_name(&self) -> Option<&'g str> {
         match self {
             Self::Alternative { name, .. } => Some(name),
+            Self::Transform { input, .. } => input.alternative_name(),
             _ => None,
         }
     }

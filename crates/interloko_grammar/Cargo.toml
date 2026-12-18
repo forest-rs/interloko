@@ -7,6 +7,7 @@ description = "Interloko grammar expression and interpreted parsing kernel."
 readme = "README.md"
 
 [dependencies]
+opinionated.workspace = true
 
 [lints]
 workspace = true

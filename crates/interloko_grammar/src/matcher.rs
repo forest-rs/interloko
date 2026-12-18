@@ -11,7 +11,9 @@ use core::ops::Range;
 use crate::Span;
 use crate::error::{ExpectedFragment, ParseError};
 use crate::expr::RuleExpression;
-use crate::grammar::{CompiledGrammar, RuleLookup, SourceAuthoredRule, TriviaMode, TriviaPolicy};
+use crate::grammar::{
+    CompiledGrammar, Origin, RuleLookup, SourceAuthoredRule, TriviaMode, TriviaPolicy,
+};
 use crate::tree::{Parse, ParseMetrics, ParseReport, RecoveryReport, RuleNode, RuleNodeKind};
 
 /// Successful expression match.
@@ -915,24 +917,28 @@ fn interpret_rule_definition<'g>(
     } else {
         context.skip_trivia(position)
     };
-    let (body, label) = match_input(&rule.expression);
-    if let RuleExpression::Choice(alternatives) = body
-        && alternatives
-            .iter()
-            .any(|alt| lr_alternative_tail(alt, name).is_some())
-    {
-        return interpret_left_recursive_rule(
+    if has_direct_left_recursion(rule) {
+        let node = interpret_left_recursive_choice(
             context,
             lookup,
-            rule,
+            name,
             start,
             raw,
-            alternatives,
-            label,
-        );
+            &rule.expression,
+            lookup.origins(rule),
+        )?;
+        // Exclusions apply to the complete rule, after all groups have grown.
+        if rule
+            .excluded_text
+            .iter()
+            .any(|excluded| *excluded == &context.source[start..context.node_end(node)])
+        {
+            return Err(context.expected_at_source(start, ExpectedFragment::Rule(name), raw));
+        }
+        return Ok(node);
     }
     let children_from = context.arena.pending.len();
-    let matched = interpret_expression(context, lookup, None, &rule.expression, start, raw)?;
+    let matched = interpret_body(context, lookup, None, rule, start, raw)?;
     let end = matched.end;
     if rule
         .excluded_text
@@ -967,6 +973,16 @@ fn match_input<'r, 'g>(
             _ => return (expression, label),
         }
     }
+}
+
+pub(crate) fn has_direct_left_recursion(rule: &SourceAuthoredRule<'_>) -> bool {
+    recursive_choice(&rule.expression, rule.name)
+}
+
+fn recursive_choice(expression: &RuleExpression<'_>, name: &str) -> bool {
+    matches!(match_input(expression).0, RuleExpression::Choice(items)
+        if items.iter().any(|alt| lr_alternative_tail(alt, name).is_some()
+            || recursive_choice(alt, name)))
 }
 
 type LrTail<'r, 'g> = (Option<&'g str>, &'r [RuleExpression<'g>]);
@@ -1020,16 +1036,18 @@ fn peel_self_reference<'g>(expr: &RuleExpression<'g>, rule_name: &str) -> Option
     }
 }
 
-fn interpret_left_recursive_rule<'g>(
+fn interpret_left_recursive_choice<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     lookup: RuleLookup<'_, 'g>,
-    rule: &SourceAuthoredRule<'g>,
+    name: &'g str,
     start: usize,
     raw: bool,
-    alternatives: &[RuleExpression<'g>],
-    label: Option<&'g str>,
+    expression: &RuleExpression<'g>,
+    origins: &[Origin],
 ) -> Result<NodeId, ParseFailure<'g>> {
-    let name = rule.name;
+    let (RuleExpression::Choice(alternatives), label) = match_input(expression) else {
+        unreachable!("left recursion requires a choice");
+    };
     let children_from = context.arena.pending.len();
     let mut accumulated = None;
     let mut seed = None;
@@ -1037,11 +1055,26 @@ fn interpret_left_recursive_rule<'g>(
         if lr_alternative_tail(alt, name).is_some() {
             continue;
         }
-        match interpret_expression(context, lookup, None, alt, start, raw) {
-            Ok(matched) => {
-                // Ordered choice: a successful seed always wins over any
-                // recursive alternative written after it.
-                seed = Some((matched, &alternatives[..index]));
+        let owner = lookup.branch(origins, index);
+        // A labeled group stays one branch when another layer edits the
+        // choice. Grow the group in its own scope before using it as a seed.
+        let result = if recursive_choice(alt, name) {
+            interpret_left_recursive_choice(context, owner, name, start, raw, alt, &[])
+        } else {
+            interpret_expression(context, owner, None, alt, start, raw).map(|matched| {
+                context.arena.finish(
+                    RuleNodeKind::Rule { name },
+                    start,
+                    matched.end,
+                    children_from,
+                    label.or(matched.alternative_name),
+                )
+            })
+        };
+        match result {
+            Ok(node) => {
+                // A successful seed wins over recursive alternatives after it.
+                seed = Some((node, &alternatives[..index]));
                 break;
             }
             Err(failure) if failure.committed => {
@@ -1058,16 +1091,10 @@ fn interpret_left_recursive_rule<'g>(
             context.expected_at_source(start, ExpectedFragment::Rule(name), raw)
         }));
     };
-    let mut current_end = seed.end;
-    let mut current_node = context.arena.finish(
-        RuleNodeKind::Rule { name },
-        start,
-        current_end,
-        children_from,
-        label.or(seed.alternative_name),
-    );
+    let mut current_node = seed;
+    let mut current_end = context.node_end(seed);
     'grow: loop {
-        for alt in candidates {
+        for (index, alt) in candidates.iter().enumerate() {
             let Some((binding, tail)) = lr_alternative_tail(alt, name) else {
                 continue;
             };
@@ -1075,7 +1102,14 @@ fn interpret_left_recursive_rule<'g>(
                 node: current_node,
                 binding,
             });
-            match interpret_sequence(context, lookup, None, tail, current_end, raw) {
+            match interpret_sequence(
+                context,
+                lookup.branch(origins, index),
+                None,
+                tail,
+                current_end,
+                raw,
+            ) {
                 Ok(matched) if matched.end > current_end => {
                     current_end = matched.end;
                     current_node = context.arena.finish(
@@ -1083,7 +1117,7 @@ fn interpret_left_recursive_rule<'g>(
                         start,
                         current_end,
                         children_from,
-                        label.or(alt.alternative_name()),
+                        label.or(match_input(alt).1),
                     );
                     continue 'grow;
                 }
@@ -1103,14 +1137,6 @@ fn interpret_left_recursive_rule<'g>(
             }
         }
         break;
-    }
-    // Excluded-text check applies to the final matched span.
-    if rule
-        .excluded_text
-        .iter()
-        .any(|excluded| *excluded == &context.source[start..current_end])
-    {
-        return Err(context.expected_at_source(start, ExpectedFragment::Rule(name), raw));
     }
     Ok(current_node)
 }
@@ -1174,8 +1200,8 @@ fn match_expression<'g>(
         RuleExpression::Sequence(items) => {
             interpret_sequence(context, lookup, params, items, position, raw)
         }
-        RuleExpression::Choice(_) => {
-            interpret_choice(context, lookup, params, expression, position, raw)
+        RuleExpression::Choice(items) => {
+            interpret_choice(context, lookup, params, items, &[], position, raw)
         }
         RuleExpression::Optional(_)
         | RuleExpression::OneOrMore(_)
@@ -1356,42 +1382,78 @@ fn interpret_sequence<'g>(
     })
 }
 
+// Only a composed rule's outer choice crosses authoring scopes. A nested
+// choice stays in its branch's scope and retains its own cut boundary.
+fn interpret_body<'g>(
+    context: &mut ParseContext<'_, 'g, '_>,
+    lookup: RuleLookup<'_, 'g>,
+    params: Bindings<'_, 'g>,
+    rule: &SourceAuthoredRule<'g>,
+    start: usize,
+    raw: bool,
+) -> Result<ExpressionMatch<'g>, ParseFailure<'g>> {
+    if let RuleExpression::Choice(items) = &rule.expression {
+        interpret_choice(
+            context,
+            lookup,
+            params,
+            items,
+            lookup.origins(rule),
+            start,
+            raw,
+        )
+    } else {
+        interpret_expression(context, lookup, params, &rule.expression, start, raw)
+    }
+}
+
 fn interpret_choice<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     lookup: RuleLookup<'_, 'g>,
     params: Bindings<'_, 'g>,
-    expression: &RuleExpression<'g>,
+    items: &[RuleExpression<'g>],
+    origins: &[Origin],
     position: usize,
     raw: bool,
 ) -> Result<ExpressionMatch<'g>, ParseFailure<'g>> {
-    match expression {
-        RuleExpression::Choice(items) => {
-            let mut failure = None;
-            for item in items {
-                match interpret_expression(context, lookup, params, item, position, raw) {
-                    Ok(matched) => {
-                        return Ok(ExpressionMatch {
-                            committed: false,
-                            ..matched
-                        });
-                    }
-                    Err(error) => {
-                        if error.committed {
-                            return Err(ParseFailure {
-                                committed: false,
-                                ..error
-                            });
-                        }
-                        merge_failure(&mut failure, error);
-                    }
-                }
+    let mut failure = None;
+    for (index, item) in items.iter().enumerate() {
+        let owner = lookup.branch(origins, index);
+        // Argument positions and the caller stay fixed. Each layer can
+        // choose its own names for those positions.
+        let scoped;
+        let params = if let Some(frame) = params
+            && !origins.is_empty()
+            && let RuleExpression::Apply { rule, .. } = frame.call
+        {
+            let names = &owner.rule(rule).expect("branch declaration").params;
+            // Unchecked compilation can retain an incompatible signature.
+            if names.len() != frame.args.len() {
+                continue;
             }
-            Err(failure.unwrap_or_else(|| {
-                context.expected_at_source(position, ExpectedFragment::Choice, raw)
-            }))
+            scoped = CallFrame { names, ..*frame };
+            Some(&scoped)
+        } else {
+            params
+        };
+        match interpret_expression(context, owner, params, item, position, raw) {
+            Ok(matched) => {
+                return Ok(ExpressionMatch {
+                    committed: false,
+                    ..matched
+                });
+            }
+            Err(error) if error.committed => {
+                return Err(ParseFailure {
+                    committed: false,
+                    ..error
+                });
+            }
+            Err(error) => merge_failure(&mut failure, error),
         }
-        _ => unreachable!("expression dispatched to the matching interpreter"),
     }
+    Err(failure
+        .unwrap_or_else(|| context.expected_at_source(position, ExpectedFragment::Choice, raw)))
 }
 
 fn interpret_repetition<'g>(
@@ -1566,14 +1628,7 @@ fn interpret_application<'g>(
         context.skip_trivia(position)
     };
     context.lookahead_depth += usize::from(raw);
-    let result = interpret_expression(
-        context,
-        active,
-        Some(&frame),
-        &target.expression,
-        start,
-        raw,
-    );
+    let result = interpret_body(context, active, Some(&frame), target, start, raw);
     context.lookahead_depth -= usize::from(raw);
     // Unlabeled applications inline their children. A label needs a rule
     // node to own it, even when the branch produces no children.
