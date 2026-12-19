@@ -2842,6 +2842,8 @@ fn malformed_action_arguments_are_never_silently_dropped() {
         "emit(data: {good: value, bad})",
         "emit(data: [ok, inner(bad)])",
         "emit(a: value,, b: value)",
+        "emit(a: value, a: other)",
+        "emit(meta: {a: true, a: false})",
         "emit(a: [name)",
         "emit(a: \"missing)",
     ] {
@@ -3845,4 +3847,39 @@ fn an_action_keeps_an_unlabeled_application_visible() {
     assert!(wrapper.is_rule("wrap"));
     assert_eq!(wrapper.action(&g).unwrap().name, "wrap");
     assert_eq!(wrapper.find_by_binding("value").unwrap().text, "2");
+}
+
+#[test]
+fn named_arguments_select_first_or_all_direct_children_by_binding_or_rule() {
+    let grammar = CompiledGrammar::compose(parse_grammar_source_full(
+        "grammar rows\nrule row = part (`,` part:word)* => row(all: word*, rest: part*, first: part, flag: true)\nrule part = word\nrule word = [a-z]+"
+    ), []).unwrap();
+    for (text, expected) in [("a,b,c", &["b", "c"][..]), ("a", &[][..])] {
+        let node = interpret_region_compiled(&grammar, "row", text, 0)
+            .unwrap()
+            .root;
+        let action = node.action(&grammar).unwrap();
+        assert!(node.captures(action, "missing").is_none());
+        assert!(node.captures(action, "flag").is_none());
+        let owned = node.to_owned_tree();
+        for (name, values) in [
+            ("rest", expected),
+            ("first", &expected[..expected.len().min(1)]),
+            ("all", expected),
+        ] {
+            assert!(
+                node.captures(action, name)
+                    .unwrap()
+                    .map(|n| n.text)
+                    .eq(values.iter().copied())
+            );
+            assert!(
+                owned
+                    .captures(action, name)
+                    .unwrap()
+                    .map(|n| n.text.as_str())
+                    .eq(values.iter().copied())
+            );
+        }
+    }
 }

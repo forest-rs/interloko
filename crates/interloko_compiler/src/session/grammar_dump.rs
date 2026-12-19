@@ -342,22 +342,16 @@ pub(super) fn explain_grammar_action_captures(
     );
     let mut any = false;
     for arg in &action.args {
-        match &arg.value {
-            grammar_frontend::GrammarActionTerm::Capture { rule } => {
-                any = true;
-                let _ = writeln!(out, "  {} captures first {}", arg.name, rule);
-            }
-            grammar_frontend::GrammarActionTerm::CaptureAll { rule } => {
-                any = true;
-                let _ = writeln!(out, "  {} captures all {}", arg.name, rule);
-            }
-            grammar_frontend::GrammarActionTerm::Literal(_)
-            | grammar_frontend::GrammarActionTerm::Bool(_) => {}
-            _ => {
-                any = true;
-                let _ = writeln!(out, "  {} unknown-action-term", arg.name);
-            }
-        }
+        use grammar_frontend::GrammarActionTerm as Term;
+        let (kind, target) = match &arg.value {
+            Term::Capture { rule } => ("first", rule),
+            Term::CaptureAll { rule } => ("all", rule),
+            Term::CaptureByName { name } => ("first binding", name),
+            Term::CaptureAllByName { name } => ("all bindings", name),
+            _ => continue,
+        };
+        any = true;
+        let _ = writeln!(out, "  {} captures {kind} {target}", arg.name);
     }
     if !any {
         let _ = writeln!(out, "  <none>");
@@ -396,14 +390,14 @@ pub(super) fn grammar_action_rule<'a>(
 }
 
 pub(super) fn grammar_action_term_label(term: &grammar_frontend::GrammarActionTerm) -> String {
+    use grammar_frontend::GrammarActionTerm as Term;
     match term {
-        grammar_frontend::GrammarActionTerm::Capture { rule } => format!("capture({rule})"),
-        grammar_frontend::GrammarActionTerm::CaptureAll { rule } => {
-            format!("capture-all({rule})")
-        }
-        grammar_frontend::GrammarActionTerm::Literal(value) => format!("literal({value:?})"),
-        grammar_frontend::GrammarActionTerm::Bool(value) => value.to_string(),
-        _ => "unknown-action-term".to_string(),
+        Term::Capture { rule } => format!("capture({rule})"),
+        Term::CaptureAll { rule } => format!("capture-all({rule})"),
+        Term::CaptureByName { name } => format!("capture-by-name({name})"),
+        Term::CaptureAllByName { name } => format!("capture-all-by-name({name})"),
+        Term::Literal(value) => format!("literal({value:?})"),
+        _ => term.to_string(),
     }
 }
 
@@ -413,7 +407,7 @@ pub(super) fn grammar_action_output_label(action: &str) -> &'static str {
         "emit-slot" => "frontend slot",
         "emit-function" => "frontend function form",
         "emit-integer" | "emit-name" | "emit-call" | "fold-binary" => "frontend expression",
-        "emit-argument-list" | "emit-argument-tail" => "frontend expression list",
+        "emit-argument-list" => "frontend expression list",
         "emit-binary-tail" => "binary-tail helper",
         _ => "unknown structural value",
     }

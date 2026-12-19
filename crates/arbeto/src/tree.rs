@@ -11,7 +11,7 @@ use core::fmt;
 use core::num::NonZeroU32;
 
 use crate::error::ParseError;
-use crate::{CompiledGrammar, GrammarAction, Span};
+use crate::{CompiledGrammar, GrammarAction, GrammarActionTerm, Span};
 
 /// Structural role of a [`RuleNode`].
 ///
@@ -239,6 +239,26 @@ impl<'g, 's> RuleNode<'g, 's> {
             return None;
         };
         grammar.action_at(action_layer?, name)
+    }
+
+    /// Iterates over the direct children selected by a named action argument.
+    ///
+    /// A bare capture selects the first match. A starred capture selects
+    /// every match in source order. Both prefer a binding declared in the
+    /// rule over a rule name. An absent optional match gives an empty
+    /// iterator. Missing arguments and non-capture values return `None`.
+    pub fn captures<'a>(
+        &'a self,
+        action: &GrammarAction<'a>,
+        argument: &str,
+    ) -> Option<impl Iterator<Item = &'a Self> + 'a> {
+        let (selector, limit) = Selector::from_term(action.argument(argument)?)?;
+        Some(
+            self.children
+                .iter()
+                .filter(move |child| selector.matches(child.name(), child.binding_name))
+                .take(limit),
+        )
     }
 
     /// Returns true when this node is a named grammar rule with `rule_name`.
@@ -530,6 +550,21 @@ impl OwnedRuleNode {
             return None;
         };
         grammar.action_at((*action_layer)?, name)
+    }
+
+    /// Selects direct children for a named argument as [`RuleNode::captures`] does.
+    pub fn captures<'a>(
+        &'a self,
+        action: &GrammarAction<'a>,
+        argument: &str,
+    ) -> Option<impl Iterator<Item = &'a Self> + 'a> {
+        let (selector, limit) = Selector::from_term(action.argument(argument)?)?;
+        Some(
+            self.children
+                .iter()
+                .filter(move |child| selector.matches(child.name(), child.binding_name.as_deref()))
+                .take(limit),
+        )
     }
 
     /// Returns true when this node is a named grammar rule with `rule_name`.
@@ -846,5 +881,30 @@ fn count_rule<'g>(
     }
     for child in &node.children {
         count_rule(child, counts, include_anonymous);
+    }
+}
+
+enum Selector<'g> {
+    Rule(&'g str),
+    Binding(&'g str),
+}
+
+impl<'g> Selector<'g> {
+    fn from_term(term: &GrammarActionTerm<'g>) -> Option<(Self, usize)> {
+        use GrammarActionTerm as Term;
+        match term {
+            Term::Capture { rule } => Some((Self::Rule(rule), 1)),
+            Term::CaptureAll { rule } => Some((Self::Rule(rule), usize::MAX)),
+            Term::CaptureByName { name } => Some((Self::Binding(name), 1)),
+            Term::CaptureAllByName { name } => Some((Self::Binding(name), usize::MAX)),
+            _ => None,
+        }
+    }
+
+    fn matches(&self, rule: Option<&str>, binding: Option<&str>) -> bool {
+        match self {
+            Self::Rule(name) => rule == Some(name),
+            Self::Binding(name) => binding == Some(name),
+        }
     }
 }

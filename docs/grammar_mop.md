@@ -207,15 +207,18 @@ rule float-literal = float => emit-float(value: float)
 rule number-literal = number => emit-integer(value: number)
 rule name-ref = name => emit-name(name: name)
 rule call = name `(` argument-list? `)` => emit-call(callee: name, args: argument-list*)
-rule argument-list = expression argument-tail*
-  => emit-argument-list(first: expression, rest: argument-tail*)
-rule argument-tail = `,` expression => emit-argument-tail(value: expression)
+rule argument-list @list=call-arguments = arg:expression (`,` arg:expression)* => emit-argument-list(items: arg*)
 rule name = [A-Za-z_] [A-Za-z0-9_?-]*
 rule float raw = [0-9]+ `.` [0-9]+ ([eE] [+-]? [0-9]+)?
   | [0-9]+ [eE] [+-]? [0-9]+
 rule number = [0-9]+
 end
 ```
+
+The calculator binds every argument to `arg`, including the first.
+For grammars using the former `first` and `rest` arguments, replace them
+with `items: arg*` as above and remove the `argument-tail` rule and its
+`emit-argument-tail` action.
 
 A frontend metadata directive selects it by name:
 `// grammar-activate: calculator`. Later comment-delimited regions are
