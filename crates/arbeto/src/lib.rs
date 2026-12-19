@@ -3,6 +3,7 @@
 
 extern crate alloc;
 
+mod class;
 mod error;
 mod expr;
 mod grammar;
