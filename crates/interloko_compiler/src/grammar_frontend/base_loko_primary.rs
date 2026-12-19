@@ -2,7 +2,7 @@ use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use interloko_grammar::ExpectedFragment;
+use arbeto::ExpectedFragment;
 
 use crate::diagnostic::{Diagnostic, DiagnosticArg, DiagnosticArgValue, DiagnosticCode};
 use crate::identity::SourceFileId;
@@ -15,8 +15,8 @@ use super::interpreter::{
 
 pub(super) struct BaseLokoParseOutput {
     pub(super) syntax: SyntaxTree,
-    pub(super) parse_tree: Option<interloko_grammar::OwnedRuleNode>,
-    pub(super) metrics: interloko_grammar::ParseMetrics,
+    pub(super) parse_tree: Option<arbeto::OwnedRuleNode>,
+    pub(super) metrics: arbeto::ParseMetrics,
 }
 
 pub(super) fn parse_file(
@@ -24,7 +24,7 @@ pub(super) fn parse_file(
     source_file: SourceFileId,
     source: &str,
 ) -> BaseLokoParseOutput {
-    let report = interloko_grammar::interpret_region_recovering(grammar, "source-file", source, 0);
+    let report = arbeto::interpret_region_recovering(grammar, "source-file", source, 0);
     // On malformed input ask this grammar once which fragments can start
     // a statement. This includes expression alternatives added by the host
     // as well as the body's let and local forms.
@@ -1665,8 +1665,7 @@ mod tests {
 
     fn disagreements_with(source: &str, tokens: &[Token]) -> Vec<(String, String)> {
         let grammar = compile_base_loko_grammar();
-        let report =
-            interloko_grammar::interpret_region_recovering(&grammar, "source-file", source, 0);
+        let report = arbeto::interpret_region_recovering(&grammar, "source-file", source, 0);
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         let root = report.root.expect("source parses");
         lexer_disagreements(&root, tokens, source)

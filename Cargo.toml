@@ -1,7 +1,7 @@
 [workspace]
 members = [
     "crates/interloko_compiler",
-    "crates/interloko_grammar",
+    "crates/arbeto",
     "crates/interloko_model",
     "crates/interloko_runtime",
     "examples/forty_two",
@@ -22,6 +22,7 @@ license = "Apache-2.0 OR MIT"
 version = "0.1.0"
 
 [workspace.dependencies]
+arbeto = { path = "crates/arbeto", version = "0.1.0" }
 opinionated = { default-features = false, version = "0.2.2" }
 message-format = { default-features = false, version = "0.2.0" }
 message-format-resource-toml = "0.2.0"

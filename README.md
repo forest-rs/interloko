@@ -8,6 +8,9 @@ The short version:
 - **Interloko** is the compiler, runtime, object model, and inspection
   substrate.
 - **Loko** is the source notation, stored in `.loko` files.
+- [**Arbeto**](crates/arbeto) is the standalone grammar engine used by the
+  compiler. Existing users of `interloko_grammar` can switch the Cargo
+  dependency and Rust imports to `arbeto`.
 - **Vivarium** is the possible future collaborative environment built on top of
   this substrate.
 

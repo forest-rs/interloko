@@ -959,7 +959,7 @@ fn default_corpus_root() -> PathBuf {
 /// New branches may add expectations at an existing error location.
 #[test]
 fn derived_host_preserves_base_trees_and_recovery() {
-    use interloko_grammar::interpret_region_recovering;
+    use arbeto::interpret_region_recovering;
 
     let registry = GrammarFrontendRegistry::builtin();
     let [base, derived] = ["base-loko", "derived-host"]

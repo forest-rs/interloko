@@ -10,7 +10,7 @@ interloko_compiler = { path = "../../crates/interloko_compiler" }
 interloko_diagnostics = { path = "../interloko_diagnostics", default-features = false }
 
 [dev-dependencies]
-interloko_grammar = { path = "../../crates/interloko_grammar" }
+arbeto.workspace = true
 
 [lints]
 workspace = true

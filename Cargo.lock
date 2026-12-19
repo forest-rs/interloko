@@ -18,6 +18,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
 
 [[package]]
+name = "arbeto"
+version = "0.1.0"
+dependencies = [
+ "opinionated",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -521,8 +528,8 @@ dependencies = [
 name = "interloko_compiler"
 version = "0.1.0"
 dependencies = [
+ "arbeto",
  "execution_tape",
- "interloko_grammar",
  "interloko_model",
  "interloko_runtime",
  "invalidation",
@@ -535,9 +542,9 @@ dependencies = [
 name = "interloko_corpus"
 version = "0.1.0"
 dependencies = [
+ "arbeto",
  "interloko_compiler",
  "interloko_diagnostics",
- "interloko_grammar",
 ]
 
 [[package]]
@@ -569,13 +576,6 @@ name = "interloko_generic_area_example"
 version = "0.1.0"
 dependencies = [
  "interloko_compiler",
-]
-
-[[package]]
-name = "interloko_grammar"
-version = "0.1.0"
-dependencies = [
- "opinionated",
 ]
 
 [[package]]

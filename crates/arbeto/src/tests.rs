@@ -1,4 +1,4 @@
-//! Unit tests for the `interloko_grammar` kernel.
+//! Unit tests for the `arbeto` kernel.
 
 use alloc::boxed::Box;
 use alloc::vec;

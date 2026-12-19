@@ -175,7 +175,7 @@ fn records_parse_error_diagnostic(
     )
 }
 
-fn parse_error_span(body: &str, source_offset: usize, span: interloko_grammar::Span) -> Span {
+fn parse_error_span(body: &str, source_offset: usize, span: arbeto::Span) -> Span {
     if span.start == span.end && span.start == source_offset {
         Span::new(source_offset, source_offset + body.len())
     } else {
