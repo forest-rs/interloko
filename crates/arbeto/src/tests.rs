@@ -4,7 +4,7 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::matcher::character_class_contains;
+use crate::class::character_class_contains;
 use crate::*;
 
 #[test]
@@ -1727,6 +1727,41 @@ fn character_class_supports_negation() {
     assert!(!character_class_contains("^a-z", 'm'));
     assert!(character_class_contains("^a-z", 'A'));
     assert!(character_class_contains("^a-z", '0'));
+}
+
+#[test]
+fn character_classes_accept_unicode_scalar_literals_and_ranges() {
+    let (rules, diagnostics) = parse_grammar_source_with_diagnostics(
+        r"rule name raw = [a-\u{7a}\u{C0}-Ö\u{10000}-\u{EFFFF}\u{5d}]+",
+    );
+    assert!(diagnostics.is_empty());
+    let text = "azÀÖ𐀀\u{effff}]";
+    let parsed = interpret_region(&rules, "name", text, 0).unwrap();
+    assert_eq!(parsed.root.span.end, text.len());
+    for bad in ["A", "×", "\u{ffff}", "\u{f0000}"] {
+        assert!(interpret_region(&rules, "name", bad, 0).is_err(), "{bad}");
+    }
+    assert!(!character_class_contains(r"^\u{0}-\u{20}", '\n'));
+    assert!(character_class_contains(r"\\u{41}", '\\'));
+    assert!(!character_class_contains(r"\\u{41}", 'A'));
+}
+
+#[test]
+fn malformed_scalar_escapes_are_grammar_errors() {
+    for escape in [
+        r"\u{}",
+        r"\u{1",
+        r"\u{+1}",
+        r"\u{zz}",
+        r"\u{0000000}",
+        r"\u{d800}",
+        r"\u{110000}",
+    ] {
+        let source = alloc::format!("rule broken = [a-{escape}]");
+        let (rules, diagnostics) = parse_grammar_source_with_diagnostics(&source);
+        assert!(rules.is_empty(), "{escape}");
+        assert_eq!(diagnostics[0].code().as_str(), "invalid-expression");
+    }
 }
 
 #[test]

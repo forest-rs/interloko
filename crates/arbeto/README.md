@@ -125,7 +125,10 @@ Supported expression forms include:
 - literals: `` `record` ``
 - character classes: `[A-Za-z_]`, with negation `[^a-z]`, escapes
   (`\\`, `\]`, `\-`, `\n`, `\r`, `\t`), and ASCII shorthand classes
-  (`\d`, `\D`, `\w`, `\W`, `\s`, `\S`)
+  (`\d`, `\D`, `\w`, `\W`, `\s`, `\S`). Use `\u{...}` with one to six hex
+  digits for a Unicode scalar, including either end of a range such as
+  `[\u{10000}-\u{EFFFF}]`. Escape the backslash to match a literal
+  `\u{` sequence.
 - sequence: `` name `:` type-name ``
 - choice: `` `a` | `b` ``
 - optional: `item?`

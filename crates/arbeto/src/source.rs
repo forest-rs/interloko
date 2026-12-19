@@ -278,6 +278,9 @@ fn expression_error(expression: &RuleExpression<'_>) -> Option<GrammarSourceDiag
         RuleExpression::Rule(name) if !valid_name(name) => {
             error.get_or_insert(Code::InvalidExpression);
         }
+        RuleExpression::CharacterClass(body) if !crate::class::valid_class(body) => {
+            error.get_or_insert(Code::InvalidExpression);
+        }
         RuleExpression::Sequence(items) if items.is_empty() => {
             error.get_or_insert(Code::InvalidExpression);
         }

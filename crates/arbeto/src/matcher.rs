@@ -10,6 +10,7 @@ use core::num::NonZeroU32;
 use core::ops::Range;
 
 use crate::Span;
+use crate::class::character_class_contains;
 use crate::error::{ExpectedFragment, ParseError};
 use crate::expr::RuleExpression;
 use crate::grammar::{
@@ -1774,76 +1775,6 @@ fn is_delimiter_like(ch: char) -> bool {
         ch,
         '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | ':' | '.' | '"' | '\'' | '`'
     )
-}
-
-pub(crate) fn character_class_contains(class: &str, ch: char) -> bool {
-    let (negated, body) = match class.strip_prefix('^') {
-        Some(rest) => (true, rest),
-        None => (false, class),
-    };
-    let bytes = body.as_bytes();
-    let mut found = false;
-    let mut index = 0;
-    while index < bytes.len() {
-        let head = &body[index..];
-        let current = head.chars().next().expect("non-empty head");
-        let current_len = current.len_utf8();
-
-        if current == '\\' && index + 1 < bytes.len() {
-            let escaped = body[index + 1..].chars().next().expect("non-empty escape");
-            if let Some(matched) = shorthand_class_matches(escaped, ch) {
-                if matched {
-                    found = true;
-                }
-            } else if escape_value(escaped) == ch {
-                found = true;
-            }
-            index += 1 + escaped.len_utf8();
-            continue;
-        }
-
-        let after_current = index + current_len;
-        if after_current < bytes.len() && bytes[after_current] == b'-' {
-            let after_dash = after_current + 1;
-            if after_dash < bytes.len() {
-                let end = body[after_dash..].chars().next().expect("non-empty end");
-                if end != '\\' {
-                    if current <= ch && ch <= end {
-                        found = true;
-                    }
-                    index = after_dash + end.len_utf8();
-                    continue;
-                }
-            }
-        }
-
-        if current == ch {
-            found = true;
-        }
-        index = after_current;
-    }
-    found ^ negated
-}
-
-fn shorthand_class_matches(escape: char, ch: char) -> Option<bool> {
-    match escape {
-        'd' => Some(ch.is_ascii_digit()),
-        'D' => Some(!ch.is_ascii_digit()),
-        'w' => Some(ch == '_' || ch.is_ascii_alphanumeric()),
-        'W' => Some(!(ch == '_' || ch.is_ascii_alphanumeric())),
-        's' => Some(matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0c')),
-        'S' => Some(!matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0c')),
-        _ => None,
-    }
-}
-
-fn escape_value(escape: char) -> char {
-    match escape {
-        'n' => '\n',
-        'r' => '\r',
-        't' => '\t',
-        other => other,
-    }
 }
 
 fn skip_default_trivia(source: &str, mut position: usize) -> usize {
