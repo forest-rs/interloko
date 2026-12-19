@@ -1395,23 +1395,27 @@ impl BaseLokoCstProjector<'_> {
     }
 
     fn build_call(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
-        let arg_list = node
-            .children
-            .iter()
-            .find(|child| child.is_rule("argument-list"))
-            .map(|args| self.build_argument_list(args));
-        let mut roles = Vec::new();
+        let mut nested = Vec::new();
         // Only this call's own name: a call among its arguments names its
         // own callee.
-        self.collect_child_roles(node, "call-name", CstKind::CallName, &mut roles);
-        let excluded = arg_list
-            .as_ref()
-            .map_or_else(Vec::new, |args| vec![args.span]);
-        let mut children = self.direct_tokens(node.span, &excluded);
-        children.extend(roles.into_iter().map(CstElement::Node));
-        if let Some(arg_list) = arg_list {
-            children.push(CstElement::Node(arg_list));
+        self.collect_child_roles(node, "call-name", CstKind::CallName, &mut nested);
+        let mut excluded = Vec::new();
+        for child in &node.children {
+            let args = if child.is_rule("argument-list") {
+                self.build_argument_list(child)
+            } else if child.binding_name == Some("argument") {
+                // The layer binds a whole expression as one argument.
+                // Its descendants belong to that expression, even for a vector.
+                let expr = self.build_expr(child);
+                self.node(CstKind::ArgList, vec![CstElement::Node(expr)], child.span)
+            } else {
+                continue;
+            };
+            excluded.push(args.span);
+            nested.push(args);
         }
+        let mut children = self.direct_tokens(node.span, &excluded);
+        children.extend(nested.into_iter().map(CstElement::Node));
         self.node(CstKind::CallExpr, self.sorted(children), node.span)
     }
 

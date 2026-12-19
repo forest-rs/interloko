@@ -96,10 +96,6 @@ pub(super) const BRACE_CALL_SOURCE: &str = include_str!("../../grammars/brace_ca
 
 /// These trusted layers depend on base Loko independently. The host picks
 /// priority, then the environment contributes its own named entry layer.
-pub(super) fn compile_derived_host_grammar() -> CompiledGrammar {
-    compile_loko_layers([MATCH_FORM_SOURCE, BRACE_CALL_SOURCE])
-}
-
 pub(super) fn compile_loko_layers(
     layers: impl IntoIterator<Item = &'static str>,
 ) -> CompiledGrammar {
@@ -149,6 +145,12 @@ pub(super) fn owned_rule_node_source_data(node: &interloko_grammar::OwnedRuleNod
         source_span_data(node.span),
         source_data::field("text", SourceData::string(node.text.as_str())),
     ];
+    if let Some(binding) = &node.binding_name {
+        fields.push(source_data::field(
+            "binding",
+            SourceData::symbol(binding.as_str()),
+        ));
+    }
     if let Some(label) = &node.alternative_name {
         fields.push(source_data::field(
             "alternative",
