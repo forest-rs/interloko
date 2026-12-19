@@ -1,8 +1,5 @@
 //! Extract the method selector and message sends in parse-tree order.
 
-use arbeto::GrammarActionTerm;
-use std::fmt::Write;
-
 pub const SAMPLE: &str = include_str!("../select.st");
 
 pub fn parse(source: &str) -> Result<String, String> {
@@ -13,19 +10,17 @@ pub fn parse(source: &str) -> Result<String, String> {
         let Some(action) = node.action(&grammar) else {
             continue;
         };
-        let selector: String = match action.args[0].value {
-            GrammarActionTerm::CaptureByName { name } => {
-                node.find_by_binding(name).unwrap().text.into()
-            }
-            GrammarActionTerm::CaptureAll { rule } => node
-                .children
-                .iter()
-                .filter(|n| n.is_rule(rule))
-                .map(|n| n.text)
-                .collect(),
-            _ => unreachable!("selector capture"),
-        };
-        writeln!(out, "{} {selector}", action.name).unwrap();
+        let mut parts = node
+            .captures(action, "selector")
+            .ok_or("expected a selector capture")?;
+        let first = parts.next().ok_or("empty selector")?;
+        out.push_str(action.name);
+        out.push(' ');
+        out.push_str(first.text);
+        for part in parts {
+            out.push_str(part.text);
+        }
+        out.push('\n');
     }
     Ok(out)
 }
@@ -35,6 +30,10 @@ fn parses_methods_and_assembles_selectors() {
     assert_eq!(
         parse(SAMPLE).unwrap(),
         "method select:thenCollect:\nsend new:\nsend size\nsend do:\nsend value:\nsend ifTrue:\nsend add:\nsend value:\nsend asArray\n"
+    );
+    assert_eq!(
+        parse("at: i put: value ^ items at: i put: value").unwrap(),
+        "method at:put:\nsend at:put:\n"
     );
     assert_eq!(
         parse("+ other ^ self value + other value").unwrap(),

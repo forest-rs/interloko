@@ -423,10 +423,9 @@ pub fn parse_grammar_action(output: &str) -> Option<GrammarAction<'_>> {
     parse_grammar_action_with_bindings(output, &[])
 }
 
-/// Same as [`parse_grammar_action`] but resolves bare identifiers to
-/// [`GrammarActionTerm::CaptureByName`] when they match one of the
-/// provided binding names (typically the binding set of the rule the
-/// action is attached to).
+/// Like [`parse_grammar_action`], with the bindings declared in the rule.
+/// Both `name` and `name*` select by binding when one is in scope, and by
+/// rule name otherwise.
 #[must_use]
 pub fn parse_grammar_action_with_bindings<'g>(
     output: &'g str,
@@ -448,19 +447,20 @@ fn parse_action_fields<'g>(
     input: &'g str,
     bindings: &[&'g str],
 ) -> Option<Vec<GrammarActionArg<'g>>> {
-    split_action_args(input)?
-        .into_iter()
-        .map(|arg| {
-            let (name, value) = arg.split_once(':')?;
-            if !valid_name(name.trim()) {
-                return None;
-            }
-            Some(GrammarActionArg::new(
-                name.trim(),
-                parse_grammar_action_term(value.trim(), bindings)?,
-            ))
-        })
-        .collect()
+    let args = split_action_args(input)?;
+    let mut fields: Vec<GrammarActionArg<'g>> = Vec::with_capacity(args.len());
+    for arg in args {
+        let (name, value) = arg.split_once(':')?;
+        let name = name.trim();
+        if !valid_name(name) || fields.iter().any(|field| field.name == name) {
+            return None;
+        }
+        fields.push(GrammarActionArg::new(
+            name,
+            parse_grammar_action_term(value.trim(), bindings)?,
+        ));
+    }
+    Some(fields)
 }
 
 fn parse_grammar_action_term<'g>(
@@ -497,14 +497,14 @@ fn parse_grammar_action_term<'g>(
             trimmed, bindings,
         )?)));
     }
-    if let Some(rule) = trimmed.strip_suffix('*') {
-        let rule = rule.trim();
-        return valid_name(rule).then_some(Term::CaptureAll { rule });
-    }
-    if bindings.contains(&trimmed) {
-        return Some(Term::CaptureByName { name: trimmed });
-    }
-    valid_name(trimmed).then_some(Term::Capture { rule: trimmed })
+    let star = trimmed.strip_suffix('*');
+    let name = star.unwrap_or(trimmed).trim();
+    valid_name(name).then_some(match (bindings.contains(&name), star.is_some()) {
+        (true, true) => Term::CaptureAllByName { name },
+        (true, false) => Term::CaptureByName { name },
+        (false, true) => Term::CaptureAll { rule: name },
+        (false, false) => Term::Capture { rule: name },
+    })
 }
 
 fn split_action_args(input: &str) -> Option<Vec<&str>> {

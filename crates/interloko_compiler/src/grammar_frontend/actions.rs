@@ -118,10 +118,8 @@ pub(super) fn evaluate_rule_action(
         "emit-call" => {
             evaluate_emit_call(rules, node, action).map(GrammarActionValue::FrontendExpression)
         }
-        "emit-argument-list" => evaluate_emit_argument_list(rules, node, action)
+        "emit-argument-list" => action_expression_list_arg(rules, node, action, "items")
             .map(GrammarActionValue::FrontendExpressionList),
-        "emit-argument-tail" => action_expression_arg(rules, node, action, "value")
-            .map(|value| GrammarActionValue::FrontendExpressionList(Vec::from([value]))),
         "emit-binary-tail" => (|| {
             let op = action_text_arg(node, action, "op")?;
             let rhs = action_expression_arg(rules, node, action, "rhs")?;
@@ -308,22 +306,12 @@ fn evaluate_emit_call(
     action: &GrammarAction<'_>,
 ) -> Result<FrontendExpression, GrammarActionError> {
     let callee = action_text_arg(node, action, "callee")?;
-    let args = action_expression_list_arg(rules, node, action, "args").unwrap_or_default();
+    let args = action_expression_list_arg(rules, node, action, "args")?;
     Ok(FrontendExpression::Call {
         callee: callee.value,
         args,
         source_span: node.span.into(),
     })
-}
-
-fn evaluate_emit_argument_list(
-    rules: &CompiledGrammar,
-    node: &InterpretedRuleNode<'_>,
-    action: &GrammarAction<'_>,
-) -> Result<Vec<FrontendExpression>, GrammarActionError> {
-    let mut args = Vec::from([action_expression_arg(rules, node, action, "first")?]);
-    args.extend(action_expression_list_arg(rules, node, action, "rest").unwrap_or_default());
-    Ok(args)
 }
 
 fn evaluate_fold_binary(
@@ -344,25 +332,33 @@ fn evaluate_fold_binary(
     Ok(lhs)
 }
 
+fn action_argument<'a, 'g>(
+    node: &InterpretedRuleNode<'_>,
+    action: &'a GrammarAction<'g>,
+    name: &str,
+) -> Result<&'a GrammarActionTerm<'g>, GrammarActionError> {
+    action.argument(name).ok_or_else(|| {
+        GrammarActionError::new(
+            node.span,
+            expected_message_arg("grammar.action.grammar-argument", "argument", name),
+        )
+        .with_arg(name)
+    })
+}
+
 fn action_text_arg(
     node: &InterpretedRuleNode<'_>,
     action: &GrammarAction<'_>,
     name: &str,
 ) -> Result<TextValue, GrammarActionError> {
-    let Some(arg) = action.args.iter().find(|arg| arg.name == name) else {
-        return Err(GrammarActionError::new(
-            node.span,
-            expected_message_arg("grammar.action.grammar-argument", "argument", name),
-        )
-        .with_arg(name));
-    };
-    if let GrammarActionTerm::Literal(value) = &arg.value {
+    let term = action_argument(node, action, name)?;
+    if let GrammarActionTerm::Literal(value) = term {
         return Ok(TextValue {
             value: (*value).to_string(),
             span: node.span.into(),
         });
     }
-    let child = captured_child(node, &arg.value, name, "grammar.action.text-argument")?;
+    let child = captured_child(node, term, name, "grammar.action.text-argument")?;
     Ok(TextValue {
         value: child.text.trim().to_string(),
         span: child.span.into(),
@@ -468,14 +464,8 @@ fn action_capture_value(
     action: &GrammarAction<'_>,
     name: &str,
 ) -> Result<GrammarActionValue, GrammarActionError> {
-    let Some(arg) = action.args.iter().find(|arg| arg.name == name) else {
-        return Err(GrammarActionError::new(
-            node.span,
-            expected_message_arg("grammar.action.grammar-argument", "argument", name),
-        )
-        .with_arg(name));
-    };
-    let child = captured_child(node, &arg.value, name, "grammar.action.capture-argument")?;
+    let term = action_argument(node, action, name)?;
+    let child = captured_child(node, term, name, "grammar.action.capture-argument")?;
     evaluate_node_value(rules, child)
 }
 
@@ -509,14 +499,10 @@ fn evaluate_node_value(
 }
 
 fn action_bool_arg(action: &GrammarAction<'_>, name: &str) -> Option<bool> {
-    action
-        .args
-        .iter()
-        .find(|arg| arg.name == name)
-        .and_then(|arg| match arg.value {
-            GrammarActionTerm::Bool(value) => Some(value),
-            _ => None,
-        })
+    match action.argument(name)? {
+        GrammarActionTerm::Bool(value) => Some(*value),
+        _ => None,
+    }
 }
 
 fn action_list_arg(
@@ -525,23 +511,19 @@ fn action_list_arg(
     action: &GrammarAction<'_>,
     name: &str,
 ) -> Result<Vec<GrammarActionValue>, GrammarActionError> {
-    let Some(arg) = action.args.iter().find(|arg| arg.name == name) else {
-        return Err(GrammarActionError::new(
-            node.span,
-            expected_message_arg("grammar.action.grammar-argument", "argument", name),
-        )
-        .with_arg(name));
-    };
-    let GrammarActionTerm::CaptureAll { rule } = &arg.value else {
+    let term = action_argument(node, action, name)?;
+    if !matches!(
+        term,
+        GrammarActionTerm::CaptureAll { .. } | GrammarActionTerm::CaptureAllByName { .. }
+    ) {
         return Err(GrammarActionError::new(
             node.span,
             expected_message_arg("grammar.action.list-argument", "argument", name),
         )
         .with_arg(name));
-    };
-    node.children
-        .iter()
-        .filter(|child| child.is_rule(rule))
+    }
+    node.captures(action, name)
+        .expect("checked list capture")
         .map(|child| {
             evaluate_rule_action(rules, child)?.map_or_else(
                 || {

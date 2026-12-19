@@ -173,37 +173,22 @@ commit is bounded by the innermost enclosing `|` choice: it does not bubble
 past an optional, a repetition, an outer choice, or a rule boundary.
 
 Transforms produce [`TransformOutput`] and optional [`GrammarAction`] values.
-They are structural metadata only.
+Use [`GrammarAction::argument`] for literal values and [`RuleNode::captures`]
+to read the direct children selected by a named argument. Argument order
+doesn't matter.
 
 ```rust
-use arbeto::{
-    GrammarActionArg, GrammarActionTerm, parse_grammar_source,
-};
+use arbeto::{CompiledGrammar, GrammarActionTerm, interpret_region_compiled, parse_grammar_source_full};
 
-let grammar = "\
-grammar forms
-rule form = name => emit-form(name: name, fields: field*, required: true)
-end
-";
-
-let rules = parse_grammar_source(grammar);
-let action = rules[0].action.as_ref().expect("action descriptor");
-
-assert_eq!(action.name, "emit-form");
-assert_eq!(
-    action.args,
-    vec![
-        GrammarActionArg::new(
-            "name",
-            GrammarActionTerm::Capture { rule: "name" },
-        ),
-        GrammarActionArg::new(
-            "fields",
-            GrammarActionTerm::CaptureAll { rule: "field" },
-        ),
-        GrammarActionArg::new("required", GrammarActionTerm::Bool(true)),
-    ],
+let source = parse_grammar_source_full(
+    "grammar example\nrule send = (part:keyword word)+ => send(public: true, selector: part*)\nrule keyword = [a-z]+ `:`\nrule word = [a-z]+",
 );
+let grammar = CompiledGrammar::compose(source, []).unwrap();
+let node = interpret_region_compiled(&grammar, "send", "at: i put: value", 0).unwrap().root;
+let action = node.action(&grammar).unwrap();
+assert_eq!(action.argument("public"), Some(&GrammarActionTerm::Bool(true)));
+let parts = node.captures(action, "selector").unwrap();
+assert_eq!(parts.map(|part| part.text).collect::<String>(), "at:put:");
 ```
 
 ### Resolving the matched action
@@ -532,6 +517,11 @@ Calling `digit` directly in the dialect selects its new definition.
   unlabeled branch. When migrating pattern matches, write
   `RuleNodeKind::Rule { name, .. }` and `OwnedRuleNodeKind::Rule { name, .. }`
   to allow for the new `action_layer` field.
+- `name*` now follows the same binding precedence as `name`. Rename a
+  colliding binding if you meant to collect every child of a rule.
+  Hosts matching action terms directly should handle
+  [`GrammarActionTerm::CaptureAllByName`]. Give each action argument and
+  record field a unique name. Duplicate names produce `invalid-action`.
 - `super.name` selects the previous definition relative to the layer that
   wrote the reference. Calls inside that definition follow the same dispatch
   rules as any other body.

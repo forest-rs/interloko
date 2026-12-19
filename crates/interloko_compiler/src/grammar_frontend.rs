@@ -521,6 +521,10 @@ fn grammar_action_term_source_data(term: &GrammarActionTerm<'_>) -> SourceData {
             "capture-by-name",
             vec![source_data::field("name", SourceData::symbol(*name))],
         ),
+        GrammarActionTerm::CaptureAllByName { name } => SourceData::record(
+            "capture-all-by-name",
+            vec![source_data::field("name", SourceData::symbol(*name))],
+        ),
         GrammarActionTerm::Literal(value) => SourceData::record(
             "literal",
             vec![source_data::field("value", SourceData::string(*value))],
@@ -4268,6 +4272,10 @@ mod tests {
         let argument_list = rule_data("argument-list");
         assert!(argument_list.contains("name: list"));
         assert!(argument_list.contains("value: \"call-arguments\""));
+        assert!(
+            argument_list.contains("capture-all-by-name(name: arg)"),
+            "{argument_list}"
+        );
     }
 
     #[test]
@@ -4611,6 +4619,20 @@ mod tests {
         assert_eq!(
             diagnostic_arg(diagnostic, "expected").as_deref(),
             Some("`(` | `,` | `)`")
+        );
+    }
+
+    #[test]
+    fn calculator_preserves_argument_order_in_nested_calls() {
+        let source = "// grammar-activate: calculator\n\
+                      // staged-loko: calculator\n\
+                      main = outer(1, inner(2, 3), empty(), 4)\n\
+                      // end-staged-loko\n";
+        let report = parse_file(SourceFileId::from_path("calls.loko"), source);
+        let generated = &report.staged_regions[0].materialized_source;
+        assert!(
+            generated.contains("outer(1, inner(2, 3), empty(), 4)"),
+            "{generated}"
         );
     }
 

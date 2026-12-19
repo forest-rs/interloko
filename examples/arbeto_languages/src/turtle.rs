@@ -1,6 +1,5 @@
 //! Expand top-level comma and semicolon shorthand while preserving RDF terms.
 
-use arbeto::GrammarActionTerm;
 use std::fmt::Write;
 
 pub const SAMPLE: &str = include_str!("../garden.ttl");
@@ -19,7 +18,10 @@ pub fn parse(source: &str) -> Result<String, String> {
         match action.name {
             "directive" | "sparql" => writeln!(out, "{}", node.text).unwrap(),
             "statement" => {
-                let subject = node.find_by_binding("subject").unwrap();
+                let subject = node
+                    .captures(action, "subject")
+                    .and_then(|mut c| c.next())
+                    .ok_or("missing subject")?;
                 // Repeating an anonymous subject would allocate a different
                 // blank node for each property. Keep its source intact.
                 if subject.text.starts_with(['[', '(']) {
@@ -27,25 +29,27 @@ pub fn parse(source: &str) -> Result<String, String> {
                     continue;
                 }
                 let properties = node
-                    .children
-                    .iter()
-                    .find(|n| n.is_rule("properties"))
-                    .unwrap();
+                    .captures(action, "properties")
+                    .and_then(|mut c| c.next())
+                    .ok_or("missing properties")?;
                 for pair in &properties.children {
                     let Some(link) = pair.action(&grammar) else {
                         continue;
                     };
-                    let predicate = pair.find_by_binding("predicate").unwrap();
-                    let GrammarActionTerm::CaptureAll { rule } = link.args[1].value else {
-                        unreachable!("object sequence")
-                    };
-                    for object in pair.children.iter().filter(|n| n.is_rule(rule)) {
+                    let predicate = pair
+                        .captures(link, "predicate")
+                        .and_then(|mut c| c.next())
+                        .ok_or("missing predicate")?;
+                    for object in pair
+                        .captures(link, "objects")
+                        .ok_or("expected object captures")?
+                    {
                         writeln!(out, "{} {} {} .", subject.text, predicate.text, object.text)
                             .unwrap();
                     }
                 }
             }
-            _ => unreachable!("top-level action"),
+            name => return Err(format!("unknown statement action {name}")),
         }
     }
     Ok(out)

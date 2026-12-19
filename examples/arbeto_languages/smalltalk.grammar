@@ -5,7 +5,7 @@ rule method = pattern pragma* (temporaries pragma*)? statements?
 rule pattern = keyword-pattern | binary-pattern | unary-pattern
 rule unary-pattern = selector:identifier => method(selector: selector)
 rule binary-pattern = selector:operator variable => method(selector: selector)
-rule keyword-pattern = (keyword variable)+ => method(selector: keyword*)
+rule keyword-pattern = (part:keyword variable)+ => method(selector: part*)
 rule pragma = `<` (identifier | (keyword (literal | identifier))+) `>`
 rule temporaries = `|` variable* `|`
 rule statements = (expression `.`)* (return | expression)?
@@ -18,7 +18,7 @@ rule binary-expression = unary-expression binary-send*
 rule unary-expression = primary unary-send*
 rule unary-send = selector:identifier => send(selector: selector)
 rule binary-send = selector:operator unary-expression => send(selector: selector)
-rule keyword-send = (keyword binary-expression)+ => send(selector: keyword*)
+rule keyword-send = (part:keyword binary-expression)+ => send(selector: part*)
 rule primary = variable | literal | block | dynamic-array | `(` expression `)`
 rule block = `[` ((`:` variable)+ `|`)? temporaries? statements? `]`
 rule dynamic-array = `{` (expression (`.` expression)* `.`?)? `}`

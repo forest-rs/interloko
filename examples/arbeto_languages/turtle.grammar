@@ -2,9 +2,9 @@ grammar turtle
 rule trivia raw = [ \t\r\n]+ | `#` [^\r\n]*
 rule document = (directive | triples `.`)*
 rule directive = (`@prefix` prefix iri-ref | `@base` iri-ref) `.` => directive()
-rule triples = subject:subject properties | subject:property-list properties? => statement(subject: subject)
+rule triples = subject:subject properties | subject:property-list properties? => statement(subject: subject, properties: properties)
 rule properties = pair (`;` pair?)*
-rule pair = predicate:verb object (`,` object)* => link(predicate: predicate, objects: object*)
+rule pair = predicate:verb item:object (`,` item:object)* => link(objects: item*, predicate: predicate)
 rule subject = iri | blank | collection
 rule verb = iri | `a`
 rule object = iri | literal | blank | collection | property-list

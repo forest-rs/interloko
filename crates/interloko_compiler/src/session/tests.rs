@@ -3876,7 +3876,7 @@ fn session_projects_staged_extension_records() {
         "grammar-resource:calculator/grammars/calculator.grammar",
     );
     assert_eq!(resource.kind, EnvironmentKind::GrammarResource);
-    assert!(resource.inspection.detail.contains("rules=20"));
+    assert!(resource.inspection.detail.contains("rules=19"));
 
     let action = eop_object(&objects, "grammar-action:calculator/calculator-function");
     assert_eq!(action.kind, EnvironmentKind::GrammarAction);
@@ -3939,6 +3939,20 @@ fn session_projects_staged_extension_records() {
         .expect("extension emission object should dump");
     assert!(emission_dump.contains("grammar extension emission"));
     assert!(emission_dump.contains("generated function:f0"));
+
+    let arguments = "grammar-action:calculator/argument-list";
+    assert!(
+        artifacts
+            .explain_grammar_action(arguments)
+            .unwrap()
+            .contains("items capture-all-by-name(arg)")
+    );
+    assert!(
+        artifacts
+            .explain_grammar_action_captures(arguments)
+            .unwrap()
+            .contains("items captures all bindings arg")
+    );
 
     let action_dump = artifacts
         .explain_grammar_action("grammar-action:calculator/calculator-function")

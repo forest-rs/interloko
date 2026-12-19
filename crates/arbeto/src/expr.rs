@@ -176,8 +176,8 @@ pub struct GrammarActionArg<'g> {
 /// A small grammar action value expression.
 ///
 /// [`parse_grammar_action`](crate::parse_grammar_action) produces these for action arguments. The grammar
-/// kernel does not resolve captures; it only records what a caller should look
-/// for in a matched [`RuleNode`](crate::RuleNode) tree.
+/// host can use [`RuleNode::captures`](crate::RuleNode::captures) to select
+/// matched children before interpreting an action.
 ///
 /// Marked `#[non_exhaustive]` so future action term forms can be added
 /// without forcing a breaking change.
@@ -201,6 +201,12 @@ pub enum GrammarActionTerm<'g> {
     /// matching `name:expr` binding. Bindings are scoped to the rule
     /// they appear in; cross-rule binding lookups are not supported.
     CaptureByName {
+        /// Captured binding name.
+        name: &'g str,
+    },
+    /// All direct children carrying a binding. Written `name*` when
+    /// `name:expr` occurs in the rule that declares this action.
+    CaptureAllByName {
         /// Captured binding name.
         name: &'g str,
     },
@@ -235,6 +241,15 @@ impl<'g> GrammarAction<'g> {
     #[must_use]
     pub fn new(name: &'g str, args: Vec<GrammarActionArg<'g>>) -> Self {
         Self { name, args }
+    }
+
+    /// Looks up an argument by its declared name, independent of field order.
+    #[must_use]
+    pub fn argument(&self, name: &str) -> Option<&GrammarActionTerm<'g>> {
+        self.args
+            .iter()
+            .find(|arg| arg.name == name)
+            .map(|arg| &arg.value)
     }
 }
 
@@ -476,6 +491,7 @@ impl fmt::Display for GrammarActionTerm<'_> {
             Self::Capture { rule } => formatter.write_str(rule),
             Self::CaptureAll { rule } => write!(formatter, "{rule}*"),
             Self::CaptureByName { name } => formatter.write_str(name),
+            Self::CaptureAllByName { name } => write!(formatter, "{name}*"),
             Self::Literal(value) => write!(formatter, "{value:?}"),
             Self::Bool(value) => write!(formatter, "{value}"),
             Self::Integer(value) => write!(formatter, "{value}"),
