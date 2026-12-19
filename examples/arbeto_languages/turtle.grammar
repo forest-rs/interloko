@@ -1,7 +1,7 @@
 grammar turtle
 rule trivia raw = [ \t\r\n]+ | `#` [^\r\n]*
 rule document = (directive | triples `.`)*
-rule directive = (`@prefix` prefix iri-ref | `@base` iri-ref) `.` => directive()
+rule directive = (`@prefix` prefix iri-ref | `@base` iri-ref) `.` => directive(prefix: prefix)
 rule triples = subject:subject properties | subject:property-list properties? => statement(subject: subject, properties: properties)
 rule properties = pair (`;` pair?)*
 rule pair = predicate:verb item:object (`,` item:object)* => link(objects: item*, predicate: predicate)
@@ -11,22 +11,27 @@ rule object = iri | literal | blank | collection | property-list
 rule property-list = `[` properties `]`
 rule collection = `(` object* `)`
 rule blank = blank-label | `[` `]`
-rule blank-label raw = `_:` [A-Za-z_0-9] (name-char | `.` &name-char)*
+rule blank-label raw = `_:` name-start (`.`* name-char)*
 rule iri = iri-ref | prefixed
 rule iri-ref = iri-text
-rule iri-text raw = `<` (unicode-escape | [^<>"{}|^\\\s])* `>`
-rule prefixed raw = prefix-text local?
+rule iri-text raw = `<` (iri-escape | [^<>"{}|^\\\u{0}-\u{20}\u{60}])* `>`
+rule prefixed raw = prefix-text local? => use(prefix: prefix-text)
 rule prefix = prefix-text
-rule prefix-text raw = ([A-Za-z] (name-char | `.` &name-char)*)? `:`
-rule name-char raw = [A-Za-z0-9_\-]
-rule local raw = ([A-Za-z_0-9:] | escape) (name-char | `:` | escape | `.` &(name-char | `:` | escape))*
+rule prefix-text raw = (name-base (`.`* name-char)*)? `:`
+// RDF 1.1 Turtle productions 163s–168s. A run of dots needs a following name character.
+rule name-base raw = [A-Za-z\u{C0}-\u{D6}\u{D8}-\u{F6}\u{F8}-\u{2FF}\u{370}-\u{37D}\u{37F}-\u{1FFF}\u{200C}-\u{200D}\u{2070}-\u{218F}\u{2C00}-\u{2FEF}\u{3001}-\u{D7FF}\u{F900}-\u{FDCF}\u{FDF0}-\u{FFFD}\u{10000}-\u{EFFFF}]
+rule name-start raw = [_0-9] | name-base
+rule name-char raw = name-start | [\-\u{B7}\u{300}-\u{36F}\u{203F}-\u{2040}]
+rule local raw = (name-start | `:` | escape) (`.`* (name-char | `:` | escape))*
 rule escape raw = [%] hex hex | [\\] [_~.\-!$&'()*+,;=/?#@%]
 rule literal = quoted (language | `^^` iri)? | number | `true` | `false`
 rule language raw = `@` [A-Za-z]+ (`-` [A-Za-z0-9]+)*
 rule number raw = [+-]? ([0-9]+ `.` [0-9]* exponent | [0-9]+ exponent | [0-9]* `.` [0-9]+ exponent? | [0-9]+)
 rule exponent raw = [eE] [+-]? [0-9]+
 rule quoted raw = `"""` (!`"""` (string-escape | [^\\]))* `"""` | `'''` (!`'''` (string-escape | [^\\]))* `'''` | `"` (string-escape | [^"\\\r\n])* `"` | `'` (string-escape | [^'\\\r\n])* `'`
-rule string-escape raw = [\\] [tbnrf"'\\] | unicode-escape
+rule string-escape raw = [\\] [tbnrf"'\\] | string-scalar
+rule iri-escape raw = unicode-escape => iri-escape()
+rule string-scalar raw = unicode-escape => string-scalar()
 rule unicode-escape raw = [\\] ([u] quad | [U] quad quad)
 rule quad raw = hex hex hex hex
 rule hex raw = [A-Fa-f0-9]

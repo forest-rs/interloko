@@ -17,7 +17,9 @@ at its selector. For a Tonel class file extract the method header and body
 first, removing the class name, `>>` and enclosing brackets.
 [The host](src/smalltalk.rs) joins selector parts and reports message sends
 in parse-tree order. For example, the first selector in [select.st](select.st)
-is `select:thenCollect:`.
+is `select:thenCollect:`. The grammar binds each keyword to `part`.
+The same host lookup reads `selector: part*` for keyword sends and
+`selector: selector` for unary and binary sends.
 
 The grammar models [Smalltalk message syntax](https://mvolkmann.github.io/blog/smalltalk/10-syntax/),
 including unary, binary and keyword precedence, cascades, blocks, assignments
@@ -38,6 +40,15 @@ source spellings. Anonymous subjects stay together to preserve blank node
 identity. Try [garden.ttl](garden.ttl) for language tags, a collection and a
 blank node property list.
 
-This is a syntax example. Prefixed names use an ASCII subset. It does not
-resolve IRIs or validate namespace declarations, escapes against Unicode
-scalar ranges, or datatype values.
+The host checks prefix declarations in document order and validates
+Unicode escapes in context. This example preserves source spellings.
+It does not resolve IRIs, construct an RDF graph or validate datatypes.
+
+To see a host change the language while keeping the same base grammar,
+run the `restrict_and_restore_directives` test. It pushes a layer containing
+`rule directive -= sparql`, checks the history of that alternative and pops
+the restriction. The original `@prefix` directive works throughout.
+
+```sh
+cargo test -p arbeto_languages restrict_and_restore_directives
+```

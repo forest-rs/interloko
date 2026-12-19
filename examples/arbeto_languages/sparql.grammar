@@ -1,5 +1,5 @@
 grammar sparql-directives extends turtle
-rule directive += (prefix-keyword prefix iri-ref | base-keyword iri-ref) #sparql => sparql()
+rule directive += (prefix-keyword prefix iri-ref | base-keyword iri-ref) #sparql => sparql(prefix: prefix)
 rule prefix-keyword raw = [Pp] [Rr] [Ee] [Ff] [Ii] [Xx]
 rule base-keyword raw = [Bb] [Aa] [Ss] [Ee]
 end
