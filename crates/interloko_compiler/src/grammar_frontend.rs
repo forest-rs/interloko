@@ -580,7 +580,7 @@ pub struct Grammar {
     pub slug: String,
     /// Stable display name.
     pub name: String,
-    /// Parent grammars. Empty for the base grammar.
+    /// Declared dependencies. The environment records the host's layer order.
     pub extends: Vec<GrammarId>,
     /// Direct projected rule ids in parser surface order.
     pub direct_rules: Vec<GrammarRuleId>,
@@ -2985,9 +2985,12 @@ fn loko_records(
             id,
             slug: layer_slug.to_string(),
             name: name.to_string(),
-            // All shipped extensions require the base. Host order is
-            // recorded separately in the environment's grammar stack.
-            extends: grammar_stack.first().copied().into_iter().collect(),
+            extends: layer
+                .header()
+                .extends
+                .into_iter()
+                .map(|parent| GrammarId::new(loko_grammar_name(parent)))
+                .collect(),
             direct_rules,
             effective_rules: effective.iter().map(|rule| rule.id).collect(),
         });
