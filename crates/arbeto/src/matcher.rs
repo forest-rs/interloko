@@ -6,6 +6,7 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
+use core::num::NonZeroU32;
 use core::ops::Range;
 
 use crate::Span;
@@ -23,6 +24,7 @@ use crate::tree::{Parse, ParseMetrics, ParseReport, RecoveryReport, RuleNode, Ru
 /// pending length the caller observed before the call.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct ExpressionMatch<'g> {
+    action_layer: Option<NonZeroU32>,
     alternative_name: Option<&'g str>,
     end: usize,
     /// Set when a [`RuleExpression::Cut`] inside this match has committed.
@@ -35,6 +37,7 @@ impl ExpressionMatch<'_> {
     fn at(end: usize) -> Self {
         Self {
             end,
+            action_layer: None,
             committed: false,
             alternative_name: None,
         }
@@ -594,7 +597,11 @@ pub fn interpret_region_recovering<'g, 's>(
     let [branch] = rule.expression.alternatives() else {
         return fallback();
     };
-    let lookup = lookup.branch(lookup.origins(rule), 0);
+    let origins = lookup.origins(rule);
+    let action_layer = origins
+        .first()
+        .map_or_else(|| lookup.action_layer(rule), |o| o.action_layer);
+    let lookup = lookup.branch(origins, 0);
     let (body, alternative_name) = match_input(branch);
     let (inner, required) = match body {
         RuleExpression::ZeroOrMore(inner) => (inner, false),
@@ -667,7 +674,10 @@ pub fn interpret_region_recovering<'g, 's>(
     }
 
     let root = RuleNode {
-        kind: RuleNodeKind::Rule { name: root_rule },
+        kind: RuleNodeKind::Rule {
+            name: root_rule,
+            action_layer,
+        },
         span: Span::new(source_offset, source_offset + source.len()),
         text: source,
         children,
@@ -925,7 +935,7 @@ fn interpret_rule_definition<'g>(
         let node = interpret_left_recursive_choice(
             context,
             lookup,
-            name,
+            (name, lookup.action_layer(rule)),
             start,
             raw,
             &rule.expression,
@@ -953,7 +963,10 @@ fn interpret_rule_definition<'g>(
         return Err(context.expected_at_source(start, ExpectedFragment::Rule(name), raw));
     }
     Ok(context.arena.finish(
-        RuleNodeKind::Rule { name },
+        RuleNodeKind::Rule {
+            name,
+            action_layer: matched.action_layer,
+        },
         start,
         end,
         children_from,
@@ -1043,7 +1056,7 @@ fn peel_self_reference<'g>(expr: &RuleExpression<'g>, rule_name: &str) -> Option
 fn interpret_left_recursive_choice<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     lookup: RuleLookup<'_, 'g>,
-    name: &'g str,
+    (name, action_layer): (&'g str, Option<NonZeroU32>),
     start: usize,
     raw: bool,
     expression: &RuleExpression<'g>,
@@ -1053,6 +1066,7 @@ fn interpret_left_recursive_choice<'g>(
         unreachable!("left recursion requires a choice");
     };
     let children_from = context.arena.pending.len();
+    let action_at = |index: usize| origins.get(index).map_or(action_layer, |o| o.action_layer);
     let mut accumulated = None;
     let mut seed = None;
     for (index, alt) in alternatives.iter().enumerate() {
@@ -1063,11 +1077,22 @@ fn interpret_left_recursive_choice<'g>(
         // A labeled group stays one branch when another layer edits the
         // choice. Grow the group in its own scope before using it as a seed.
         let result = if recursive_choice(alt, name) {
-            interpret_left_recursive_choice(context, owner, name, start, raw, alt, &[])
+            interpret_left_recursive_choice(
+                context,
+                owner,
+                (name, action_at(index)),
+                start,
+                raw,
+                alt,
+                &[],
+            )
         } else {
             interpret_expression(context, owner, None, alt, start, raw).map(|matched| {
                 context.arena.finish(
-                    RuleNodeKind::Rule { name },
+                    RuleNodeKind::Rule {
+                        name,
+                        action_layer: action_at(index),
+                    },
                     start,
                     matched.end,
                     children_from,
@@ -1117,7 +1142,10 @@ fn interpret_left_recursive_choice<'g>(
                 Ok(matched) if matched.end > current_end => {
                     current_end = matched.end;
                     current_node = context.arena.finish(
-                        RuleNodeKind::Rule { name },
+                        RuleNodeKind::Rule {
+                            name,
+                            action_layer: action_at(index),
+                        },
                         start,
                         current_end,
                         children_from,
@@ -1382,6 +1410,7 @@ fn interpret_sequence<'g>(
     Ok(ExpressionMatch {
         end,
         committed,
+        action_layer: None,
         alternative_name: None,
     })
 }
@@ -1396,7 +1425,7 @@ fn interpret_body<'g>(
     start: usize,
     raw: bool,
 ) -> Result<ExpressionMatch<'g>, ParseFailure<'g>> {
-    if let RuleExpression::Choice(items) = &rule.expression {
+    let mut matched = if let RuleExpression::Choice(items) = &rule.expression {
         interpret_choice(
             context,
             lookup,
@@ -1408,7 +1437,9 @@ fn interpret_body<'g>(
         )
     } else {
         interpret_expression(context, lookup, params, &rule.expression, start, raw)
-    }
+    }?;
+    matched.action_layer = matched.action_layer.or_else(|| lookup.action_layer(rule));
+    Ok(matched)
 }
 
 fn interpret_choice<'g>(
@@ -1444,6 +1475,7 @@ fn interpret_choice<'g>(
             Ok(matched) => {
                 return Ok(ExpressionMatch {
                     committed: false,
+                    action_layer: origins.get(index).and_then(|origin| origin.action_layer),
                     ..matched
                 });
             }
@@ -1634,8 +1666,7 @@ fn interpret_application<'g>(
     context.lookahead_depth += usize::from(raw);
     let result = interpret_body(context, active, Some(&frame), target, start, raw);
     context.lookahead_depth -= usize::from(raw);
-    // Unlabeled applications inline their children. A label needs a rule
-    // node to own it, even when the branch produces no children.
+    // A label or action needs a node even for an empty application.
     let result = match result {
         Ok(matched)
             if target
@@ -1646,9 +1677,12 @@ fn interpret_application<'g>(
             Err(context.expected_at_source(start, ExpectedFragment::Rule(rule), raw))
         }
         Ok(matched) => {
-            if matched.alternative_name.is_some() {
+            if matched.alternative_name.is_some() || matched.action_layer.is_some() {
                 let node = context.arena.finish(
-                    RuleNodeKind::Rule { name: rule },
+                    RuleNodeKind::Rule {
+                        name: rule,
+                        action_layer: matched.action_layer,
+                    },
                     start,
                     matched.end,
                     children_from,

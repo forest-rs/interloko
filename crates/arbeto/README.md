@@ -54,7 +54,8 @@ noncyclic alternative. This does not add indirect-left-recursion support or an
 unbounded-depth guarantee.
 
 Parametric applications take exactly the declared arguments. They inline
-their children unless a matched branch has a label. They respect the target rule's trivia mode, excluded text and
+their children unless a matched branch has a label or action. They respect
+the target rule's trivia mode, excluded text and
 cut boundary. Argument expressions resolve in the caller's grammar. Re-entering
 the same application site without consuming input on a chain of calls fails
 that path. Forwarding a parameter returns to its original caller, so finite
@@ -158,8 +159,8 @@ Use [`CompiledGrammar::named_alternatives`] to inspect labels in priority
 order, including their grammar of origin. An extension (`+=`) cannot
 reuse an inherited label. Replacement (`:=`) starts a new set.
 
-Adding a label to an inlined parametric branch creates a rule node for
-that branch so its label has an owner. Code that visits [`RuleExpression`]
+Adding a label or action to an inlined parametric branch creates a rule
+node for that branch. Code that visits [`RuleExpression`]
 directly should descend into [`RuleExpression::Alternative`]. Source
 diagnostics report malformed or nested labels and duplicate names.
 
@@ -204,6 +205,28 @@ assert_eq!(
     ],
 );
 ```
+
+### Resolving the matched action
+
+Use [`RuleNode::action`] with the compiled grammar that produced the
+tree. The host interprets the action after matching, so backtracking
+cannot run a discarded branch's effects.
+
+```rust
+use arbeto::{CompiledGrammar, interpret_region_compiled, parse_grammar_source_full};
+
+let base = parse_grammar_source_full("grammar base\nrule value = [0-9]+ => integer()");
+let words = parse_grammar_source_full("grammar words extends base\nrule value += [a-z]+ => word()");
+let grammar = CompiledGrammar::compose(base, [words]).unwrap();
+for (text, expected) in [("12", "integer"), ("hello", "word")] {
+    let node = interpret_region_compiled(&grammar, "value", text, 0).unwrap().root;
+    assert_eq!(node.action(&grammar).unwrap().name, expected);
+}
+```
+
+For a retained tree, [`OwnedRuleNode::action`] takes the same grammar.
+Both forms store the declaring layer alongside the rule name. Keep the
+original stack available when interpreting actions.
 
 ## Parse Tree Inspection
 
@@ -505,10 +528,10 @@ Calling `digit` directly in the dialect selects its new definition.
   branches share a cut boundary. Use `rule expr := extra | super.expr`
   when you want a separate parent node.
 - After `+=` or `-=`, the effective rule's [`SourceAuthoredRule::action`] is
-  `None`. Actions stay on their original branches as
-  [`RuleExpression::Transform`] values. Label branches if a host needs to
-  identify the selected action. Unlabeled branches have no identity on
-  the parse node.
+  `None`. Use `node.action(&grammar)` to get the winning action even on an
+  unlabeled branch. When migrating pattern matches, write
+  `RuleNodeKind::Rule { name, .. }` and `OwnedRuleNodeKind::Rule { name, .. }`
+  to allow for the new `action_layer` field.
 - `super.name` selects the previous definition relative to the layer that
   wrote the reference. Calls inside that definition follow the same dispatch
   rules as any other body.

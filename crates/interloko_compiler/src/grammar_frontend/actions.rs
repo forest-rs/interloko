@@ -91,11 +91,7 @@ pub(super) fn evaluate_rule_action(
     rules: &CompiledGrammar,
     node: &InterpretedRuleNode<'_>,
 ) -> Result<Option<GrammarActionOutput>, GrammarActionError> {
-    let Some(action) = node
-        .name()
-        .and_then(|name| rules.rule(name))
-        .and_then(|rule| rule.action.as_ref())
-    else {
+    let Some(action) = node.action(rules) else {
         return Ok(None);
     };
     let value = match action.name {
@@ -360,32 +356,46 @@ fn action_text_arg(
         )
         .with_arg(name));
     };
-    match &arg.value {
-        GrammarActionTerm::Capture { rule } => node
-            .children
-            .iter()
-            .find(|child| child.is_rule(rule))
-            .map(|child| TextValue {
-                value: child.text.trim().to_string(),
-                span: child.span.into(),
-            })
-            .ok_or_else(|| {
-                GrammarActionError::new(
-                    node.span,
-                    expected_message_arg("grammar.action.missing-capture", "rule", rule),
-                )
-                .with_arg(name)
-            }),
-        GrammarActionTerm::Literal(value) => Ok(TextValue {
+    if let GrammarActionTerm::Literal(value) = &arg.value {
+        return Ok(TextValue {
             value: (*value).to_string(),
             span: node.span.into(),
-        }),
-        _ => Err(GrammarActionError::new(
-            node.span,
-            expected_message_arg("grammar.action.text-argument", "argument", name),
-        )
-        .with_arg(name)),
+        });
     }
+    let child = captured_child(node, &arg.value, name, "grammar.action.text-argument")?;
+    Ok(TextValue {
+        value: child.text.trim().to_string(),
+        span: child.span.into(),
+    })
+}
+
+fn captured_child<'a, 's>(
+    node: &'a InterpretedRuleNode<'s>,
+    term: &GrammarActionTerm<'_>,
+    argument: &str,
+    expected: &'static str,
+) -> Result<&'a InterpretedRuleNode<'s>, GrammarActionError> {
+    let (target, child) = match term {
+        GrammarActionTerm::Capture { rule } => (
+            *rule,
+            node.children.iter().find(|child| child.is_rule(rule)),
+        ),
+        GrammarActionTerm::CaptureByName { name } => (*name, node.find_by_binding(name)),
+        _ => {
+            return Err(GrammarActionError::new(
+                node.span,
+                expected_message_arg(expected, "argument", argument),
+            )
+            .with_arg(argument));
+        }
+    };
+    child.ok_or_else(|| {
+        GrammarActionError::new(
+            node.span,
+            expected_message_arg("grammar.action.missing-capture", "rule", target),
+        )
+        .with_arg(argument)
+    })
 }
 
 fn action_expression_arg(
@@ -465,24 +475,7 @@ fn action_capture_value(
         )
         .with_arg(name));
     };
-    let GrammarActionTerm::Capture { rule } = &arg.value else {
-        return Err(GrammarActionError::new(
-            node.span,
-            expected_message_arg("grammar.action.capture-argument", "argument", name),
-        )
-        .with_arg(name));
-    };
-    let child = node
-        .children
-        .iter()
-        .find(|child| child.is_rule(rule))
-        .ok_or_else(|| {
-            GrammarActionError::new(
-                node.span,
-                expected_message_arg("grammar.action.missing-capture", "rule", rule),
-            )
-            .with_arg(name)
-        })?;
+    let child = captured_child(node, &arg.value, name, "grammar.action.capture-argument")?;
     evaluate_node_value(rules, child)
 }
 
@@ -645,4 +638,32 @@ fn grammar_action_value_source_data(value: &GrammarActionValue) -> SourceData {
             ],
         ),
     }
+}
+
+#[test]
+fn composed_actions_use_the_matching_declaration() {
+    use arbeto::{interpret_region_compiled, parse_grammar_source_full};
+    let grammar = CompiledGrammar::compose(
+        parse_grammar_source_full(
+            "grammar expressions\nrule atom = value:[0-9] => emit-integer(value: value)",
+        ),
+        [parse_grammar_source_full(
+            "grammar variables\nrule atom += ident:[a-z] => emit-name(name: ident)",
+        )],
+    )
+    .unwrap();
+    let evaluate = |text| {
+        let tree = interpret_region_compiled(&grammar, "atom", text, 0).unwrap();
+        evaluate_rule_action(&grammar, &tree.root)
+            .unwrap()
+            .unwrap()
+            .value
+    };
+    assert!(matches!(
+        evaluate("7"),
+        GrammarActionValue::FrontendExpression(FrontendExpression::Integer { value: 7, .. })
+    ));
+    assert!(
+        matches!(evaluate("x"), GrammarActionValue::FrontendExpression(FrontendExpression::Name { name, .. }) if name == "x")
+    );
 }

@@ -1,6 +1,7 @@
 //! Resolve edits to ordered choices once, when a grammar layer is compiled.
 
 use alloc::vec::Vec;
+use core::num::NonZeroU32;
 use opinionated::{ListEdit, ListItemEffect, ListOp};
 
 use super::{
@@ -52,6 +53,7 @@ pub enum AlternativeChangeKind {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct Origin {
     pub(super) depth: u32,
+    pub(crate) action_layer: Option<NonZeroU32>,
     index: usize,
 }
 
@@ -141,6 +143,7 @@ impl<'g> CompiledGrammar<'g> {
         &self,
         authored: &SourceAuthoredRule<'g>,
         slot: super::RuleSlot<'g>,
+        layer: NonZeroU32,
     ) -> Edit<'g> {
         let (inherited, parent) = self.resolve_slot(slot);
         let old = parent.origins(inherited.name);
@@ -154,12 +157,17 @@ impl<'g> CompiledGrammar<'g> {
         let mut origins = Vec::with_capacity(inherited_count + added);
         // New origins have depth zero and cannot collide with an inherited
         // origin. Write the prefix directly, without a temporary list.
-        origins.extend((0..added).map(|index| Origin { depth: 0, index }));
+        origins.extend((0..added).map(|index| Origin {
+            depth: 0,
+            index,
+            action_layer: authored.action.as_ref().map(|_| layer),
+        }));
         origins.extend((0..inherited_count).map(|index| {
-            let mut origin = old
-                .get(index)
-                .copied()
-                .unwrap_or(Origin { depth: 0, index });
+            let mut origin = old.get(index).copied().unwrap_or(Origin {
+                depth: 0,
+                index,
+                action_layer: inherited.action.as_ref().map(|_| parent.layer),
+            });
             origin.depth += slot.depth + 1;
             origin
         }));
