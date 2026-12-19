@@ -116,7 +116,7 @@ const VECTOR_CALL: &str = "grammar vector-call extends base-loko
 rule call-expression += call-name &`{` argument:vector-expression #packed
 rule vector-expression += `{` vector-items `}` #brace-vector
 end";
-const WITHOUT_PACKING: &str = "grammar unpacked extends base-loko
+const WITHOUT_PACKING: &str = "grammar unpacked extends vector-call
 rule call-expression -= packed
 end";
 
@@ -132,8 +132,16 @@ define function width() size({ 1, 2 }) end;";
         DerivedHostEnvironmentProvider(&[BRACE_CALL_SOURCE, VECTOR_CALL]);
     const SPREAD: DerivedHostEnvironmentProvider =
         DerivedHostEnvironmentProvider(&[VECTOR_CALL, BRACE_CALL_SOURCE]);
-    const REMOVE: DerivedHostEnvironmentProvider =
-        DerivedHostEnvironmentProvider(&[BRACE_CALL_SOURCE, VECTOR_CALL, WITHOUT_PACKING]);
+    const REMOVE: DerivedHostEnvironmentProvider = DerivedHostEnvironmentProvider(&[
+        BRACE_CALL_SOURCE,
+        VECTOR_CALL,
+        MATCH_FORM_SOURCE,
+        WITHOUT_PACKING,
+    ]);
+    // The unrelated match layer precedes the edit in host order.
+    let records = REMOVE.records();
+    let layer = |slug| records.grammars.iter().find(|g| g.slug == slug).unwrap();
+    assert_eq!(layer("unpacked").extends, [layer("vector-call").id]);
 
     // Later additions take priority. Removing the winning branch exposes
     // the other layer without restoring the original grammar wholesale.

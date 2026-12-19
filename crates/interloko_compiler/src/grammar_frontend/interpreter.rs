@@ -94,22 +94,15 @@ pub(super) fn compile_base_loko_grammar() -> CompiledGrammar {
 pub(super) const MATCH_FORM_SOURCE: &str = include_str!("../../grammars/match_form.grammar");
 pub(super) const BRACE_CALL_SOURCE: &str = include_str!("../../grammars/brace_call.grammar");
 
-/// These trusted layers depend on base Loko independently. The host picks
-/// priority, then the environment contributes its own named entry layer.
+/// The host picks priority subject to each layer's declared dependencies.
+/// The environment contributes its own named entry layer last.
 pub(super) fn compile_loko_layers(
     layers: impl IntoIterator<Item = &'static str>,
 ) -> CompiledGrammar {
     let sources = layers
         .into_iter()
         .chain([DERIVED_HOST_GRAMMAR_SOURCE])
-        .map(|source| {
-            let layer = parse_source_rules(source);
-            assert_eq!(
-                layer.header.extends,
-                Some(super::BASE_LOKO_ENVIRONMENT_SLUG)
-            );
-            layer
-        });
+        .map(parse_source_rules);
     CompiledGrammar::compose(parse_source_rules(BASE_LOKO_GRAMMAR_SOURCE), sources)
         .expect("built-in Loko grammar layers must compose")
 }

@@ -3452,8 +3452,12 @@ fn host_order_composes_independent_layers_and_anchors_super() {
     let sources = [base, first, second];
     let header_only = CompiledGrammar::resolve_target(&sources, "two").unwrap();
     let [base, first, second] = &sources;
+    assert_eq!(header_only.header(), second.header);
+    assert_eq!(header_only.parent().unwrap().header(), base.header);
     assert!(interpret_region_compiled(&header_only, "prior", "b", 0).is_err());
     let g = CompiledGrammar::compose(base, [first, second]).unwrap();
+    assert_eq!(g.header(), second.header);
+    assert_eq!(g.parent().unwrap().header(), first.header);
     assert_eq!(
         interpret_region_compiled(&g, "token", "b", 0)
             .unwrap()
@@ -3656,6 +3660,7 @@ fn pushing_and_popping_layers_reuses_earlier_grammars() {
     let colored = g.direct_rules().as_ptr();
     assert_eq!(colored, color.rules.as_ptr());
     g.push_layer(&print).unwrap();
+    assert_eq!(g.header(), print.header);
     assert_eq!(
         g,
         CompiledGrammar::compose(&turtle, [&color, &print]).unwrap()
@@ -3668,6 +3673,7 @@ fn pushing_and_popping_layers_reuses_earlier_grammars() {
             .is_none()
     );
     assert!(g.pop_layer());
+    assert_eq!(g.header(), color.header);
     assert_eq!(g.direct_rules().as_ptr(), colored);
     assert!(interpret_region_compiled(&g, "drawing", "fcw", 0).is_ok());
     assert_eq!(

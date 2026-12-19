@@ -21,7 +21,7 @@ use core::fmt;
 use crate::Span;
 use crate::error::{GrammarInheritanceError, GrammarSourceDiagnostic, GrammarSourceDiagnosticCode};
 use crate::expr::{GrammarAction, RuleExpression};
-use crate::source::ParsedGrammarSource;
+use crate::source::{GrammarSourceHeader, ParsedGrammarSource};
 
 /// Conventional rule name used for grammar-authored trivia skipping.
 ///
@@ -412,9 +412,8 @@ impl<'g> SourceAuthoredRule<'g> {
 /// index and any choices it edits.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CompiledGrammar<'g> {
-    /// Declared grammar name (for example from `grammar X` or
-    /// [`CompiledGrammar::compile_named`]).
-    name: Option<&'g str>,
+    /// Declared dependency, independent of the previous composition state.
+    header: GrammarSourceHeader<'g>,
     /// Authored rules, in source order. Only edits need a separate resolved body.
     direct: Declarations<'g>,
     /// Effective rules keep their position when a stronger layer replaces them.
@@ -526,7 +525,7 @@ impl<'g> CompiledGrammar<'g> {
     /// override that selection explicitly.
     #[must_use]
     pub fn compile(rules: Vec<SourceAuthoredRule<'g>>) -> Self {
-        Self::compile_inner(None, Declarations::Owned(rules))
+        Self::compile_inner(GrammarSourceHeader::default(), Declarations::Owned(rules))
     }
 
     /// Builds a named compiled grammar from a rule list.
@@ -534,10 +533,10 @@ impl<'g> CompiledGrammar<'g> {
     /// Equivalent to [`Self::compile`] followed by [`Self::with_name`].
     #[must_use]
     pub fn compile_named(name: &'g str, rules: Vec<SourceAuthoredRule<'g>>) -> Self {
-        Self::compile_inner(Some(name), Declarations::Owned(rules))
+        Self::compile(rules).with_name(name)
     }
 
-    fn compile_inner(name: Option<&'g str>, rules: Declarations<'g>) -> Self {
+    fn compile_inner(header: GrammarSourceHeader<'g>, rules: Declarations<'g>) -> Self {
         let trivia_policy = default_trivia_policy_for_rules(&rules);
         let mut edits = BTreeMap::new();
         let slots: Vec<_> = rules
@@ -546,7 +545,7 @@ impl<'g> CompiledGrammar<'g> {
             .map(|(index, rule)| RuleSlot::standalone(index, rule, &mut edits))
             .collect();
         Self {
-            name,
+            header,
             direct: rules,
             sorted_indices: sorted_indices(&slots),
             slots,
@@ -586,7 +585,7 @@ impl<'g> CompiledGrammar<'g> {
         parent: &CompiledGrammar<'g>,
     ) -> Self {
         let mut grammar = parent.clone();
-        grammar.push_rules(None, Declarations::Owned(rules));
+        grammar.push_rules(GrammarSourceHeader::default(), Declarations::Owned(rules));
         grammar
     }
 
@@ -603,7 +602,7 @@ impl<'g> CompiledGrammar<'g> {
         Self::compile_with_parent(rules, parent).with_name(name)
     }
 
-    fn push_rules(&mut self, name: Option<&'g str>, rules: Declarations<'g>) {
+    fn push_rules(&mut self, header: GrammarSourceHeader<'g>, rules: Declarations<'g>) {
         let parent = &*self;
         let trivia_policy = if rules.iter().any(|rule| rule.name == TRIVIA_RULE_NAME) {
             TriviaPolicy::Rule(TRIVIA_RULE_NAME)
@@ -641,7 +640,7 @@ impl<'g> CompiledGrammar<'g> {
             slots[position] = RuleSlot::new(index, effective);
         }
         let child = Self {
-            name,
+            header,
             direct: rules,
             sorted_indices: sorted_indices(&slots),
             slots,
@@ -700,7 +699,7 @@ impl<'g> CompiledGrammar<'g> {
     {
         let base = base.into();
         let name = Self::layer_name(&base, None)?;
-        let mut grammar = Self::compile_inner(Some(name), layer_rules(base));
+        let mut grammar = Self::compile_inner(base.header, layer_rules(base));
         grammar.validate_layer(name)?;
         for source in layers {
             grammar.push_layer(source)?;
@@ -720,7 +719,7 @@ impl<'g> CompiledGrammar<'g> {
     ) -> Result<(), GrammarInheritanceError<'g>> {
         let source = source.into();
         let name = Self::layer_name(&source, Some(self))?;
-        self.push_rules(Some(name), layer_rules(source));
+        self.push_rules(source.header, layer_rules(source));
         if let Err(error) = self.validate_layer(name) {
             self.pop_layer();
             return Err(error);
@@ -750,10 +749,10 @@ impl<'g> CompiledGrammar<'g> {
         };
         let mut required = source.header.extends;
         for layer in ancestors {
-            if layer.name == Some(name) {
+            if layer.name() == Some(name) {
                 return Err(GrammarInheritanceError::DuplicateGrammarName { name });
             }
-            if layer.name == required {
+            if layer.name() == required {
                 required = None;
             }
         }
@@ -887,24 +886,35 @@ impl<'g> CompiledGrammar<'g> {
         let resolved = Self::resolve_stack(sources)?;
         resolved
             .into_iter()
-            .find(|grammar| grammar.name == Some(target))
+            .find(|grammar| grammar.name() == Some(target))
             .ok_or(GrammarInheritanceError::UnknownGrammar { name: target })
+    }
+
+    /// Returns this layer's name and declared `extends` dependency.
+    ///
+    /// In host order the required layer can be further back than [`Self::parent`].
+    /// Building from a rule list supplies no `extends` clause, even when a
+    /// parent is passed to [`Self::compile_with_parent`].
+    #[must_use]
+    pub const fn header(&self) -> GrammarSourceHeader<'g> {
+        self.header
     }
 
     /// Returns this grammar's declared name, if any.
     #[must_use]
     pub const fn name(&self) -> Option<&'g str> {
-        self.name
+        self.header.name
     }
 
     /// Returns this compiled grammar with a declared name attached.
     #[must_use]
     pub const fn with_name(mut self, name: &'g str) -> Self {
-        self.name = Some(name);
+        self.header.name = Some(name);
         self
     }
 
-    /// Returns the immediate parent grammar, if this grammar extends another.
+    /// Returns the previous composition state, which supplies `super`.
+    /// Use [`Self::header`] to inspect the declared dependency.
     #[must_use]
     pub fn parent(&self) -> Option<&CompiledGrammar<'g>> {
         self.parent.as_deref()
@@ -1201,15 +1211,16 @@ fn compile_stack_entry<'g>(
         return Ok(());
     }
     let rules = sources[index].rules.clone();
-    let grammar = if let Some(parent_index) = parent_indices[index] {
+    let mut grammar = if let Some(parent_index) = parent_indices[index] {
         compile_stack_entry(parent_index, sources, names, parent_indices, compiled)?;
         let parent = compiled[parent_index]
             .as_ref()
             .expect("parent was compiled first");
-        CompiledGrammar::compile_named_with_parent(names[index], rules, parent)
+        CompiledGrammar::compile_with_parent(rules, parent)
     } else {
-        CompiledGrammar::compile_named(names[index], rules)
+        CompiledGrammar::compile(rules)
     };
+    grammar.header = sources[index].header;
     grammar.validate_layer(names[index])?;
     compiled[index] = Some(grammar);
     Ok(())

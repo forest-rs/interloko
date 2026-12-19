@@ -163,10 +163,13 @@ as one value. The parse tree exposes both `alternative` and `binding`.
 | --- | --- | --- |
 | `brace-call`, `vector-call` | `#packed` | `count(#[1, 2])` |
 | `vector-call`, `brace-call` | `#braces` | `count(1, 2)` |
-| `brace-call`, `vector-call`, then `rule call-expression -= packed` | `#braces` | `count(1, 2)` |
+| `brace-call`, `vector-call`, `match-form`, `unpacked` | `#braces` | `count(1, 2)` |
 
-The keyword call in `pick { x: count { 1, 2 } }` still selects `#braces`
-in all three cases. Run the example with
+The `unpacked` layer declares `grammar unpacked extends vector-call`
+and removes the competing branch with `rule call-expression -= packed`.
+Inspection preserves that dependency even if the host inserts another
+layer between the two. The keyword call in `pick { x: count { 1, 2 } }`
+still selects `#braces` in all three cases. Run the example with
 `cargo test -p interloko_compiler overlapping_call_layers`.
 
 ### Staged adapters

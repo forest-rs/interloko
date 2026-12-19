@@ -359,11 +359,17 @@ let flags = parse_grammar_source_full("grammar flags extends base\nrule value +=
 let strict = parse_grammar_source_full("grammar strict extends base\nrule value -= nil");
 let plain = CompiledGrammar::compose(&base, []).unwrap();
 let grammar = CompiledGrammar::compose(&base, [&flags, &strict]).unwrap();
+assert_eq!(grammar.header().extends, Some("base"));
+assert_eq!(grammar.parent().unwrap().name(), Some("flags"));
 assert!(interpret_region_compiled(&plain, "value", "nil", 0).is_ok());
 let parsed = interpret_region_compiled(&grammar, "value", "yes", 0).unwrap();
 assert_eq!(parsed.root.alternative_name, Some("yes"));
 assert!(interpret_region_compiled(&grammar, "value", "nil", 0).is_err());
 ```
+
+For inspection, use `header().extends` to read a layer's declared dependency.
+`parent()` still returns the previous composition state used by `super`.
+Compiled grammar equality now includes the declared dependency.
 
 Borrow sources to reuse them across dialects. The grammar borrows their
 declarations for its lifetime and builds its own index and edited choices.
