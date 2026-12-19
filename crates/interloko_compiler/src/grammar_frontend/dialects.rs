@@ -7,7 +7,7 @@ const PROGRAM: &str = include_str!("../../../../corpus/pass/mop/composed_dialect
 #[test]
 fn both_orders_agree_through_projection_and_lowering() {
     let file = SourceFileId::from_path("composed.loko");
-    let forward = interpreter::compile_derived_host_grammar();
+    let forward = DERIVED_HOST_ENVIRONMENT_PROVIDER.compile();
     let reverse = compile_loko_layers([BRACE_CALL_SOURCE, MATCH_FORM_SOURCE]);
     let a = base_loko_primary::parse_file(&forward, file, PROGRAM);
     let b = base_loko_primary::parse_file(&reverse, file, PROGRAM);
@@ -45,7 +45,7 @@ fn layers_are_independent_and_match_is_contextual() {
     let base = interpreter::compile_base_loko_grammar();
     let contextual = compile_loko_layers([MATCH_FORM_SOURCE]);
     let braces = compile_loko_layers([BRACE_CALL_SOURCE]);
-    let both = interpreter::compile_derived_host_grammar();
+    let both = DERIVED_HOST_ENVIRONMENT_PROVIDER.compile();
     for (text, accepted) in [
         ("match (1) 1 => 2; end", [false, true, false, true]),
         ("point { x: 1 }", [false, false, true, true]),
@@ -107,5 +107,67 @@ fn derived_host_reflects_the_actual_layer_owners() {
             .unwrap();
         assert_eq!(direct.grammar_slug, owner);
         assert_eq!(direct.grammar, effective.selected_rule_grammar);
+    }
+}
+
+// Two independent hosts can give the same source different meanings.
+// A vector is one positional argument, even if it contains several values.
+const VECTOR_CALL: &str = "grammar vector-call extends base-loko
+rule call-expression += call-name &`{` argument:vector-expression #packed
+rule vector-expression += `{` vector-items `}` #brace-vector
+end";
+const WITHOUT_PACKING: &str = "grammar unpacked extends base-loko
+rule call-expression -= packed
+end";
+
+#[test]
+fn overlapping_call_layers_choose_the_argument_shape() {
+    use crate::session::{CompilerSession, FunctionValue, RuntimeMode};
+    const SOURCE: &str = "define function count(#rest xs) size(xs) end;
+define function pick(#key x = 0) x end;
+define function main() pick { x: count { 1, 2 } } end;
+define function width() size({ 1, 2 }) end;";
+
+    const PACK: DerivedHostEnvironmentProvider =
+        DerivedHostEnvironmentProvider(&[BRACE_CALL_SOURCE, VECTOR_CALL]);
+    const SPREAD: DerivedHostEnvironmentProvider =
+        DerivedHostEnvironmentProvider(&[VECTOR_CALL, BRACE_CALL_SOURCE]);
+    const REMOVE: DerivedHostEnvironmentProvider =
+        DerivedHostEnvironmentProvider(&[BRACE_CALL_SOURCE, VECTOR_CALL, WITHOUT_PACKING]);
+
+    // Later additions take priority. Removing the winning branch exposes
+    // the other layer without restoring the original grammar wholesale.
+    for (registry, label, arity) in [
+        (GrammarFrontendRegistry::new(&[&PACK], &[]), "packed", 1),
+        (GrammarFrontendRegistry::new(&[&SPREAD], &[]), "braces", 2),
+        (GrammarFrontendRegistry::new(&[&REMOVE], &[]), "braces", 2),
+    ] {
+        let mut session = CompilerSession::with_grammar_registry(registry);
+        let id = session.add_source_with_grammar(
+            "count.loko",
+            SOURCE,
+            GrammarEnvironmentSelection::derived_host(),
+        );
+        let artifacts = session.compile(id, RuntimeMode::CompileOnly).unwrap();
+        assert!(!artifacts.has_errors(), "{:?}", artifacts.diagnostics);
+        let parse = &artifacts.grammar_parse.frontend_parse;
+        let tree = parse.parse_tree.as_ref().unwrap();
+        let labels = tree
+            .walk()
+            .filter(|node| node.is_rule("call-expression"))
+            .filter_map(|node| node.alternative_name.as_deref());
+        // Even with packing first, the outer keyword call must fall back.
+        assert!(labels.eq(["braces", label]));
+        let data = source_data::dump(&parse.parse_tree_source_data().unwrap());
+        assert_eq!(data.contains("binding: argument"), label == "packed");
+        assert_eq!(
+            artifacts.call_function("main", &[], None).unwrap().value,
+            FunctionValue::Integer(arity)
+        );
+        // Subtracting a call alternative leaves the vector literal usable.
+        assert_eq!(
+            artifacts.call_function("width", &[], None).unwrap().value,
+            FunctionValue::Integer(2)
+        );
     }
 }

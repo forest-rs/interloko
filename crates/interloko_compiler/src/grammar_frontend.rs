@@ -1734,7 +1734,7 @@ pub fn compare_parser_products(
 /// [`parse_file_with_registry`] still produces a parse.
 fn compile_grammar_for_environment(environment_slug: &str) -> interpreter::CompiledGrammar {
     if environment_slug == DERIVED_HOST_ENVIRONMENT_SLUG {
-        interpreter::compile_derived_host_grammar()
+        DERIVED_HOST_ENVIRONMENT_PROVIDER.compile()
     } else {
         interpreter::compile_base_loko_grammar()
     }
@@ -2408,13 +2408,16 @@ pub struct StagedRuleCount {
 }
 
 struct BaseLokoEnvironmentProvider;
-struct DerivedHostEnvironmentProvider;
+struct DerivedHostEnvironmentProvider(&'static [&'static str]);
 struct CalculatorStagedGrammar;
 struct RecordsStagedGrammar;
 
 static BASE_LOKO_ENVIRONMENT_PROVIDER: BaseLokoEnvironmentProvider = BaseLokoEnvironmentProvider;
 static DERIVED_HOST_ENVIRONMENT_PROVIDER: DerivedHostEnvironmentProvider =
-    DerivedHostEnvironmentProvider;
+    DerivedHostEnvironmentProvider(&[
+        interpreter::MATCH_FORM_SOURCE,
+        interpreter::BRACE_CALL_SOURCE,
+    ]);
 static CALCULATOR_STAGED_GRAMMAR: CalculatorStagedGrammar = CalculatorStagedGrammar;
 static RECORDS_STAGED_GRAMMAR: RecordsStagedGrammar = RecordsStagedGrammar;
 static BUILTIN_GRAMMAR_ENVIRONMENTS: [&dyn GrammarEnvironmentProvider; 2] = [
@@ -2450,6 +2453,12 @@ impl GrammarEnvironmentProvider for BaseLokoEnvironmentProvider {
     }
 }
 
+impl DerivedHostEnvironmentProvider {
+    fn compile(&self) -> interpreter::CompiledGrammar {
+        interpreter::compile_loko_layers(self.0.iter().copied())
+    }
+}
+
 impl GrammarEnvironmentProvider for DerivedHostEnvironmentProvider {
     fn environment_slug(&self) -> &'static str {
         DERIVED_HOST_ENVIRONMENT_SLUG
@@ -2464,7 +2473,7 @@ impl GrammarEnvironmentProvider for DerivedHostEnvironmentProvider {
     }
 
     fn prepare(&self) -> (interpreter::CompiledGrammar, GrammarFrontendRecords) {
-        let grammar = interpreter::compile_derived_host_grammar();
+        let grammar = self.compile();
         let records = loko_records(&grammar, self.environment_name());
         (grammar, records)
     }

@@ -142,6 +142,35 @@ The [combined example](../corpus/pass/mop/composed_dialect.loko) returns
 belongs to `derived-host`. Inspect the selected direct rules to see which
 layer contributed each extension.
 
+### When two layers match the same call
+
+The [overlap test](../crates/interloko_compiler/src/grammar_frontend/dialects.rs)
+registers a second interpretation of `count { 1, 2 }` alongside `brace-call`.
+This extra layer is only in the test registry.
+
+```text
+grammar vector-call extends base-loko
+rule call-expression += call-name &`{` argument:vector-expression #packed
+rule vector-expression += `{` vector-items `}` #brace-vector
+end
+```
+
+A later `+=` gets the first attempt. The matched label identifies the
+branch. The `argument:` binding tells Loko to pass the captured expression
+as one value. The parse tree exposes both `alternative` and `binding`.
+
+| Layers in host order | Winning branch | Equivalent call |
+| --- | --- | --- |
+| `brace-call`, `vector-call` | `#packed` | `count(#[1, 2])` |
+| `vector-call`, `brace-call` | `#braces` | `count(1, 2)` |
+| `brace-call`, `vector-call`, then `rule call-expression -= packed` | `#braces` | `count(1, 2)` |
+
+The keyword call in `pick { x: count { 1, 2 } }` still selects `#braces`
+in all three cases. Run the example with
+`cargo test -p interloko_compiler overlapping_call_layers`.
+
+### Staged adapters
+
 The staged prototype adds:
 
 ```text
