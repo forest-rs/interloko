@@ -1,0 +1,33 @@
+grammar turtle
+rule trivia raw = [ \t\r\n]+ | `#` [^\r\n]*
+rule document = (directive | triples `.`)*
+rule directive = (`@prefix` prefix iri-ref | `@base` iri-ref) `.` => directive()
+rule triples = subject:subject properties | subject:property-list properties? => statement(subject: subject)
+rule properties = pair (`;` pair?)*
+rule pair = predicate:verb object (`,` object)* => link(predicate: predicate, objects: object*)
+rule subject = iri | blank | collection
+rule verb = iri | `a`
+rule object = iri | literal | blank | collection | property-list
+rule property-list = `[` properties `]`
+rule collection = `(` object* `)`
+rule blank = blank-label | `[` `]`
+rule blank-label raw = `_:` [A-Za-z_0-9] (name-char | `.` &name-char)*
+rule iri = iri-ref | prefixed
+rule iri-ref = iri-text
+rule iri-text raw = `<` (unicode-escape | [^<>"{}|^\\\s])* `>`
+rule prefixed raw = prefix-text local?
+rule prefix = prefix-text
+rule prefix-text raw = ([A-Za-z] (name-char | `.` &name-char)*)? `:`
+rule name-char raw = [A-Za-z0-9_\-]
+rule local raw = ([A-Za-z_0-9:] | escape) (name-char | `:` | escape | `.` &(name-char | `:` | escape))*
+rule escape raw = [%] hex hex | [\\] [_~.\-!$&'()*+,;=/?#@%]
+rule literal = quoted (language | `^^` iri)? | number | `true` | `false`
+rule language raw = `@` [A-Za-z]+ (`-` [A-Za-z0-9]+)*
+rule number raw = [+-]? ([0-9]+ `.` [0-9]* exponent | [0-9]+ exponent | [0-9]* `.` [0-9]+ exponent? | [0-9]+)
+rule exponent raw = [eE] [+-]? [0-9]+
+rule quoted raw = `"""` (!`"""` (string-escape | [^\\]))* `"""` | `'''` (!`'''` (string-escape | [^\\]))* `'''` | `"` (string-escape | [^"\\\r\n])* `"` | `'` (string-escape | [^'\\\r\n])* `'`
+rule string-escape raw = [\\] [tbnrf"'\\] | unicode-escape
+rule unicode-escape raw = [\\] ([u] quad | [U] quad quad)
+rule quad raw = hex hex hex hex
+rule hex raw = [A-Fa-f0-9]
+end

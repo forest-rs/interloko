@@ -1,0 +1,8 @@
+@prefix ex: <https://example.org/garden/> .
+PREFIX schema: <https://schema.org/>
+
+# Two people tend one garden.
+ex:garden a schema:Place ;
+    schema:name "Ĝardeno"@eo, "Garden"@en ;
+    ex:keepers (ex:ana ex:ben) ;
+    ex:location [ ex:latitude 48.86 ; ex:longitude 2.35 ] .

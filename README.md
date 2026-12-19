@@ -20,6 +20,9 @@ incremental compilation, and inspectable execution concrete.
 
 ## Try It
 
+Try the [standalone Arbeto language examples](examples/arbeto_languages)
+with a Smalltalk method or an RDF Turtle document.
+
 Run one corpus program:
 
 ```sh
