@@ -143,7 +143,7 @@ pub(super) fn owned_rule_node_source_data(node: &arbeto::OwnedRuleNode) -> Sourc
         ));
     }
     match &node.kind {
-        arbeto::OwnedRuleNodeKind::Rule { name } => {
+        arbeto::OwnedRuleNodeKind::Rule { name, .. } => {
             fields.push(source_data::field(
                 "rule",
                 SourceData::symbol(name.as_str()),

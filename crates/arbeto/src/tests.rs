@@ -3788,3 +3788,61 @@ fn borrowed_dialects_can_use_a_shorter_lifetime_than_the_base() {
         owned.explain_alternative("item", "b")
     );
 }
+
+#[test]
+fn matched_actions_follow_the_winning_declaration_including_super() {
+    let g = CompiledGrammar::compose(
+        parse_grammar_source_full("grammar base\nrule term = [a] #same => old()"),
+        [
+            parse_grammar_source_full("grammar next extends base\nrule term := [a] #same => new()\nrule prior = super.term"),
+            parse_grammar_source_full("grammar extra\nrule term += [b] | [c] #drop => other()"),
+            parse_grammar_source_full("grammar strict\nrule term -= drop"),
+        ],
+    ).unwrap();
+    assert!(g.rule("term").unwrap().action.is_none());
+    for (rule, text, expected) in [
+        ("term", "a", "new"),
+        ("prior", "a", "old"),
+        ("term", "b", "other"),
+    ] {
+        let parse = interpret_region_compiled(&g, rule, text, 0).unwrap();
+        let node = parse.root.walk().find(|n| n.is_rule("term")).unwrap();
+        assert_eq!(node.action(&g).unwrap().name, expected);
+        assert_eq!(node.to_owned_tree().action(&g), node.action(&g));
+        assert!(node.children[0].action(&g).is_none());
+    }
+    assert!(interpret_region_compiled(&g, "term", "c", 0).is_err());
+}
+
+#[test]
+fn actions_survive_left_recursion_and_recovery() {
+    let g = CompiledGrammar::compose(
+        parse_grammar_source_full(
+            "grammar base\nrule lines = expr+ => collect()\nrule expr = [0-9] => digit()",
+        ),
+        [parse_grammar_source_full(
+            "grammar add\nrule expr += expr `+` [0-9] => add()",
+        )],
+    )
+    .unwrap();
+    let report = interpret_region_recovering(&g, "lines", "1+2 ? 3", 0);
+    assert_eq!(report.errors.len(), 1);
+    let root = report.root.unwrap();
+    let actions: Vec<_> = root
+        .walk()
+        .filter_map(|n| n.action(&g).map(|a| a.name))
+        .collect();
+    assert_eq!(actions, ["collect", "add", "digit", "digit"]);
+}
+
+#[test]
+fn an_action_keeps_an_unlabeled_application_visible() {
+    let g = CompiledGrammar::compile(parse_grammar_source(
+        "rule start = wrap<digit>\nrule digit = [0-9]\nrule wrap<x> = `(` value:x `)` => wrap(value: value)",
+    ));
+    let parse = interpret_region_compiled(&g, "start", "(2)", 0).unwrap();
+    let wrapper = &parse.root.children[0];
+    assert!(wrapper.is_rule("wrap"));
+    assert_eq!(wrapper.action(&g).unwrap().name, "wrap");
+    assert_eq!(wrapper.find_by_binding("value").unwrap().text, "2");
+}

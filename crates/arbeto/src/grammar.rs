@@ -17,6 +17,7 @@ use composition::Edit;
 pub(crate) use composition::Origin;
 pub use composition::{AlternativeChange, AlternativeChangeKind, AlternativeExplanation};
 use core::fmt;
+use core::num::NonZeroU32;
 
 use crate::Span;
 use crate::error::{GrammarInheritanceError, GrammarSourceDiagnostic, GrammarSourceDiagnosticCode};
@@ -412,6 +413,9 @@ impl<'g> SourceAuthoredRule<'g> {
 /// index and any choices it edits.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CompiledGrammar<'g> {
+    // One-based from the base, so pushing another layer leaves existing
+    // action references valid. The rule name identifies the declaration.
+    layer: NonZeroU32,
     /// Declared dependency, independent of the previous composition state.
     header: GrammarSourceHeader<'g>,
     /// Authored rules, in source order. Only edits need a separate resolved body.
@@ -545,6 +549,7 @@ impl<'g> CompiledGrammar<'g> {
             .map(|(index, rule)| RuleSlot::standalone(index, rule, &mut edits))
             .collect();
         Self {
+            layer: NonZeroU32::MIN,
             header,
             direct: rules,
             sorted_indices: sorted_indices(&slots),
@@ -604,6 +609,7 @@ impl<'g> CompiledGrammar<'g> {
 
     fn push_rules(&mut self, header: GrammarSourceHeader<'g>, rules: Declarations<'g>) {
         let parent = &*self;
+        let layer = parent.layer.checked_add(1).expect("grammar layer overflow");
         let trivia_policy = if rules.iter().any(|rule| rule.name == TRIVIA_RULE_NAME) {
             TriviaPolicy::Rule(TRIVIA_RULE_NAME)
         } else {
@@ -632,7 +638,7 @@ impl<'g> CompiledGrammar<'g> {
                 let inherited = parent.slots[position];
                 &edits
                     .entry(rule.name)
-                    .or_insert_with(|| parent.compose_choice(rule, inherited))
+                    .or_insert_with(|| parent.compose_choice(rule, inherited, layer))
                     .effective
             } else {
                 rule
@@ -640,6 +646,7 @@ impl<'g> CompiledGrammar<'g> {
             slots[position] = RuleSlot::new(index, effective);
         }
         let child = Self {
+            layer,
             header,
             direct: rules,
             sorted_indices: sorted_indices(&slots),
@@ -963,6 +970,11 @@ impl<'g> CompiledGrammar<'g> {
         (slot.depth == 0).then(|| &self.direct[slot.index])
     }
 
+    pub(crate) fn action_at(&self, layer: NonZeroU32, name: &str) -> Option<&GrammarAction<'g>> {
+        let depth = self.layer.get().checked_sub(layer.get())?;
+        self.ancestor(depth)?.direct_rule(name)?.action.as_ref()
+    }
+
     fn origins(&self, name: &str) -> &[Origin] {
         self.edits.get(name).map_or(&[], |edit| &edit.origins)
     }
@@ -1269,6 +1281,14 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
     pub(crate) fn origins(self, rule: &SourceAuthoredRule<'g>) -> &'a [Origin] {
         self.grammar
             .map_or(&[], |grammar| grammar.origins(rule.name))
+    }
+
+    pub(crate) fn action_layer(self, rule: &SourceAuthoredRule<'g>) -> Option<NonZeroU32> {
+        rule.action.as_ref()?;
+        Some(
+            self.grammar
+                .map_or(NonZeroU32::MIN, |grammar| grammar.layer),
+        )
     }
 
     pub(crate) fn branch(self, origins: &[Origin], index: usize) -> Self {
