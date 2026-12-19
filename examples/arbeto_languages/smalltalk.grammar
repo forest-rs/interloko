@@ -1,0 +1,49 @@
+grammar smalltalk
+// One method in the browser, before any file-out encoding.
+rule trivia raw = [\s]+ | `"` [^"]* `"`
+rule method = pattern pragma* (temporaries pragma*)? statements?
+rule pattern = keyword-pattern | binary-pattern | unary-pattern
+rule unary-pattern = selector:identifier => method(selector: selector)
+rule binary-pattern = selector:operator variable => method(selector: selector)
+rule keyword-pattern = (keyword variable)+ => method(selector: keyword*)
+rule pragma = `<` (identifier | (keyword (literal | identifier))+) `>`
+rule temporaries = `|` variable* `|`
+rule statements = (expression `.`)* (return | expression)?
+rule return = `^` expression `.`?
+rule expression = (variable `:=`)* (cascade | keyword-expression)
+rule cascade = primary messages (`;` messages)+
+rule messages = unary-send+ binary-send* keyword-send? | binary-send+ keyword-send? | keyword-send
+rule keyword-expression = binary-expression keyword-send?
+rule binary-expression = unary-expression binary-send*
+rule unary-expression = primary unary-send*
+rule unary-send = selector:identifier => send(selector: selector)
+rule binary-send = selector:operator unary-expression => send(selector: selector)
+rule keyword-send = (keyword binary-expression)+ => send(selector: keyword*)
+rule primary = variable | literal | block | dynamic-array | `(` expression `)`
+rule block = `[` ((`:` variable)+ `|`)? temporaries? statements? `]`
+rule dynamic-array = `{` (expression (`.` expression)* `.`?)? `}`
+rule literal = number | string | symbol | character | literal-array | byte-array
+rule literal-array = `#(` array-item* `)`
+rule array-item = literal | bare-symbol | `(` array-item* `)`
+rule byte-array = `#[` byte* `]`
+rule byte = digits
+rule variable = identifier
+rule identifier = identifier-text
+rule identifier-text raw = word !keyword-colon
+rule keyword = word keyword-colon
+rule keyword-colon raw = `:` !`=`
+rule word raw = [A-Za-z_] [A-Za-z0-9_]*
+rule operator = operator-text
+rule operator-text raw = [~!@%&*+=|\\<>?,/\-]+
+rule string = quoted
+rule quoted raw = `'` (`''` | [^'])* `'`
+rule character = character-text
+rule character-text raw = `$` [\s\S]
+rule symbol = symbol-text
+rule symbol-text raw = `#` (quoted | symbol-name)
+rule bare-symbol = symbol-name
+rule symbol-name raw = (word keyword-colon)+ | word | operator-text
+rule number = numeric
+rule numeric raw = `-`? digits ([r] [A-Za-z0-9]+ | (`.` digits)? ([edsq] [+-]? digits)?)
+rule digits raw = [0-9]+
+end
