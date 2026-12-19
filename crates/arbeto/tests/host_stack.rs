@@ -1,6 +1,6 @@
 //! Recursive matching must fit ordinary host thread stacks in debug builds.
 
-use interloko_grammar::{Span, interpret_region, parse_grammar_source};
+use arbeto::{Span, interpret_region, parse_grammar_source};
 
 #[test]
 fn consuming_recursion_fits_a_two_megabyte_stack() {

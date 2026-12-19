@@ -4,7 +4,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use interloko_grammar::{GrammarAction, GrammarActionTerm};
+use arbeto::{GrammarAction, GrammarActionTerm};
 
 use crate::diagnostic::{DiagnosticArg, DiagnosticArgValue, DiagnosticMessage};
 use crate::source_data::{self, SourceData};

@@ -18,10 +18,10 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
+use arbeto::ExpectedFragment;
 use core::fmt;
-use interloko_grammar::ExpectedFragment;
 
-pub use interloko_grammar::{
+pub use arbeto::{
     GrammarAction, GrammarActionArg, GrammarActionTerm, RuleAnnotation, RuleExpression,
     TransformOutput,
 };
@@ -33,8 +33,8 @@ use crate::identity::{SourceFileId, StableIdBuilder};
 use crate::source_data::{self, SourceData};
 use crate::syntax::{CstElement, CstKind, CstNode, Span, SyntaxTree};
 
-impl From<interloko_grammar::Span> for Span {
-    fn from(span: interloko_grammar::Span) -> Self {
+impl From<arbeto::Span> for Span {
+    fn from(span: arbeto::Span) -> Self {
         Self::new(span.start, span.end)
     }
 }
@@ -42,7 +42,7 @@ impl From<interloko_grammar::Span> for Span {
 /// Stable source of a projected grammar environment fact.
 ///
 /// This is compiler/frontend metadata used for grammar MOP/EOP projection. It
-/// is intentionally not part of `interloko_grammar`, whose parser kernel does
+/// is intentionally not part of `arbeto`, whose parser kernel does
 /// not branch on projection provenance while matching input.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProjectionOrigin {
@@ -1212,13 +1212,13 @@ pub struct FrontendParseArtifact {
     /// slice the original file across blanked spans. Tools that
     /// need original-file text should keep the file contents
     /// alongside and use spans rather than the embedded `text`.
-    pub parse_tree: Option<interloko_grammar::OwnedRuleNode>,
+    pub parse_tree: Option<arbeto::OwnedRuleNode>,
     /// Number of CST nodes produced by projection.
     pub cst_node_count: usize,
     /// Number of parser diagnostics attached to the syntax tree.
     pub diagnostic_count: usize,
     /// Parser work counters reported by the grammar kernel.
-    pub parse_metrics: interloko_grammar::ParseMetrics,
+    pub parse_metrics: arbeto::ParseMetrics,
 }
 
 impl FrontendParseArtifact {
@@ -1411,12 +1411,7 @@ pub trait GrammarEnvironmentProvider: Sync {
     /// The default preserves the parser selected by the environment slug.
     /// Providers that compose layers can project the same compiled stack
     /// they return for matching. Both products must describe the same rules.
-    fn prepare(
-        &self,
-    ) -> (
-        interloko_grammar::CompiledGrammar<'static>,
-        GrammarFrontendRecords,
-    ) {
+    fn prepare(&self) -> (arbeto::CompiledGrammar<'static>, GrammarFrontendRecords) {
         let records = self.records();
         (
             compile_grammar_for_environment(&records.environment.slug),
@@ -3259,19 +3254,17 @@ fn expression_label(expression: &RuleExpression<'_>) -> String {
 fn compiled_adapter_grammar<'a>(
     grammar_name: &'a str,
     direct_rules: &'a [GrammarRule],
-    parent: &interloko_grammar::CompiledGrammar<'a>,
-) -> interloko_grammar::CompiledGrammar<'a> {
-    let authored: Vec<interloko_grammar::SourceAuthoredRule<'a>> = direct_rules
+    parent: &arbeto::CompiledGrammar<'a>,
+) -> arbeto::CompiledGrammar<'a> {
+    let authored: Vec<arbeto::SourceAuthoredRule<'a>> = direct_rules
         .iter()
-        .map(|rule| {
-            interloko_grammar::SourceAuthoredRule::new(rule.name.as_str(), rule.expression.clone())
-        })
+        .map(|rule| arbeto::SourceAuthoredRule::new(rule.name.as_str(), rule.expression.clone()))
         .collect();
-    interloko_grammar::CompiledGrammar::compile_named_with_parent(grammar_name, authored, parent)
+    arbeto::CompiledGrammar::compile_named_with_parent(grammar_name, authored, parent)
 }
 
 fn projected_effective_rules(
-    compiled: &interloko_grammar::CompiledGrammar<'_>,
+    compiled: &arbeto::CompiledGrammar<'_>,
     target_grammar: GrammarId,
     target_slug: &str,
 ) -> Vec<EffectiveGrammarRule> {
@@ -3292,13 +3285,11 @@ fn projected_effective_rules(
                 GrammarRuleId::new(overridden_grammar, overridden.rule.name)
             });
             let resolution = match effective.resolution {
-                interloko_grammar::EffectiveRuleResolution::Direct => {
-                    EffectiveGrammarRuleResolution::Direct
-                }
-                interloko_grammar::EffectiveRuleResolution::Inherited => {
+                arbeto::EffectiveRuleResolution::Direct => EffectiveGrammarRuleResolution::Direct,
+                arbeto::EffectiveRuleResolution::Inherited => {
                     EffectiveGrammarRuleResolution::Inherited
                 }
-                interloko_grammar::EffectiveRuleResolution::Override => {
+                arbeto::EffectiveRuleResolution::Override => {
                     EffectiveGrammarRuleResolution::Override
                 }
                 _ => EffectiveGrammarRuleResolution::Direct,
@@ -3811,11 +3802,10 @@ mod tests {
 
     #[test]
     fn alternative_labels_are_visible_in_grammar_and_parse_tree_data() {
-        let rules =
-            interloko_grammar::parse_grammar_source("rule expr = [0-9] #digit | [a-z] #letter");
+        let rules = arbeto::parse_grammar_source("rule expr = [0-9] #digit | [a-z] #letter");
         let grammar = rule_expression_source_data(&rules[0].expression);
         assert!(source_data::dump(&grammar).contains("named-alternative"));
-        let parsed = interloko_grammar::interpret_region(&rules, "expr", "a", 0).unwrap();
+        let parsed = arbeto::interpret_region(&rules, "expr", "a", 0).unwrap();
         let tree = interpreter::owned_rule_node_source_data(&parsed.root.to_owned_tree());
         assert!(source_data::dump(&tree).contains("alternative: letter"));
     }
@@ -3849,7 +3839,7 @@ mod tests {
         materialize_frontend_expression(&expression, &mut source);
         assert_eq!(source, "-a / (b / 2.5e-7)");
     }
-    use interloko_grammar::Span as GrammarSpan;
+    use arbeto::Span as GrammarSpan;
 
     #[test]
     fn builtin_registry_resolves_environment_and_staged_tokens() {
@@ -4006,7 +3996,7 @@ mod tests {
         assert_eq!(error.span, GrammarSpan::new(30, 30));
         assert_eq!(
             error.expected,
-            Vec::from([interloko_grammar::ExpectedFragment::CharacterClass("0-9")])
+            Vec::from([arbeto::ExpectedFragment::CharacterClass("0-9")])
         );
     }
 
@@ -4081,7 +4071,7 @@ mod tests {
         assert_eq!(error.span, GrammarSpan::new(40, 48));
         assert_eq!(
             error.expected,
-            Vec::from([interloko_grammar::ExpectedFragment::Rule("missing-rule")])
+            Vec::from([arbeto::ExpectedFragment::Rule("missing-rule")])
         );
     }
 
@@ -4325,22 +4315,18 @@ mod tests {
         // the source file as a real consumer of Phase 2's `extends`
         // parsing and `try_compile_with_parent` API.
         let base_source = include_str!("../grammars/base_loko.grammar");
-        let parsed_base = interloko_grammar::parse_grammar_source_full(base_source);
+        let parsed_base = arbeto::parse_grammar_source_full(base_source);
         assert!(parsed_base.diagnostics.is_empty());
-        let base_compiled = interloko_grammar::CompiledGrammar::compile(parsed_base.rules);
+        let base_compiled = arbeto::CompiledGrammar::compile(parsed_base.rules);
 
-        let parsed_derived = interloko_grammar::parse_grammar_source_full(
-            super::interpreter::DERIVED_HOST_GRAMMAR_SOURCE,
-        );
+        let parsed_derived =
+            arbeto::parse_grammar_source_full(super::interpreter::DERIVED_HOST_GRAMMAR_SOURCE);
         assert!(parsed_derived.diagnostics.is_empty());
         assert_eq!(parsed_derived.header.name, Some("derived-host"));
         assert_eq!(parsed_derived.header.extends, Some("base-loko"));
 
-        interloko_grammar::CompiledGrammar::try_compile_with_parent(
-            parsed_derived.rules,
-            &base_compiled,
-        )
-        .expect("derived_host.grammar must compile against base-loko");
+        arbeto::CompiledGrammar::try_compile_with_parent(parsed_derived.rules, &base_compiled)
+            .expect("derived_host.grammar must compile against base-loko");
     }
 
     #[test]
@@ -4486,9 +4472,10 @@ mod tests {
             .count();
         assert_eq!(functions, 2, "parse tree retains both function definitions");
         assert!(
-            parse_tree.walk().any(|node| node.role()
-                == interloko_grammar::RuleNodeRole::RecoveryError
-                && node.text.contains("not a definition")),
+            parse_tree
+                .walk()
+                .any(|node| node.role() == arbeto::RuleNodeRole::RecoveryError
+                    && node.text.contains("not a definition")),
             "parse tree includes a recovery node for skipped text",
         );
 

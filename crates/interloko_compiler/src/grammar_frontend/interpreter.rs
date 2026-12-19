@@ -2,11 +2,11 @@ use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
 
-pub(super) type InterpretedParse<'s> = interloko_grammar::Parse<'static, 's>;
-pub(super) type InterpretedParseError = interloko_grammar::ParseError<'static>;
-pub(super) type InterpretedRuleNode<'s> = interloko_grammar::RuleNode<'static, 's>;
-pub(super) type SourceAuthoredRule = interloko_grammar::SourceAuthoredRule<'static>;
-pub(super) type CompiledGrammar = interloko_grammar::CompiledGrammar<'static>;
+pub(super) type InterpretedParse<'s> = arbeto::Parse<'static, 's>;
+pub(super) type InterpretedParseError = arbeto::ParseError<'static>;
+pub(super) type InterpretedRuleNode<'s> = arbeto::RuleNode<'static, 's>;
+pub(super) type SourceAuthoredRule = arbeto::SourceAuthoredRule<'static>;
+pub(super) type CompiledGrammar = arbeto::CompiledGrammar<'static>;
 
 use crate::source_data::{self, SourceData};
 
@@ -59,10 +59,8 @@ fn apply_loko_reserved_words(rules: Vec<SourceAuthoredRule>) -> Vec<SourceAuthor
         .collect()
 }
 
-pub(super) fn parse_source_rules(
-    source: &'static str,
-) -> interloko_grammar::ParsedGrammarSource<'static> {
-    let mut parsed = interloko_grammar::parse_grammar_source_full(source);
+pub(super) fn parse_source_rules(source: &'static str) -> arbeto::ParsedGrammarSource<'static> {
+    let mut parsed = arbeto::parse_grammar_source_full(source);
     assert!(
         parsed.diagnostics.is_empty(),
         "compiler-owned grammar produced source diagnostics: {:?}",
@@ -113,7 +111,7 @@ pub(super) fn interpret_region_result<'s>(
     source: &'s str,
     source_offset: usize,
 ) -> Result<InterpretedParse<'s>, InterpretedParseError> {
-    interloko_grammar::interpret_region_compiled(grammar, root_rule, source, source_offset)
+    arbeto::interpret_region_compiled(grammar, root_rule, source, source_offset)
 }
 
 pub(super) fn interpret_rule_error(
@@ -123,16 +121,10 @@ pub(super) fn interpret_rule_error(
     position: usize,
     source_offset: usize,
 ) -> InterpretedParseError {
-    interloko_grammar::interpret_rule_error_compiled(
-        grammar,
-        rule_name,
-        source,
-        position,
-        source_offset,
-    )
+    arbeto::interpret_rule_error_compiled(grammar, rule_name, source, position, source_offset)
 }
 
-pub(super) fn owned_rule_node_source_data(node: &interloko_grammar::OwnedRuleNode) -> SourceData {
+pub(super) fn owned_rule_node_source_data(node: &arbeto::OwnedRuleNode) -> SourceData {
     let mut fields = vec![
         source_data::field("role", SourceData::symbol(node.role().as_str())),
         source_span_data(node.span),
@@ -151,31 +143,31 @@ pub(super) fn owned_rule_node_source_data(node: &interloko_grammar::OwnedRuleNod
         ));
     }
     match &node.kind {
-        interloko_grammar::OwnedRuleNodeKind::Rule { name } => {
+        arbeto::OwnedRuleNodeKind::Rule { name } => {
             fields.push(source_data::field(
                 "rule",
                 SourceData::symbol(name.as_str()),
             ));
         }
-        interloko_grammar::OwnedRuleNodeKind::Literal { value } => {
+        arbeto::OwnedRuleNodeKind::Literal { value } => {
             fields.push(source_data::field(
                 "literal",
                 SourceData::string(value.as_str()),
             ));
         }
-        interloko_grammar::OwnedRuleNodeKind::CharacterClass { value } => {
+        arbeto::OwnedRuleNodeKind::CharacterClass { value } => {
             fields.push(source_data::field(
                 "character-class",
                 SourceData::string(value.as_str()),
             ));
         }
-        interloko_grammar::OwnedRuleNodeKind::OpaqueRegion { delimiter } => {
+        arbeto::OwnedRuleNodeKind::OpaqueRegion { delimiter } => {
             fields.push(source_data::field(
                 "opaque-delimiter",
                 SourceData::string(delimiter.as_str()),
             ));
         }
-        interloko_grammar::OwnedRuleNodeKind::RecoveryError => {}
+        arbeto::OwnedRuleNodeKind::RecoveryError => {}
         _ => {}
     }
     fields.push(source_data::field(
@@ -195,7 +187,7 @@ pub(super) fn interpreted_rule_node_source_data(node: &InterpretedRuleNode<'_>) 
 }
 
 pub(super) fn interpreted_rule_counts(root: &InterpretedRuleNode<'_>) -> Vec<StagedRuleCount> {
-    interloko_grammar::named_rule_counts(root)
+    arbeto::named_rule_counts(root)
         .into_iter()
         .filter_map(|count| {
             Some(StagedRuleCount {

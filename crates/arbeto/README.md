@@ -1,19 +1,23 @@
-# interloko_grammar
+# Arbeto
 
-`interloko_grammar` is a small, `no_std` grammar kernel. It owns neutral grammar
-expressions, grammar-source parsing, interpreted matching, parse trees, byte
-spans, parse failures, and inert action descriptors.
+Arbeto is a `no_std` parser for composable grammars. Write a grammar, add
+or remove alternatives in separate layers, and inspect the resulting parse
+tree. Each match carries byte spans into the original source.
 
-It does not own Interloko syntax trees, diagnostics catalogs, staged-language
-policy, semantic actions, runtime behavior, or source-data rendering. Callers
-attach those meanings outside this crate.
+Arbeto uses `alloc`. The host decides how to interpret actions, build its
+own syntax tree, and present diagnostics.
+
+```toml
+[dependencies]
+arbeto = "0.1"
+```
 
 ## Quick Example
 
 Parse a tiny grammar, match a source region, and inspect the parse tree:
 
 ```rust
-use interloko_grammar::{Span, interpret_region, parse_grammar_source};
+use arbeto::{Span, interpret_region, parse_grammar_source};
 
 let grammar = "\
 grammar records
@@ -171,7 +175,7 @@ Transforms produce [`TransformOutput`] and optional [`GrammarAction`] values.
 They are structural metadata only.
 
 ```rust
-use interloko_grammar::{
+use arbeto::{
     GrammarActionArg, GrammarActionTerm, parse_grammar_source,
 };
 
@@ -207,7 +211,7 @@ assert_eq!(
 trees without parsing presentation labels such as `literal::` or `class:A-Z`.
 
 ```rust
-use interloko_grammar::{
+use arbeto::{
     RuleNodeRole, Span, interpret_region, parse_grammar_source,
 };
 
@@ -248,7 +252,7 @@ supplied to [`interpret_region`], so callers can parse embedded regions while
 preserving coordinates in the larger source file.
 
 ```rust
-use interloko_grammar::{
+use arbeto::{
     ExpectedFragment, Span, interpret_region, parse_grammar_source,
 };
 
@@ -264,7 +268,7 @@ For tooling, [`inspect_region`] preserves a partial root when the root rule
 matched but complete-region parsing failed on trailing input:
 
 ```rust
-use interloko_grammar::{Span, inspect_region, parse_grammar_source};
+use arbeto::{Span, inspect_region, parse_grammar_source};
 
 let rules = parse_grammar_source("grammar one\nrule root = `ok`\nend\n");
 let report = inspect_region(&rules, "root", "ok nope", 5);
@@ -284,7 +288,7 @@ parse and memo hits share them, so `nodes_recorded` measures matching work
 rather than copies of reused subtrees.
 
 ```rust
-use interloko_grammar::{inspect_region, parse_grammar_source};
+use arbeto::{inspect_region, parse_grammar_source};
 
 let rules = parse_grammar_source(
     "grammar tiny\n\
@@ -313,7 +317,7 @@ nullable or cyclic trivia rules cannot loop infinitely. Child grammars inherit
 their parent's trivia policy unless they declare or override `trivia`.
 
 ```rust
-use interloko_grammar::{
+use arbeto::{
     CompiledGrammar, TriviaPolicy, interpret_region_compiled, parse_grammar_source,
 };
 
@@ -352,7 +356,7 @@ Give independent helpers distinct names. Two definitions of `helper` with
 calls resolve within the shared namespace.
 
 ```rust
-use interloko_grammar::{CompiledGrammar, interpret_region_compiled, parse_grammar_source_full};
+use arbeto::{CompiledGrammar, interpret_region_compiled, parse_grammar_source_full};
 
 let base = parse_grammar_source_full("grammar base\nrule value = [0-9] #digit | `nil` #nil");
 let flags = parse_grammar_source_full("grammar flags extends base\nrule value += `yes` #yes");
@@ -390,7 +394,7 @@ that never existed returns `None`. The query scans the authored edits for
 that label and looks up the final branch only if the label survived.
 
 ```rust
-use interloko_grammar::{AlternativeChangeKind::*, CompiledGrammar, parse_grammar_source_full};
+use arbeto::{AlternativeChangeKind::*, CompiledGrammar, parse_grammar_source_full};
 
 let turtle = parse_grammar_source_full("grammar Turtle\nrule command = `forward` #forward | `wait` #wait");
 let color = parse_grammar_source_full("grammar Color extends Turtle\nrule command += `color` #color");
@@ -521,7 +525,7 @@ can grow it. Given ``expr = expr `+` digit | digit``, prepending `[x]` to
 To extend the operands, give them a separate rule.
 
 ```rust
-use interloko_grammar::{CompiledGrammar, interpret_region_compiled, parse_grammar_source};
+use arbeto::{CompiledGrammar, interpret_region_compiled, parse_grammar_source};
 
 let base = CompiledGrammar::compile(parse_grammar_source(
     "rule expr = expr `+` atom #sum | atom\nrule atom = [0-9] #number",
@@ -552,7 +556,7 @@ expose read-only inspection of direct vs effective rules with owning-grammar
 provenance ([`EffectiveRule`], [`EffectiveRuleResolution`], [`OverriddenRule`]).
 
 ```rust
-use interloko_grammar::{
+use arbeto::{
     CompiledGrammar, EffectiveRuleResolution, interpret_region_compiled,
     parse_grammar_source_full,
 };
@@ -596,11 +600,10 @@ assert_eq!(hex.owner_grammar, Some("hex_ext"));
 
 ## Caller-Owned Policy
 
-The kernel does not know about Interloko or any other language's keywords.
-Identifier-like rules can reject complete matched text supplied by the caller:
+Hosts can supply reserved words to exclude from identifier matches.
 
 ```rust
-use interloko_grammar::{
+use arbeto::{
     ExpectedFragment, Span, interpret_region, parse_grammar_source,
 };
 

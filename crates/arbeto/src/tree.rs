@@ -761,9 +761,8 @@ pub fn rule_counts<'g>(root: &RuleNode<'g, '_>) -> Vec<RuleCount<'g>> {
 /// Counts named grammar-rule nodes per rule name.
 ///
 /// Pass a [`RuleNode`], usually [`Parse::root`], to summarize which named
-/// grammar rules contributed to a parse. `interloko_compiler` uses this for
-/// staged-region rule provenance so literal/class helper nodes do not appear as
-/// grammar rules.
+/// grammar rules contributed to a parse. Literal and character-class nodes
+/// are excluded from the counts.
 #[must_use]
 pub fn named_rule_counts<'g>(root: &RuleNode<'g, '_>) -> Vec<RuleCount<'g>> {
     let mut counts = Vec::<RuleCount>::new();
