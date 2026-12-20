@@ -3,7 +3,7 @@
 mod ast;
 mod fixture;
 
-use arbeto::{CompiledGrammar, interpret_region_lossless};
+use arbeto::{CompiledGrammar, Parser, interpret_region_lossless};
 use moor_compiler::{CompileOptions, parse_program_frontend, parse_to_cst};
 use std::hint::black_box;
 
@@ -12,11 +12,14 @@ use std::hint::black_box;
 static ALLOC: &stats_alloc::StatsAlloc<std::alloc::System> = &stats_alloc::INSTRUMENTED_SYSTEM;
 
 fn measure(name: &str, corpus: &[&str], parse: impl Fn(&str)) {
-    let run = || {
+    measure_batch(name, || {
         for source in corpus {
             parse(black_box(source));
         }
-    };
+    });
+}
+
+fn measure_batch(name: &str, run: impl Fn()) {
     run();
     #[cfg(feature = "stats_alloc")]
     {
@@ -44,29 +47,47 @@ fn measure(name: &str, corpus: &[&str], parse: impl Fn(&str)) {
     }
 }
 
+// Both modes pay for initial growth and destruction on every measured pass.
+// Only the lifetime of the parser changes.
+fn compare_storage(
+    name: &str,
+    grammar: &CompiledGrammar<'static>,
+    corpus: &[&str],
+    parse: impl Fn(&mut Parser<'_, 'static>, &str),
+) {
+    measure(name, corpus, |s| parse(&mut grammar.parser(), s));
+    measure_batch(&format!("{name} (reused)"), || {
+        let mut parser = grammar.parser();
+        for source in corpus {
+            parse(&mut parser, black_box(source));
+        }
+    });
+}
+
 // Rowan stores syntax kinds and text. Project the rule names onto dense
 // kinds once, outside the timed region. No actions or captures are needed
 // by this syntax-only client.
-fn green(grammar: &CompiledGrammar<'static>, rules: &[&str], source: &str) -> rowan::GreenNode {
+fn green(parser: &mut Parser<'_, 'static>, rules: &[&str], source: &str) -> rowan::GreenNode {
     use arbeto::{RuleNodeKind, SyntaxEvent};
     use rowan::{GreenNodeBuilder, SyntaxKind};
     let named = |name| SyntaxKind(1 + u16::try_from(rules.binary_search(&name).unwrap()).unwrap());
     let mut b = GreenNodeBuilder::new();
-    arbeto::visit_region_lossless(grammar, "verb", source, 0, |event| match event {
-        SyntaxEvent::Start(e) => b.start_node(e.kind.name().map_or(SyntaxKind(0), named)),
-        SyntaxEvent::Token(e) => {
-            let kind = match e.kind {
-                RuleNodeKind::Token { name, .. } => named(name),
-                RuleNodeKind::Trivia { .. } => SyntaxKind(u16::MAX),
-                RuleNodeKind::Literal { .. } => SyntaxKind(u16::MAX - 1),
-                RuleNodeKind::CharacterClass { .. } => SyntaxKind(u16::MAX - 2),
-                _ => SyntaxKind(u16::MAX - 3),
-            };
-            b.token(kind, e.text);
-        }
-        SyntaxEvent::Finish => b.finish_node(),
-    })
-    .unwrap();
+    parser
+        .visit_lossless("verb", source, 0, |event| match event {
+            SyntaxEvent::Start(e) => b.start_node(e.kind.name().map_or(SyntaxKind(0), named)),
+            SyntaxEvent::Token(e) => {
+                let kind = match e.kind {
+                    RuleNodeKind::Token { name, .. } => named(name),
+                    RuleNodeKind::Trivia { .. } => SyntaxKind(u16::MAX),
+                    RuleNodeKind::Literal { .. } => SyntaxKind(u16::MAX - 1),
+                    RuleNodeKind::CharacterClass { .. } => SyntaxKind(u16::MAX - 2),
+                    _ => SyntaxKind(u16::MAX - 3),
+                };
+                b.token(kind, e.text);
+            }
+            SyntaxEvent::Finish => b.finish_node(),
+        })
+        .unwrap();
     b.finish()
 }
 
@@ -106,6 +127,7 @@ fn main() {
     let mut moor_stats = TreeStats::default();
     let mut corpus = Vec::new();
     let mut lowered = Vec::new();
+    let mut parser = grammar.parser();
     for (address, source) in fixture::verbs(&file) {
         let tree = interpret_region_lossless(&grammar, "verb", source, 0)
             .unwrap()
@@ -113,7 +135,12 @@ fn main() {
         assert_eq!(tree.leaves().map(|n| n.text).collect::<String>(), source);
         let ast = ast::Ast::lower(tree.find_rule("verb").unwrap()).unwrap();
         assert_eq!(ast.ids().last(), Some(ast.root()));
-        let ours = green(&grammar, &rules, source);
+        let ours = green(&mut parser, &rules, source);
+        assert_eq!(
+            ours,
+            green(&mut grammar.parser(), &rules, source),
+            "{address}"
+        );
         assert_eq!(ours.to_string(), source);
         let (green, errors) = parse_to_cst(source);
         if !errors.is_empty() {
@@ -128,6 +155,7 @@ fn main() {
             lowered.push(source);
         }
     }
+    drop(parser);
     println!(
         "{} shared lossless inputs ({} bytes), {} shared lowered inputs",
         corpus.len(),
@@ -142,14 +170,15 @@ fn main() {
     measure("Arbeto RuleNode", &corpus, |s| {
         black_box(interpret_region_lossless(&grammar, "verb", s, 0).unwrap());
     });
-    measure("Arbeto events", &corpus, |s| {
-        arbeto::visit_region_lossless(&grammar, "verb", s, 0, |event| {
-            black_box(event);
-        })
-        .unwrap();
+    compare_storage("Arbeto events", &grammar, &corpus, |parser, s| {
+        parser
+            .visit_lossless("verb", s, 0, |event| {
+                black_box(event);
+            })
+            .unwrap();
     });
-    measure("Arbeto Rowan", &corpus, |s| {
-        black_box(green(&grammar, &rules, s));
+    compare_storage("Arbeto Rowan", &grammar, &corpus, |parser, s| {
+        black_box(green(parser, &rules, s));
     });
     measure("mooR frontend", &lowered, |s| {
         black_box(parse_program_frontend(s, CompileOptions::default()).unwrap());
