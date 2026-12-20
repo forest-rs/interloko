@@ -41,6 +41,79 @@ impl<'g> GrammarAnalysis<'g> {
         let range = self.rules.get(id.0)?.as_ref()?;
         Some(&self.calls[range.clone()])
     }
+
+    /// Groups mutually reachable declarations, including single rules
+    /// that call themselves. Each group is a strongly connected component.
+    /// Member order is unspecified. A cycle can consume input safely and
+    /// does not imply left recursion or an error.
+    #[must_use]
+    pub fn cycles(&self) -> Vec<Vec<DeclarationId>> {
+        // Iterative Tarjan traversal. Frames replace recursion on the Rust
+        // stack. Active nodes have been visited but not yet assigned to a
+        // component. A low link is the earliest reachable active index.
+        #[derive(Clone, Copy, Default)]
+        struct Visit {
+            index: usize,
+            low: usize,
+            active: bool,
+            self_call: bool,
+        }
+        let mut visits = vec![Visit::default(); self.rules.len()];
+        let mut frames = Vec::new();
+        let mut active = Vec::new();
+        let mut cycles = Vec::new();
+        let mut index = 0;
+        for (start, range) in self.rules.iter().enumerate() {
+            let Some(range) = range else { continue };
+            if visits[start].index != 0 {
+                continue;
+            }
+            frames.push((start, range.clone()));
+            while let Some((node, remaining)) = frames.last_mut() {
+                let node = *node;
+                if visits[node].index == 0 {
+                    index += 1;
+                    visits[node] = Visit {
+                        index,
+                        low: index,
+                        active: true,
+                        self_call: false,
+                    };
+                    active.push(DeclarationId(node));
+                }
+                if let Some(DeclarationId(next)) = remaining.find_map(|i| self.calls[i].target) {
+                    if next == node {
+                        visits[node].self_call = true;
+                    } else if visits[next].index == 0 {
+                        frames.push((next, self.rules[next].clone().expect("resolved body")));
+                    } else if visits[next].active {
+                        visits[node].low = visits[node].low.min(visits[next].index);
+                    }
+                    continue;
+                }
+
+                frames.pop();
+                let visit = visits[node];
+                if let Some(&(parent, _)) = frames.last() {
+                    visits[parent].low = visits[parent].low.min(visit.low);
+                }
+                if visit.low == visit.index {
+                    // The suffix starting here forms one component. Skip
+                    // singleton components unless they call themselves.
+                    let id = DeclarationId(node);
+                    let begin = active.iter().rposition(|&d| d == id).expect("active root");
+                    for d in &active[begin..] {
+                        visits[d.0].active = false;
+                    }
+                    if begin + 1 < active.len() || visit.self_call {
+                        cycles.push(active[begin..].to_vec());
+                    }
+                    active.truncate(begin);
+                }
+            }
+        }
+        cycles
+    }
 }
 
 impl<'g> CompiledGrammar<'g> {
@@ -183,6 +256,76 @@ mod tests {
         );
         for text in ["1!", "m", "111"] {
             assert!(interpret_region_compiled(&g, "atom", text, 0).is_ok());
+        }
+    }
+
+    #[test]
+    fn overrides_create_cycles_and_subtraction_breaks_them() {
+        let mut g = CompiledGrammar::compose(
+            parse_grammar_source_full(
+                "grammar base
+                 rule root = item | tail
+                 rule item = [a] tail #nested | [b]
+                 rule tail = [x]
+                 rule list = [c] list? | root
+                 end",
+            ),
+            [],
+        )
+        .unwrap();
+        let list = g.effective_rule("list").unwrap().declaration_id;
+        assert_eq!(g.analyze().cycles(), [vec![list]]);
+
+        g.push_layer(parse_grammar_source_full(
+            "grammar recursive extends base
+             rule tail := item
+             end",
+        ))
+        .unwrap();
+        let item = g.effective_rule("item").unwrap().declaration_id;
+        let tail = g.effective_rule("tail").unwrap().declaration_id;
+        let mut cycles = g.analyze().cycles();
+        assert_eq!(cycles.len(), 2);
+        assert!(cycles.contains(&vec![list]));
+        let pair = cycles.iter_mut().find(|group| group.len() == 2).unwrap();
+        pair.sort_unstable();
+        assert_eq!(pair, &[item, tail]);
+
+        g.push_layer(parse_grammar_source_full(
+            "grammar flat extends recursive
+             rule item -= nested
+             end",
+        ))
+        .unwrap();
+        assert_eq!(g.analyze().cycles(), [vec![list]]);
+    }
+
+    #[test]
+    fn cycle_through_super_includes_the_shadowed_body() {
+        let g = CompiledGrammar::compose(
+            parse_grammar_source_full(
+                "grammar base
+                 rule start = [x] other
+                 rule other = [y]
+                 end",
+            ),
+            [parse_grammar_source_full(
+                "grammar child extends base
+                 rule start := super.start
+                 rule other := start
+                 end",
+            )],
+        )
+        .unwrap();
+        let graph = g.analyze();
+        let start = g.effective_rule("start").unwrap().declaration_id;
+        let old = graph.calls(start).unwrap()[0].target.unwrap();
+        let other = g.effective_rule("other").unwrap().declaration_id;
+        let cycles = graph.cycles();
+        assert_eq!(cycles.len(), 1);
+        assert_eq!(cycles[0].len(), 3);
+        for id in [start, old, other] {
+            assert!(cycles[0].contains(&id));
         }
     }
 

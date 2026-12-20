@@ -7,6 +7,26 @@ fn parse(source: &str) -> Verb<'_> {
 }
 
 #[test]
+fn dialect_extensions_join_the_expression_cycle() {
+    for flag in ["--moor", "--toaststunt"] {
+        let g = dialect(Some(flag));
+        let graph = g.analyze();
+        let id = |name| g.effective_rule(name).unwrap().declaration_id;
+        let cycles = graph.cycles();
+        let expressions = cycles.iter().find(|c| c.contains(&id("expr"))).unwrap();
+        // Both dialects inherit the maps layer. Its entry calls expr,
+        // which can in turn select a map through the edited atom rule.
+        for name in ["atom", "map", "entry"] {
+            assert!(expressions.contains(&id(name)));
+        }
+        assert!(!expressions.contains(&id("block")));
+        if flag == "--toaststunt" {
+            assert!(expressions.contains(&id("bitwise")));
+        }
+    }
+}
+
+#[test]
 fn ids_connect_the_verb_to_statements_and_operands() {
     let v = parse("if (ready) return #42:ping(); endif");
     let a = &v.ast;
