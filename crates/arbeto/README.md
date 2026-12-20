@@ -846,6 +846,14 @@ When migrating code that destructures [`EffectiveRule`], include `id` and
 `declaration_id` or use `..`. Obtain descriptors from the grammar instead
 of constructing them with struct literals.
 
+For an edited choice, `grammar.alternative_ids(slot)` returns each surviving
+branch in matching order, including unlabeled branches. Each [`AlternativeId`]
+points back to the declaration that contributed it. Its index counts from
+zero in that declaration, so removing an earlier alternative leaves the ID
+unchanged. Use `grammar.declaration(id.declaration)` to find the original
+action and source span. Labeled branches expose the same ID through
+[`NamedAlternative::id`].
+
 ### Inspecting a compiled grammar
 
 Inherited rules live in their original layer. [`CompiledGrammar::rules`]

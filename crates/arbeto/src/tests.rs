@@ -3383,6 +3383,59 @@ fn slots_survive_overrides_and_declarations_follow_their_layer() {
 }
 
 #[test]
+fn edits_preserve_original_branch_indices_and_bindings() {
+    let mut g = CompiledGrammar::compose(
+        parse_grammar_source_full(
+            "grammar base
+             rule helper local = [a]
+             rule term = [0]
+             rule atom = helper #base | [b] #gone | [q]
+             end",
+        ),
+        [parse_grammar_source_full(
+            "grammar middle extends base
+             rule helper local := [m]
+             rule atom += super.helper [!] #marked | helper #middle | term #dynamic => emit()
+             end",
+        )],
+    )
+    .unwrap();
+    let atom = g.rule_id("atom").unwrap();
+    let before: Vec<_> = g.alternative_ids(atom).collect();
+    g.push_layer(parse_grammar_source_full(
+        "grammar leaf extends middle
+         rule helper := [x]
+         rule term := [z]
+         rule atom -= gone
+         end",
+    ))
+    .unwrap();
+    let ids: Vec<_> = g.alternative_ids(atom).collect();
+    assert_eq!(ids, [before[0], before[1], before[2], before[3], before[5]]);
+    assert_eq!(ids[4].index, 2);
+    assert_ne!(ids[0].declaration, ids[3].declaration);
+    assert_eq!(
+        g.explain_alternative("atom", "base")
+            .unwrap()
+            .active
+            .unwrap()
+            .id,
+        ids[3]
+    );
+
+    for (id, text) in ids.iter().zip(["a!", "m", "z", "a", "q"]) {
+        let source = g.declaration(id.declaration).unwrap();
+        let branch = &source.expression.alternatives()[id.index];
+        let node = interpret_region_compiled(&g, "atom", text, 0).unwrap().root;
+        assert_eq!(node.alternative_name, branch.alternative_name());
+        assert_eq!(node.action(&g), source.action.as_ref());
+    }
+    assert!(interpret_region_compiled(&g, "atom", "b", 0).is_err());
+    assert!(g.pop_layer());
+    assert!(g.alternative_ids(atom).eq(before));
+}
+
+#[test]
 fn composed_choices_keep_branch_owners_without_implicit_rule_nodes() {
     let base = parse_grammar_source_full(
         "grammar base\nrule token local = [a]\nrule atom = token #first | [b] #second",

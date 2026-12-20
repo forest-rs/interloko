@@ -298,10 +298,25 @@ pub struct EffectiveRule<'a, 'g> {
     pub overridden: Option<OverriddenRule<'a, 'g>>,
 }
 
+/// The original position of a top-level branch in a declaration.
+///
+/// Unlike a position in the effective choice, this stays fixed when a
+/// descendant inserts or removes other branches. The same stack lifetime
+/// applies as for [`DeclarationId`].
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct AlternativeId {
+    /// Definition, override or extension that contributed the branch.
+    pub declaration: DeclarationId,
+    /// Zero-based position in the author's [`RuleExpression::alternatives`].
+    pub index: usize,
+}
+
 /// A labeled branch and its origin in an effective rule.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct NamedAlternative<'a, 'g> {
+    /// Original branch, independent of its current matching order.
+    pub id: AlternativeId,
     /// Label without the leading `#`.
     pub name: &'g str,
     /// Matched expression inside the label.
@@ -1153,32 +1168,58 @@ impl<'g> CompiledGrammar<'g> {
     /// Explicit calls to other rules or `super` do not import their labels.
     #[must_use]
     pub fn named_alternatives(&self, name: &str) -> Vec<NamedAlternative<'_, 'g>> {
-        let Some((rule, depth)) = self.rule_with_depth(name) else {
+        let Some(id) = self.rule_id(name) else {
             return Vec::new();
         };
-        self.named_branches(rule, depth).collect()
+        self.named_branches(id).collect()
     }
 
-    fn named_branches<'a>(
-        &'a self,
-        rule: &'a SourceAuthoredRule<'g>,
-        depth: u32,
-    ) -> impl Iterator<Item = NamedAlternative<'a, 'g>> {
-        let origins = self.ancestor(depth).expect("rule owner").origins(rule.name);
-        rule.expression
-            .alternatives()
-            .iter()
-            .enumerate()
-            .filter_map(move |(index, branch)| {
-                let (name, expression) = branch.labeled_branch()?;
-                let owner_depth = depth + origins.get(index).map_or(0, |origin| origin.depth);
-                Some(NamedAlternative {
-                    name,
-                    expression,
-                    owner_depth,
-                    owner_grammar: self.ancestor(owner_depth).and_then(Self::name),
+    /// Identifies all top-level branches in matching order, even without
+    /// labels or actions. An out-of-range slot yields no branches.
+    ///
+    /// Use [`Self::declaration`] and [`AlternativeId::index`] to inspect the
+    /// original branch. A rule without a choice contributes one branch.
+    pub fn alternative_ids(&self, id: RuleId) -> impl Iterator<Item = AlternativeId> + '_ {
+        self.branches(id).map(|(id, _, _)| id)
+    }
+
+    fn branches(
+        &self,
+        id: RuleId,
+    ) -> impl Iterator<Item = (AlternativeId, &RuleExpression<'g>, &Self)> {
+        self.slots.get(id.0).into_iter().flat_map(move |&slot| {
+            let (rule, owner) = self.resolve_slot(slot);
+            let origins = owner.origins(rule.name);
+            rule.expression
+                .alternatives()
+                .iter()
+                .enumerate()
+                .map(move |(position, branch)| {
+                    let (author, direct, index) = match origins.get(position) {
+                        Some(origin) => {
+                            let author = owner.ancestor(origin.depth).expect("branch owner");
+                            let source = author.rule_id(rule.name).expect("branch declaration");
+                            (author, author.slots[source.0].index, origin.index)
+                        }
+                        None => (owner, slot.index, position),
+                    };
+                    let declaration = DeclarationId(author.first_id + direct);
+                    (AlternativeId { declaration, index }, branch, author)
                 })
+        })
+    }
+
+    fn named_branches(&self, id: RuleId) -> impl Iterator<Item = NamedAlternative<'_, 'g>> {
+        self.branches(id).filter_map(move |(id, branch, author)| {
+            let (name, expression) = branch.labeled_branch()?;
+            Some(NamedAlternative {
+                id,
+                name,
+                expression,
+                owner_depth: self.layer.get() - author.layer.get(),
+                owner_grammar: author.name(),
             })
+        })
     }
 
     /// Returns every effective rule in base-first order along with its
@@ -1261,17 +1302,8 @@ impl<'g> CompiledGrammar<'g> {
     /// Looks up the first rule with `name`, returning `None` when not found.
     #[must_use]
     pub fn rule(&self, name: &str) -> Option<&SourceAuthoredRule<'g>> {
-        self.rule_with_depth(name).map(|(rule, _)| rule)
-    }
-
-    /// Like [`rule`] but also returns the inheritance depth at which
-    /// the rule was originally authored. The matcher uses the depth to
-    /// route `super` references to the rule's authoring ancestor.
-    ///
-    /// [`rule`]: CompiledGrammar::rule
-    fn rule_with_depth(&self, name: &str) -> Option<(&SourceAuthoredRule<'g>, u32)> {
         let slot = self.slots[self.rule_id(name)?.0];
-        Some((self.resolve_slot(slot).0, slot.depth))
+        Some(self.resolve_slot(slot).0)
     }
 
     /// Finds the logical slot for a rule name, including inherited rules.

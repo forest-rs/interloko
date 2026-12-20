@@ -54,7 +54,7 @@ pub enum AlternativeChangeKind {
 pub(crate) struct Origin {
     pub(super) depth: u32,
     pub(crate) action_layer: Option<NonZeroU32>,
-    index: usize,
+    pub(super) index: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -80,7 +80,7 @@ impl<'g> CompiledGrammar<'g> {
         use ListItemEffect as Effect;
         use RuleDefinitionKind as Kind;
 
-        let (effective, depth) = self.rule_with_depth(rule_name)?;
+        let id = self.rule_id(rule_name)?;
         let mut changes = Vec::new();
         let mut present = false;
         // Walk the parent links once. Keep short chains on the stack and
@@ -131,8 +131,7 @@ impl<'g> CompiledGrammar<'g> {
             });
         }
         let active = if present {
-            self.named_branches(effective, depth)
-                .find(|alt| alt.name == label)
+            self.named_branches(id).find(|alt| alt.name == label)
         } else {
             None
         };

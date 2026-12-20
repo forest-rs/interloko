@@ -21,10 +21,10 @@ pub use expr::{
     GrammarAction, GrammarActionArg, GrammarActionTerm, RuleExpression, TransformOutput,
 };
 pub use grammar::{
-    AlternativeChange, AlternativeChangeKind, AlternativeExplanation, CompiledGrammar,
-    DeclarationId, EffectiveRule, EffectiveRuleResolution, NamedAlternative, OverriddenRule,
-    RuleAnnotation, RuleDefinitionKind, RuleId, RuleShape, SourceAuthoredRule, TRIVIA_RULE_NAME,
-    TriviaMode, TriviaPolicy,
+    AlternativeChange, AlternativeChangeKind, AlternativeExplanation, AlternativeId,
+    CompiledGrammar, DeclarationId, EffectiveRule, EffectiveRuleResolution, NamedAlternative,
+    OverriddenRule, RuleAnnotation, RuleDefinitionKind, RuleId, RuleShape, SourceAuthoredRule,
+    TRIVIA_RULE_NAME, TriviaMode, TriviaPolicy,
 };
 pub use matcher::{
     Parser, SyntaxElement, SyntaxEvent, inspect_region, inspect_region_compiled,
