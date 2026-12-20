@@ -43,6 +43,38 @@ fn measure(name: &str, corpus: &[&str], parse: impl Fn(&str)) {
     }
 }
 
+// Rowan stores syntax kinds and text. Project the rule names onto dense
+// kinds once, outside the timed region. No actions or captures are needed
+// by this syntax-only client.
+fn green(grammar: &CompiledGrammar<'static>, rules: &[&str], source: &str) -> rowan::GreenNode {
+    use arbeto::{RuleNodeKind, SyntaxEvent};
+    use rowan::{GreenNodeBuilder, SyntaxKind};
+    let mut b = GreenNodeBuilder::new();
+    arbeto::visit_region_lossless(grammar, "verb", source, 0, |event| match event {
+        SyntaxEvent::Start(e) => {
+            let kind = match e.kind {
+                RuleNodeKind::Rule { name, .. } => {
+                    1 + u16::try_from(rules.binary_search(&name).unwrap()).unwrap()
+                }
+                _ => 0,
+            };
+            b.start_node(SyntaxKind(kind));
+        }
+        SyntaxEvent::Token(e) => {
+            let kind = match e.kind {
+                RuleNodeKind::Trivia { .. } => 0,
+                RuleNodeKind::Literal { .. } => 1,
+                RuleNodeKind::CharacterClass { .. } => 2,
+                _ => 3,
+            };
+            b.token(SyntaxKind(u16::MAX - kind), e.text);
+        }
+        SyntaxEvent::Finish => b.finish_node(),
+    })
+    .unwrap();
+    b.finish()
+}
+
 fn main() {
     let file = std::fs::read_to_string(std::env::args_os().nth(1).unwrap()).unwrap();
     // Only the pinned LambdaCore-17May04 snapshot. Exclude all record framing.
@@ -53,6 +85,8 @@ fn main() {
         [],
     )
     .unwrap();
+    let mut rules: Vec<_> = grammar.rules().map(|r| r.name).collect();
+    rules.sort_unstable();
     let mut corpus = Vec::new();
     let mut lowered = Vec::new();
     for _ in 0..1727 {
@@ -70,6 +104,7 @@ fn main() {
         assert_eq!(tree.leaves().map(|n| n.text).collect::<String>(), source);
         let ast = ast::Ast::lower(tree.find_rule("verb").unwrap()).unwrap();
         assert_eq!(ast.ids().last(), Some(ast.root()));
+        assert_eq!(green(&grammar, &rules, source).to_string(), source);
         let (green, errors) = parse_to_cst(source);
         if !errors.is_empty() {
             eprintln!("mooR syntax rejected {address}");
@@ -93,6 +128,15 @@ fn main() {
     });
     measure("Arbeto RuleNode", &corpus, |s| {
         black_box(interpret_region_lossless(&grammar, "verb", s, 0).unwrap());
+    });
+    measure("Arbeto events", &corpus, |s| {
+        arbeto::visit_region_lossless(&grammar, "verb", s, 0, |event| {
+            black_box(event);
+        })
+        .unwrap();
+    });
+    measure("Arbeto Rowan", &corpus, |s| {
+        black_box(green(&grammar, &rules, s));
     });
     measure("mooR frontend", &lowered, |s| {
         black_box(parse_program_frontend(s, CompileOptions::default()).unwrap());

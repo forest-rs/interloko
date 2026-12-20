@@ -24,3 +24,9 @@ calls and cumulative bytes requested (including growth, excluding shrinkage).
 These bytes measure allocation traffic, not peak or retained memory.
 The uninstrumented build warms each case and reports the median and range
 of seven full-corpus passes. Compare runs on the same machine.
+
+The events row consumes every element without retaining a tree. The Arbeto
+Rowan adapter instead feeds the same events to a green tree builder. It gives
+each rule a distinct kind and groups terminals by category. It validates
+every tree against its input. The adapter omits action and capture metadata,
+which a semantic consumer could store separately.

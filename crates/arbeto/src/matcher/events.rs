@@ -1,0 +1,110 @@
+//! Emit only the winning derivation. The consumer owns the output format.
+
+use super::{ChildLink, ParseContext, match_region};
+use crate::{CompiledGrammar, ParseError, ParseMetrics, RuleNodeKind, Span};
+
+/// Metadata shared by branch starts and tokens. Text borrows the input,
+/// while names and literal spellings borrow the grammar.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SyntaxElement<'g, 's> {
+    /// Matched rule (including action origin), region, or token kind.
+    pub kind: RuleNodeKind<'g>,
+    /// Half-open byte range including the caller's source offset.
+    pub span: Span,
+    /// Exact input spelling, including interior trivia for a branch.
+    pub text: &'s str,
+    /// Label of the winning alternative.
+    pub alternative_name: Option<&'g str>,
+    /// Binding on the incoming edge, if any.
+    pub binding_name: Option<&'g str>,
+}
+
+/// One step in a lossless traversal of a completed match.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SyntaxEvent<'g, 's> {
+    /// Open a region or named rule, including an empty one.
+    Start(SyntaxElement<'g, 's>),
+    /// Emit a terminal or trivia. Concatenating these reconstructs the input.
+    Token(SyntaxElement<'g, 's>),
+    /// Close the most recent unmatched start.
+    Finish,
+}
+
+/// Send a successful region directly to a host tree builder or consumer.
+///
+/// Matching finishes before the first event. Failure (including trailing
+/// input) emits nothing. Events include an outer region and original trivia.
+/// This uses the match arena without constructing a [`crate::RuleNode`] tree.
+/// Use [`crate::inspect_region_lossless`] for partial trees on failure.
+pub fn visit_region_lossless<'g, 's>(
+    grammar: &CompiledGrammar<'g>,
+    root_rule: &'g str,
+    source: &'s str,
+    source_offset: usize,
+    mut emit: impl FnMut(SyntaxEvent<'g, 's>),
+) -> Result<ParseMetrics, ParseError<'g>> {
+    let mut context = ParseContext::new(source, source_offset, grammar.lookup());
+    let (root, error) = match_region(&mut context, root_rule);
+    if let Some(error) = error {
+        return Err(error);
+    }
+    let root = root.expect("successful region");
+    let span = Span::new(source_offset, source_offset + source.len());
+    emit(SyntaxEvent::Start(SyntaxElement {
+        kind: RuleNodeKind::Region,
+        span,
+        text: source,
+        alternative_name: None,
+        binding_name: None,
+    }));
+    let end = context.arena.nodes[root].end;
+    context.visit_child(
+        ChildLink {
+            node: root,
+            binding: None,
+        },
+        span.start,
+        &mut emit,
+    );
+    context.trivia_between(source_offset + end, span.end, |t| {
+        emit(SyntaxEvent::Token(t))
+    });
+    emit(SyntaxEvent::Finish);
+    Ok(context.finish_metrics())
+}
+
+impl<'g, 's> ParseContext<'_, 'g, 's> {
+    fn visit_child(
+        &mut self,
+        link: ChildLink<'g>,
+        cursor: usize,
+        emit: &mut impl FnMut(SyntaxEvent<'g, 's>),
+    ) -> usize {
+        let node = &self.arena.nodes[link.node];
+        let children = node.children.clone();
+        let span = Span::new(
+            self.source_offset + node.start,
+            self.source_offset + node.end,
+        );
+        let element = SyntaxElement {
+            kind: node.kind,
+            span,
+            text: &self.source[node.start..node.end],
+            alternative_name: node.alternative_name,
+            binding_name: link.binding,
+        };
+        self.trivia_between(cursor, span.start, |t| emit(SyntaxEvent::Token(t)));
+        if matches!(element.kind, RuleNodeKind::Rule { .. }) {
+            emit(SyntaxEvent::Start(element));
+            let mut next = span.start;
+            for i in children {
+                next = self.visit_child(self.arena.links[i], next, emit);
+            }
+            self.trivia_between(next, span.end, |t| emit(SyntaxEvent::Token(t)));
+            emit(SyntaxEvent::Finish);
+        } else {
+            emit(SyntaxEvent::Token(element));
+        }
+        span.end
+    }
+}

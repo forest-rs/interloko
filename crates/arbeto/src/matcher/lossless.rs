@@ -3,7 +3,7 @@
 
 use alloc::vec::Vec;
 
-use super::{MemoKey, ParseContext, inspect_region_with, recovery_node};
+use super::{MemoKey, ParseContext, SyntaxElement, inspect_region_with, recovery_node};
 use crate::{
     CompiledGrammar, Parse, ParseError, ParseReport, RuleNode, RuleNodeKind, Span, TriviaPolicy,
 };
@@ -99,6 +99,24 @@ impl<'g, 's> ParseContext<'_, 'g, 's> {
     }
 
     fn append_trivia(&mut self, start: usize, end: usize, children: &mut Vec<RuleNode<'g, 's>>) {
+        self.trivia_between(start, end, |t| {
+            children.push(RuleNode {
+                kind: t.kind,
+                span: t.span,
+                text: t.text,
+                alternative_name: t.alternative_name,
+                binding_name: None,
+                children: Vec::new(),
+            })
+        });
+    }
+
+    pub(super) fn trivia_between(
+        &mut self,
+        start: usize,
+        end: usize,
+        mut emit: impl FnMut(SyntaxElement<'g, 's>),
+    ) {
         let mut pos = start - self.source_offset;
         let limit = end - self.source_offset;
         while pos < limit {
@@ -131,11 +149,10 @@ impl<'g, 's> ParseContext<'_, 'g, 's> {
                 TriviaPolicy::None => unreachable!("trivia disabled"),
             };
             assert!(pos < next && next <= limit);
-            children.push(RuleNode {
+            emit(SyntaxElement {
                 kind: RuleNodeKind::Trivia { rule },
                 span: Span::new(self.source_offset + pos, self.source_offset + next),
                 text: &self.source[pos..next],
-                children: Vec::new(),
                 binding_name: None,
                 alternative_name: label,
             });

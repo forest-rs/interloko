@@ -23,6 +23,7 @@ path = "$root/benchmarks/arbeto_moo/main.rs"
 arbeto = { path = "$root/crates/arbeto" }
 moor-compiler = { path = "$moor/crates/compiler" }
 stats_alloc = { version = "0.1.10", optional = true }
+rowan = "0.16"
 EOF
 cargo run -q --release --manifest-path "$work/Cargo.toml" --features stats_alloc -- "$db"
 cargo run -q --release --manifest-path "$work/Cargo.toml" --locked -- "$db"
