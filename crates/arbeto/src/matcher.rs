@@ -1265,7 +1265,19 @@ fn execute_body<'g>(
                 context.checkpoints.pop().unwrap();
                 continue;
             }
-            Op::Try(on_failure) => {
+            Op::Try(on_failure) | Op::Run(on_failure) => {
+                if matches!(op, Op::Run(_))
+                    && context.arena.in_token
+                    && !context.collect_expected
+                    && let Some(class) = program.run_class(pc, author, context.root_lookup)
+                {
+                    let next = scan_class(context.source, pos, class);
+                    if next != pos || matches!(on_failure, Guard::Optional(_)) {
+                        pos = next;
+                        pc += 2; // Skip the operand and Repeat.
+                        continue;
+                    }
+                }
                 if matches!(on_failure, Guard::Positive | Guard::Negative(_)) {
                     context.lookahead_depth += 1;
                 }
@@ -2175,13 +2187,7 @@ fn repeat_expression<'g>(
         && params.is_none()
         && let Some(class) = repeated_class(item, lookup, context.root_lookup)
     {
-        for ch in context.source[position..].chars() {
-            if !character_class_contains(class, ch) {
-                break;
-            }
-            end += ch.len_utf8();
-        }
-        return end;
+        return scan_class(context.source, position, class);
     }
     loop {
         let children_from = context.arena.pending.len();
@@ -2198,26 +2204,60 @@ fn repeat_expression<'g>(
     }
 }
 
+fn scan_class(source: &str, mut position: usize, class: &str) -> usize {
+    for ch in source[position..].chars() {
+        if !character_class_contains(class, ch) {
+            break;
+        }
+        position += ch.len_utf8();
+    }
+    position
+}
+
 fn repeated_class<'g>(
     item: &RuleExpression<'g>,
     lookup: RuleLookup<'_, 'g>,
     entry: RuleLookup<'_, 'g>,
 ) -> Option<&'g str> {
-    let expression = if let RuleExpression::Rule(name) = item {
-        let target = lookup.dispatch(entry, name).resolve_rule(name)?.rule;
-        if target.trivia != TriviaMode::Raw
-            || !target.params.is_empty()
-            || !target.excluded_text.is_empty()
-        {
-            return None;
+    match item {
+        RuleExpression::Rule(name) => {
+            raw_class(lookup.dispatch(entry, name).resolve_rule(name)?.rule)
         }
-        &target.expression
-    } else {
-        item
-    };
-    match expression {
         RuleExpression::CharacterClass(class) => Some(class),
         _ => None,
+    }
+}
+
+fn raw_class<'g>(rule: &SourceAuthoredRule<'g>) -> Option<&'g str> {
+    if rule.trivia == TriviaMode::Raw
+        && rule.params.is_empty()
+        && rule.excluded_text.is_empty()
+        && let RuleExpression::CharacterClass(class) = rule.expression
+    {
+        Some(class)
+    } else {
+        None
+    }
+}
+
+impl<'g> Program<'g> {
+    fn run_class<'a>(
+        &self,
+        pc: usize,
+        owner: RuleLookup<'a, 'g>,
+        entry: RuleLookup<'a, 'g>,
+    ) -> Option<&'g str> {
+        match self.op(pc) {
+            Op::Match(index) => match self.terminal(index).0 {
+                Terminal::Class(class) => Some(class),
+                _ => None,
+            },
+            Op::Call(call) => {
+                let (scope, index) = call.target(entry, owner)?;
+                raw_class(scope.resolve_call(index)?.rule)
+            }
+            _ => None,
+        }
     }
 }
 

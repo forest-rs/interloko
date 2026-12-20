@@ -31,6 +31,8 @@ pub(crate) enum Op<'g> {
     Choice,
     /// Save input and pending children for an operand.
     Try(Guard),
+    /// Try a single terminal or rule call followed by Repeat.
+    Run(Guard),
     /// Accept a successful optional operand.
     Accept,
     /// Disable the retry target this many checkpoints below the top.
@@ -115,22 +117,9 @@ impl<'g> Program<'g> {
         let mut pool = BTreeMap::new();
         for direct in grammar.direct.iter() {
             let rule = grammar.effective_body(direct);
-            // Token repetition can scan a whole character run without
-            // allocating a memo entry for every character. Leave those
-            // bodies with the interpreter until the program can do the same.
-            let mut token_run = false;
-            if rule.shape == super::RuleShape::Token {
-                rule.expression.visit(&mut |item| {
-                    token_run |= matches!(
-                        item,
-                        RuleExpression::OneOrMore(_) | RuleExpression::ZeroOrMore(_)
-                    );
-                });
-            }
             let start = program.code.len();
             let terminals = program.terminals.len();
-            let body = if !token_run
-                && rule.params.is_empty()
+            let body = if rule.params.is_empty()
                 && !crate::matcher::has_direct_left_recursion(rule)
                 && match &rule.expression {
                     RuleExpression::Choice(items) => program.lower_choice(
@@ -249,12 +238,16 @@ impl<'g> Program<'g> {
                     And(_) => Op::Test(true),
                     _ => Op::Repeat(start + 1),
                 });
-                self.code[start] = Op::Try(match expr {
+                let guard = match expr {
                     And(_) => Guard::Positive,
                     Not(_) => Guard::Negative(end),
                     OneOrMore(_) => Guard::Required,
                     _ => Guard::Optional(end),
-                });
+                };
+                self.code[start] = match &self.code[start + 1..end] {
+                    [Op::Match(_) | Op::Call(_), Op::Repeat(_)] => Op::Run(guard),
+                    _ => Op::Try(guard),
+                };
             }
             // Only a label that reaches the rule result is observable.
             // Sequences, predicates and loops discard inner labels. Once
@@ -645,18 +638,46 @@ mod tests {
     }
 
     #[test]
+    fn token_runs_resolve_the_active_helper_before_scanning() {
+        let mut g = CompiledGrammar::compose(
+            source(
+                "grammar words
+                    rule word raw token = letter+
+                    rule tail raw token = [_] letter*
+                    rule letter raw = [a-z]
+                    end",
+            ),
+            [],
+        )
+        .unwrap();
+        assert!(g.program.bodies.iter().all(Option::is_some));
+        let input = "a".repeat(2048);
+        let report = crate::inspect_region_compiled(&g, "word", &input, 0);
+        assert!(report.is_success());
+        assert!(report.metrics.memo_entries < 4);
+        compare(&g, "word", &["", "a", "abc", "a!"]);
+        compare(&g, "tail", &["_", "_abc", "_1"]);
+        g.push_layer(source(
+            "grammar other extends words\nrule letter raw := [λ] [!]",
+        ))
+        .unwrap();
+        compare(&g, "word", &["a", "λ", "λ!λ!", ""]);
+        compare(&g, "tail", &["_", "_a", "_λ!"]);
+        assert!(crate::interpret_region_compiled(&g, "word", "λ!λ!", 0).is_ok());
+    }
+
+    #[test]
     fn a_failed_lowering_does_not_retain_or_reuse_private_terminals() {
         // Unchecked compilation permits an unresolved call after a terminal.
         let g = CompiledGrammar::compile(crate::parse_grammar_source(
             "grammar fallback
                  rule broken = [a] missing
-                 rule word raw token = [a-z]+
                  rule root = [c] | [a]
                  end",
         ));
         let p = &g.program;
         assert!(p.body(0).is_none());
-        assert!(p.body(1).is_none());
+        assert!(p.body(1).is_some());
         assert_eq!(p.terminals.len(), 2);
         compare(&g, "root", &["a", "b", "c"]);
     }
