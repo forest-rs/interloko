@@ -22,7 +22,7 @@ cargo run -q -p arbeto_languages -- turtle --round-trip | cmp - examples/arbeto_
 
 ## Smalltalk
 
-[The grammar](smalltalk.grammar) reads one browser-style method, starting
+[The grammar](smalltalk.arbeto) reads one browser-style method, starting
 at its selector. For a Tonel class file extract the method header and body
 first, removing the class name, `>>` and enclosing brackets.
 [The host](src/smalltalk.rs) joins selector parts and reports message sends
@@ -74,9 +74,9 @@ cargo test -p arbeto_languages pharo_methods -- --ignored --nocapture
 
 ## RDF Turtle
 
-[The Turtle grammar](turtle.grammar) recognizes a subset of
+[The Turtle grammar](turtle.arbeto) recognizes a subset of
 [RDF 1.1 Turtle](https://www.w3.org/TR/turtle/#sec-grammar).
-[A second layer](sparql.grammar) adds case-insensitive `PREFIX` and `BASE`
+[A second layer](sparql.arbeto) adds case-insensitive `PREFIX` and `BASE`
 directives using `+=`. The [host](src/turtle.rs) reads the action selected
 by each match, including the original directive action after composition.
 

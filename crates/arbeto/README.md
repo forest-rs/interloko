@@ -7,6 +7,10 @@ tree. Each match carries byte spans into the original source.
 Arbeto uses `alloc`. The host decides how to interpret actions, build its
 own syntax tree, and present diagnostics.
 
+Use `.arbeto` for grammar source files. Interloko's bundled grammar resources
+now use this extension. Update any file paths and stored resource identifiers
+that refer to the previous `.grammar` names. The source syntax is unchanged.
+
 ```toml
 [dependencies]
 arbeto = "0.1"

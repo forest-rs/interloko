@@ -8,8 +8,8 @@ pub const SAMPLE: &str = include_str!("../garden.ttl");
 
 fn grammar() -> arbeto::CompiledGrammar<'static> {
     super::compile(
-        include_str!("../turtle.grammar"),
-        &[include_str!("../sparql.grammar")],
+        include_str!("../turtle.arbeto"),
+        &[include_str!("../sparql.arbeto")],
     )
 }
 
@@ -304,7 +304,7 @@ fn expanded_triples_share_source_locations_and_keep_comments() {
 pub fn recover(source: &str) -> arbeto::RecoveryReport<'static, '_> {
     let mut g = grammar();
     g.push_layer(arbeto::parse_grammar_source_full(include_str!(
-        "../turtle-recover.grammar"
+        "../turtle-recover.arbeto"
     )))
     .expect("valid editing layer");
     arbeto::inspect_region_lossless(&g, "document", source, 0).with_recovery(&g)

@@ -2958,7 +2958,7 @@ fn loko_records(
         let mut direct_rules = Vec::with_capacity(layer.direct_rules().len());
         for rule in layer.direct_rules() {
             let rule_id = GrammarRuleId::new(id, rule.name);
-            let location = format!("resource:grammars/{file}.grammar/{}", rule.name);
+            let location = format!("resource:grammars/{file}.arbeto/{}", rule.name);
             let expression_data = grammar_rule_expression_data_from_expr(
                 rule.name,
                 &rule.expression,
@@ -3916,7 +3916,7 @@ mod tests {
         assert!(calculator_function.projection.source_span.is_some());
         assert_eq!(
             calculator_function.projection.location,
-            "resource:grammars/calculator.grammar/calculator-function"
+            "resource:grammars/calculator.arbeto/calculator-function"
         );
         assert_eq!(
             calculator_function.expression.to_string(),
@@ -3938,7 +3938,7 @@ mod tests {
         assert!(record_definition.projection.source_span.is_some());
         assert_eq!(
             record_definition.projection.location,
-            "resource:grammars/records.grammar/record-definition"
+            "resource:grammars/records.arbeto/record-definition"
         );
         assert_eq!(
             record_definition.expression.to_string(),
@@ -4047,7 +4047,7 @@ mod tests {
 
     #[test]
     fn source_authored_rule_interpreter_matches_slot_with_required_keyword() {
-        let grammar = include_str!("../grammars/base_loko.grammar");
+        let grammar = include_str!("../grammars/base_loko.arbeto");
         let rules = interpreter::parse_source_authored_grammar(grammar);
         let source = "slot radius :: <integer>, required-init-keyword: radius:;";
         let node = interpreter::interpret_region_result(&rules, "slot-declaration", source, 0)
@@ -4058,7 +4058,7 @@ mod tests {
 
     #[test]
     fn source_authored_rule_interpreter_matches_class_with_required_keyword_slot() {
-        let grammar = include_str!("../grammars/base_loko.grammar");
+        let grammar = include_str!("../grammars/base_loko.arbeto");
         let rules = interpreter::parse_source_authored_grammar(grammar);
         let source = "define class <circle> (<object>)\n                        slot radius :: <integer>, required-init-keyword: radius:;\n                      end";
         let node = interpreter::interpret_region_result(&rules, "class-definition", source, 0)
@@ -4145,7 +4145,7 @@ mod tests {
             .filter(|rule| rule.grammar == calc_grammar)
             .collect();
 
-        // `calculator.grammar` overrides `expression` and `argument-list` from
+        // `calculator.arbeto` overrides `expression` and `argument-list` from
         // `base-loko`; each must appear once as `Override` rather than twice.
         for overridden_name in ["expression", "argument-list"] {
             let matches: Vec<&&EffectiveGrammarRule> = calc_effective
@@ -4208,7 +4208,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             call.projection.location,
-            "resource:grammars/base_loko.grammar/call-expression"
+            "resource:grammars/base_loko.arbeto/call-expression"
         );
     }
 
@@ -4321,12 +4321,12 @@ mod tests {
 
     #[test]
     fn derived_host_grammar_source_compiles_against_base_loko() {
-        // Validate that derived_host.grammar parses cleanly, declares the
+        // Validate that derived_host.arbeto parses cleanly, declares the
         // expected `extends base-loko` header, and compiles through
         // `try_compile_with_parent` without arity diagnostics. This pins
         // the source file as a real consumer of Phase 2's `extends`
         // parsing and `try_compile_with_parent` API.
-        let base_source = include_str!("../grammars/base_loko.grammar");
+        let base_source = include_str!("../grammars/base_loko.arbeto");
         let parsed_base = arbeto::parse_grammar_source_full(base_source);
         assert!(parsed_base.diagnostics.is_empty());
         let base_compiled = arbeto::CompiledGrammar::compile(parsed_base.rules);
@@ -4338,7 +4338,7 @@ mod tests {
         assert_eq!(parsed_derived.header.extends, Some("base-loko"));
 
         arbeto::CompiledGrammar::try_compile_with_parent(parsed_derived.rules, &base_compiled)
-            .expect("derived_host.grammar must compile against base-loko");
+            .expect("derived_host.arbeto must compile against base-loko");
     }
 
     #[test]

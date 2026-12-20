@@ -3868,12 +3868,12 @@ fn session_projects_staged_extension_records() {
         package
             .inspection
             .detail
-            .contains("resources=[grammars/calculator.grammar]")
+            .contains("resources=[grammars/calculator.arbeto]")
     );
 
     let resource = eop_object(
         &objects,
-        "grammar-resource:calculator/grammars/calculator.grammar",
+        "grammar-resource:calculator/grammars/calculator.arbeto",
     );
     assert_eq!(resource.kind, EnvironmentKind::GrammarResource);
     assert!(resource.inspection.detail.contains("rules=19"));

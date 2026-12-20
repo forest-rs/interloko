@@ -1,6 +1,6 @@
 # Comparing LambdaMOO frontends
 
-Use the [LambdaCore fixture](../../examples/arbeto_moo#verbs-embedded-in-a-textdump)
+Use the [LambdaCore fixture](../../examples/arbeto_moo#values-and-objects-in-a-textdump)
 and a local checkout of mooR. Run from the workspace root.
 
 ```sh

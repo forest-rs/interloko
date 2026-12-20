@@ -27,22 +27,22 @@ fn grammar() -> CompiledGrammar<'static> {
 fn dialect(name: Option<&str>) -> CompiledGrammar<'static> {
     let layers: &[&str] = match name {
         Some("--moor") => &[
-            include_str!("../maps.grammar"),
-            include_str!("../moor.grammar"),
+            include_str!("../maps.arbeto"),
+            include_str!("../moor.arbeto"),
         ],
         Some("--toaststunt") => &[
-            include_str!("../maps.grammar"),
-            include_str!("../toaststunt.grammar"),
+            include_str!("../maps.arbeto"),
+            include_str!("../toaststunt.arbeto"),
         ],
         None => &[],
         _ => unreachable!(),
     };
-    compose(std::iter::once(include_str!("../verb.grammar")).chain(layers.iter().copied()))
+    compose(std::iter::once(include_str!("../verb.arbeto")).chain(layers.iter().copied()))
 }
 
 fn compose(layers: impl IntoIterator<Item = &'static str>) -> CompiledGrammar<'static> {
     CompiledGrammar::compose(
-        parse_grammar_source_full(include_str!("../numbers.grammar")),
+        parse_grammar_source_full(include_str!("../numbers.arbeto")),
         layers.into_iter().map(parse_grammar_source_full),
     )
     .expect("valid MOO grammar layers")
@@ -164,10 +164,8 @@ fn recover<'s>(
     mut g: CompiledGrammar<'static>,
     source: &'s str,
 ) -> arbeto::RecoveryReport<'static, 's> {
-    g.push_layer(parse_grammar_source_full(include_str!(
-        "../recover.grammar"
-    )))
-    .expect("valid editing layer");
+    g.push_layer(parse_grammar_source_full(include_str!("../recover.arbeto")))
+        .expect("valid editing layer");
     arbeto::inspect_region_lossless(&g, "block", source, 0).with_recovery(&g)
 }
 

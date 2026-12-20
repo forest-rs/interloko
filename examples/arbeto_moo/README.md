@@ -37,7 +37,7 @@ syntax leaves in order. The reference report uses the AST to distinguish
 `pass(@args)`, built-ins, system references, and static or computed
 member names. Each span points into the original input.
 
-[The grammar](verb.grammar) targets classic
+[The grammar](verb.arbeto) targets classic
 [LambdaMOO verb syntax](https://www.wrog.net/moo/pm1.8.3/ProgrammersManual.pdf).
 Lowering also checks assignment targets, scatter rest targets and bare
 `$` in subscripts. This example does no name resolution, loop scope
@@ -45,9 +45,9 @@ checking, type checking or execution.
 
 ## Values and objects in a textdump
 
-[Numeric tokens](numbers.grammar) are shared by the verb grammar and
-[stored values](values.grammar). Either can be used independently. A
-[format-4 database](textdump.grammar) combines both with object metadata
+[Numeric tokens](numbers.arbeto) are shared by the verb grammar and
+[stored values](values.arbeto). Either can be used independently. A
+[format-4 database](textdump.arbeto) combines both with object metadata
 and program records. Try a stored list containing an object and a string.
 
 ```sh
@@ -113,9 +113,9 @@ printf 'let prices = ["pear" -> 2]; return prices;' | cargo run -q -p arbeto_moo
 printf 'return flags[^..$] &. ~1;' | cargo run -q -p arbeto_moo -- --toaststunt --ast -
 ```
 
-Both layers inherit [maps and paired iteration](maps.grammar) on top of
-the classic grammar. The [mooR layer](moor.grammar) adds contextual
-`let`, `const` and `global` declarations. The [ToastStunt layer](toaststunt.grammar)
+Both layers inherit [maps and paired iteration](maps.arbeto) on top of
+the classic grammar. The [mooR layer](moor.arbeto) adds contextual
+`let`, `const` and `global` declarations. The [ToastStunt layer](toaststunt.arbeto)
 adds first-index `^` and bitwise operators with their own precedence.
 These are focused subsets of the [mooR](https://github.com/rdaum/moor)
 and [ToastStunt](https://github.com/lisdude/toaststunt/blob/master/src/parser.y)
@@ -130,7 +130,7 @@ using the same verb bodies with mooR, Arbeto and a Rowan output adapter.
 printf 'if (ready) x = ; player:tell(1); endif' | cargo run -q -p arbeto_moo -- --recover -
 ```
 
-The [editing layer](recover.grammar) recognizes damaged statements
+The [editing layer](recover.arbeto) recognizes damaged statements
 inside nested blocks. It respects strings, comments and block boundaries.
 The report prints source spans for statements and error leaves, then
 exits with a failure status if diagnostics were found. Normal parsing

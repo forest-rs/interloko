@@ -81,9 +81,9 @@ fn main() {
     let mut rest = &file[1_224_411..];
     assert!(rest.starts_with("#0:0\n"));
     let grammar = CompiledGrammar::compose(
-        parse_grammar_source_full(include_str!("../../examples/arbeto_moo/numbers.grammar")),
+        parse_grammar_source_full(include_str!("../../examples/arbeto_moo/numbers.arbeto")),
         [parse_grammar_source_full(include_str!(
-            "../../examples/arbeto_moo/verb.grammar"
+            "../../examples/arbeto_moo/verb.arbeto"
         ))],
     )
     .unwrap();
