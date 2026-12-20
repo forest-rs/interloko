@@ -27,9 +27,12 @@ pub(crate) enum Op<'g> {
     Bind(&'g str),
     Match(usize),
     Call(Call),
-    /// Save input and pending children. On failure restore both and
-    /// resume at the target. None propagates failure to the enclosing scope.
-    Try(Option<usize>),
+    /// Start accumulating expectations for an ordered choice.
+    Choice,
+    /// Save input and pending children for an operand.
+    Try(Guard),
+    /// Accept a successful optional operand.
+    Accept,
     /// Disable the retry target this many checkpoints below the top.
     Cut(usize),
     /// Discard a successful alternative's checkpoint and jump past its siblings.
@@ -39,6 +42,19 @@ pub(crate) enum Op<'g> {
     /// Restore a successful predicate's checkpoint. A negative test fails here.
     Test(bool),
     Fail,
+}
+
+/// Failure continuation of a checkpoint. Choice arms share one set of
+/// expectations. A cut discards that set, even in the final arm.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Guard {
+    Retry(usize),
+    Last,
+    Committed,
+    Optional(usize),
+    Required,
+    Positive,
+    Negative(usize),
 }
 
 /// The authored scope determines how to find the slot. Only the entry
@@ -166,13 +182,12 @@ impl<'g> Program<'g> {
             self.code.push(Op::Fail);
             return Some(());
         }
-        let mut exits = Vec::with_capacity(items.len() - 1);
+        self.code.push(Op::Choice);
+        let mut exits = Vec::with_capacity(items.len());
         for (index, item) in items.iter().enumerate() {
             let retry = index + 1 < items.len();
             let start = self.code.len();
-            if retry {
-                self.code.push(Op::Try(None));
-            }
+            self.code.push(Op::Try(Guard::Last));
             // Only the outer choice of an edited rule has origins. Every
             // retry selects its own author relative to the same rule owner.
             let author = if let Some(&origin) = origins.get(index) {
@@ -181,17 +196,15 @@ impl<'g> Program<'g> {
             } else {
                 grammar
             };
-            // Even the last arm delimits cuts. It has no siblings to skip,
-            // so a cut there must leave the outer choice alone.
             let scope = Scope {
                 forward_label,
-                cut: retry.then_some(0),
+                cut: Some(0),
             };
             self.lower(author, item, pool, scope)?;
+            exits.push(self.code.len());
+            self.code.push(Op::Commit(0));
             if retry {
-                exits.push(self.code.len());
-                self.code.push(Op::Commit(0));
-                self.code[start] = Op::Try(Some(self.code.len()));
+                self.code[start] = Op::Try(Guard::Retry(self.code.len()));
             }
         }
         let end = self.code.len();
@@ -219,7 +232,7 @@ impl<'g> Program<'g> {
             Choice(items) => self.lower_choice(grammar, items, pool, scope.forward_label, &[])?,
             Optional(inner) | ZeroOrMore(inner) | OneOrMore(inner) | And(inner) | Not(inner) => {
                 let start = self.code.len();
-                self.code.push(Op::Try(None));
+                self.code.push(Op::Try(Guard::Required));
                 self.lower(
                     grammar,
                     inner,
@@ -231,16 +244,17 @@ impl<'g> Program<'g> {
                 )?;
                 let end = self.code.len() + 1;
                 self.code.push(match expr {
-                    Optional(_) => Op::Commit(end),
+                    Optional(_) => Op::Accept,
                     Not(_) => Op::Test(false),
                     And(_) => Op::Test(true),
                     _ => Op::Repeat(start + 1),
                 });
-                // Positive lookahead and the first iteration of + must
-                // succeed. The other three constructs catch a failed operand.
-                if !matches!(expr, OneOrMore(_) | And(_)) {
-                    self.code[start] = Op::Try(Some(end));
-                }
+                self.code[start] = Op::Try(match expr {
+                    And(_) => Guard::Positive,
+                    Not(_) => Guard::Negative(end),
+                    OneOrMore(_) => Guard::Required,
+                    _ => Guard::Optional(end),
+                });
             }
             // Only a label that reaches the rule result is observable.
             // Sequences, predicates and loops discard inner labels. Once
@@ -252,7 +266,7 @@ impl<'g> Program<'g> {
                 }
             }
             Named { name, inner } => {
-                self.code.push(Op::Try(None));
+                self.code.push(Op::Try(Guard::Required));
                 let nested = Scope {
                     cut: scope.cut.map(|offset| offset + 1),
                     ..scope
@@ -514,6 +528,45 @@ mod tests {
             );
             compare(&g, name, &["x", "aax", "aa", ""]);
         }
+    }
+
+    #[test]
+    fn replay_merges_only_eligible_failures_and_hides_lookahead() {
+        let g = CompiledGrammar::compose(
+            source(
+                "grammar errors
+             rule root = [a] [b] [c] | [a] [d] | [a] [e]
+             rule cut = [a] [b] [c] | ^[a] [e]
+             rule probe = !([a] [b] [c]) item | &([a] [b] [d]) [f]
+             rule item = [x]
+             end",
+            ),
+            [],
+        )
+        .unwrap();
+        assert!(g.program.bodies.iter().all(Option::is_some));
+        for name in ["root", "cut", "probe"] {
+            compare(&g, name, &["", "a", "ab", "abc", "ab!", "ad", "ax", "x"]);
+            for input in ["ab", "abc", "a"] {
+                assert_eq!(
+                    crate::interpret_rule_error_compiled(&g, name, input, 0, 17),
+                    crate::interpret_rule_error(&g.direct, name, input, 0, 17),
+                    "{name} on {input:?}",
+                );
+            }
+        }
+        let error =
+            |name, input| crate::interpret_region_compiled(&g, name, input, 17).unwrap_err();
+        use crate::ExpectedFragment::CharacterClass;
+        assert_eq!(error("cut", "ab").expected, [CharacterClass("e")]);
+        assert_eq!(
+            error("root", "a").expected,
+            [
+                CharacterClass("b"),
+                CharacterClass("d"),
+                CharacterClass("e")
+            ]
+        );
     }
 
     #[test]

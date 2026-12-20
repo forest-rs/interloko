@@ -20,7 +20,7 @@ use crate::Span;
 use crate::class::character_class_contains;
 use crate::error::{ExpectedFragment, ParseError};
 use crate::expr::RuleExpression;
-use crate::grammar::program::{Body, Call, Op, Program, Terminal};
+use crate::grammar::program::{Body, Call, Guard, Op, Program, Terminal};
 use crate::grammar::{
     CompiledGrammar, DeclarationId, First, Origin, ResolvedRule, RuleLookup, RuleShape,
     SourceAuthoredRule, TriviaMode, TriviaPolicy,
@@ -279,6 +279,7 @@ struct ParseFailure<'g> {
 /// a fresh ParseContext for each region.
 struct ParseStorage<'g> {
     checkpoints: Vec<Checkpoint>,
+    choices: Vec<Option<ParseFailure<'g>>>,
     arena: MatchArena<'g>,
     memo: MemoTables<'g>,
 }
@@ -306,6 +307,7 @@ impl<'g> ParseStorage<'g> {
         Self {
             arena: MatchArena::new(),
             checkpoints: Vec::new(),
+            choices: Vec::new(),
             memo: MemoTables {
                 rules: PositionMemo::new(),
                 applications: PositionMemo::new(),
@@ -333,6 +335,7 @@ impl<'g> ParseStorage<'g> {
             },
             arena: &mut self.arena,
             checkpoints: &mut self.checkpoints,
+            choices: &mut self.choices,
             memo: &mut self.memo,
             next_frame_id: 0,
             metrics: ParseMetrics::default(),
@@ -346,6 +349,7 @@ impl<'g> ParseStorage<'g> {
 
 struct ParseContext<'a, 'g, 's> {
     checkpoints: &'a mut Vec<Checkpoint>,
+    choices: &'a mut Vec<Option<ParseFailure<'g>>>,
     source: &'s str,
     source_offset: usize,
     /// Entry grammar lookup for this parse. Custom trivia rules always
@@ -385,6 +389,7 @@ impl Drop for ParseContext<'_, '_, '_> {
 impl<'a, 'g, 's> ParseContext<'a, 'g, 's> {
     fn clear_matches(&mut self) {
         self.checkpoints.clear();
+        self.choices.clear();
         self.arena.clear();
         self.memo.clear();
         self.next_frame_id = 0;
@@ -1047,6 +1052,16 @@ fn interpret_rule<'g>(
         let in_trivia = context.in_trivia();
         return Err(context.expected_at_source(position, ExpectedFragment::Rule(name), in_trivia));
     };
+    call_rule(context, lookup, target, position, usage)
+}
+
+fn call_rule<'g>(
+    context: &mut ParseContext<'_, 'g, '_>,
+    lookup: RuleLookup<'_, 'g>,
+    target: ResolvedRule<'_, 'g>,
+    position: usize,
+    usage: RuleUse,
+) -> Result<NodeId, ParseFailure<'g>> {
     // Only the entry table has predictions for this composition. A
     // local or super call can still dispatch back into the entry grammar.
     if !context.collect_expected
@@ -1170,10 +1185,8 @@ fn interpret_rule_definition<'g>(
         return Ok(node);
     }
     let children_from = context.arena.pending.len();
-    // Diagnostic passes visit the original expressions for full expectations.
-    let matched = if let Some((program, body)) = program.filter(|_| !context.collect_expected) {
-        let matched = execute_body(context, lookup, program, body, start, raw)
-            .ok_or_else(|| ParseFailure::rejected(start))?;
+    let matched = if let Some((program, body)) = program {
+        let matched = execute_body(context, lookup, program, body, start, raw)?;
         ExpressionMatch {
             action_layer: matched.action_layer.or_else(|| lookup.action_layer(rule)),
             ..matched
@@ -1198,7 +1211,7 @@ fn interpret_rule_definition<'g>(
 struct Checkpoint {
     position: usize,
     children: usize,
-    on_failure: Option<usize>,
+    on_failure: Guard,
 }
 
 /// Backtracking belongs to the current body. Calls still cross the
@@ -1211,7 +1224,7 @@ fn execute_body<'g>(
     body: &Body,
     start: usize,
     raw: bool,
-) -> Option<ExpressionMatch<'g>> {
+) -> Result<ExpressionMatch<'g>, ParseFailure<'g>> {
     let mut author = owner;
     let mut action_layer = None;
     let mut alternative_name = None;
@@ -1225,16 +1238,14 @@ fn execute_body<'g>(
         let next = match op {
             Op::Match(i) => {
                 let (terminal, ascii) = program.terminal(i);
-                match_terminal(context, terminal, ascii, pos, raw)
-                    .ok()
-                    .map(|m| m.end)
+                match_terminal(context, terminal, ascii, pos, raw).map(|m| m.end)
             }
             Op::Branch(origin) => {
                 author = owner.author(origin);
                 action_layer = origin.action_layer;
                 continue;
             }
-            Op::Call(call) => execute_call(context, author, call, pos),
+            Op::Call(call) => execute_call(context, author, call, pos, raw),
             Op::Label(name) => {
                 alternative_name = Some(name);
                 continue;
@@ -1244,7 +1255,20 @@ fn execute_body<'g>(
                 context.arena.bind_children(mark.children, name);
                 continue;
             }
+            Op::Choice => {
+                if context.collect_expected {
+                    context.choices.push(None);
+                }
+                continue;
+            }
+            Op::Accept => {
+                context.checkpoints.pop().unwrap();
+                continue;
+            }
             Op::Try(on_failure) => {
+                if matches!(on_failure, Guard::Positive | Guard::Negative(_)) {
+                    context.lookahead_depth += 1;
+                }
                 context.checkpoints.push(Checkpoint {
                     position: pos,
                     children: context.arena.pending.len(),
@@ -1257,10 +1281,13 @@ fn execute_body<'g>(
                 // On failure, unwind past this choice instead of retrying.
                 let target = context.checkpoints.len() - 1 - offset;
                 debug_assert!(target >= depth);
-                context.checkpoints[target].on_failure = None;
+                context.checkpoints[target].on_failure = Guard::Committed;
                 continue;
             }
             Op::Commit(dest) => {
+                if context.collect_expected {
+                    context.choices.pop().unwrap();
+                }
                 context.checkpoints.pop().unwrap();
                 pc = dest;
                 continue;
@@ -1270,14 +1297,14 @@ fn execute_body<'g>(
                 // Keep the mandatory first match of +, even when empty.
                 // All optional zero-width iterations discard their children.
                 if pos == mark.position {
-                    if mark.on_failure.is_some() {
+                    if matches!(mark.on_failure, Guard::Optional(_)) {
                         context.arena.pending.truncate(mark.children);
                     }
                     context.checkpoints.pop();
                 } else {
                     mark.position = pos;
                     mark.children = context.arena.pending.len();
-                    mark.on_failure = Some(pc);
+                    mark.on_failure = Guard::Optional(pc);
                     pc = dest;
                 }
                 continue;
@@ -1285,36 +1312,76 @@ fn execute_body<'g>(
             Op::Test(positive) => {
                 let mark = context.checkpoints.pop().unwrap();
                 context.arena.pending.truncate(mark.children);
-                positive.then_some(mark.position)
+                context.lookahead_depth -= 1;
+                if positive {
+                    Ok(mark.position)
+                } else {
+                    Err(context.expected_at_source(
+                        mark.position,
+                        ExpectedFragment::NegativeLookahead,
+                        raw,
+                    ))
+                }
             }
-            Op::Fail => None,
+            Op::Fail => Err(context.expected_at_source(pos, ExpectedFragment::Choice, raw)),
         };
-        if let Some(end) = next {
-            pos = end;
-            continue;
-        }
-        // An operand failed. Unwind required scopes until an alternative,
-        // optional match, loop or negative predicate catches the failure.
-        loop {
-            if context.checkpoints.len() == depth {
-                context.arena.pending.truncate(from);
-                return None;
-            }
-            let mark = context.checkpoints.pop().unwrap();
-            if let Some(dest) = mark.on_failure {
-                context.arena.pending.truncate(mark.children);
-                pos = mark.position;
-                pc = dest;
-                break;
+        match next {
+            Ok(end) => pos = end,
+            Err(error) => {
+                (pc, pos) = unwind(context, depth, from, error)?;
             }
         }
     }
     debug_assert_eq!(depth, context.checkpoints.len());
-    Some(ExpressionMatch {
+    Ok(ExpressionMatch {
         action_layer,
         alternative_name,
         ..ExpressionMatch::at(pos)
     })
+}
+
+/// Unwind failed operands to the next retry. Only diagnostic passes need
+/// to remember earlier alternatives, and only until their choice ends.
+fn unwind<'g>(
+    context: &mut ParseContext<'_, 'g, '_>,
+    depth: usize,
+    from: usize,
+    mut error: ParseFailure<'g>,
+) -> Result<(usize, usize), ParseFailure<'g>> {
+    context.note_failure(&error);
+    while context.checkpoints.len() > depth {
+        let mark = context.checkpoints.pop().unwrap();
+        context.arena.pending.truncate(mark.children);
+        match mark.on_failure {
+            Guard::Retry(dest) => {
+                if context.collect_expected {
+                    merge_failure(context.choices.last_mut().unwrap(), error);
+                }
+                return Ok((dest, mark.position));
+            }
+            Guard::Last | Guard::Committed => {
+                if context.collect_expected {
+                    let mut previous = context.choices.pop().unwrap();
+                    if matches!(mark.on_failure, Guard::Last) {
+                        merge_failure(&mut previous, error);
+                        error = previous.unwrap();
+                    }
+                }
+            }
+            Guard::Required => {}
+            Guard::Positive => {
+                context.lookahead_depth -= 1;
+                context.note_failure(&error);
+            }
+            Guard::Negative(dest) => {
+                context.lookahead_depth -= 1;
+                return Ok((dest, mark.position));
+            }
+            Guard::Optional(dest) => return Ok((dest, mark.position)),
+        }
+    }
+    context.arena.pending.truncate(from);
+    Err(error)
 }
 
 fn execute_call<'g>(
@@ -1322,24 +1389,21 @@ fn execute_call<'g>(
     owner: RuleLookup<'_, 'g>,
     call: Call,
     position: usize,
-) -> Option<usize> {
-    let (scope, index) = call.target(context.root_lookup, owner)?;
-    let target = scope.resolve_call(index)?;
-    // Predictions in an ancestor do not account for dynamic calls
-    // to overrides introduced by later layers.
-    if scope.memo_scope() == context.root_lookup.memo_scope() {
-        let start = if target.rule.trivia == TriviaMode::Raw {
-            position
-        } else {
-            context.skip_trivia(position)
-        };
-        if !target.first.allows(&context.source.as_bytes()[start..]) {
-            return None;
-        }
-    }
-    let node = interpret_resolved_rule(context, target, position, RuleUse::Child).ok()?;
+    raw: bool,
+) -> Result<usize, ParseFailure<'g>> {
+    let (scope, index) = call.target(context.root_lookup, owner).expect("bound call");
+    let target = scope.resolve_call(index).expect("bound rule");
+    let name = target.rule.name;
+    let node =
+        call_rule(context, scope, target, position, RuleUse::Child).map_err(|mut failure| {
+            failure.committed = false;
+            if !matches!(call, Call::Super(_)) {
+                context.note_rule_failure(name, position, failure.position(), raw);
+            }
+            failure
+        })?;
     context.arena.push_child(node);
-    Some(context.node_end(node))
+    Ok(context.node_end(node))
 }
 
 /// Labels and transforms do not change the shape used to recognize
@@ -2266,6 +2330,7 @@ mod tests {
             assert_eq!(report, inspect_region_compiled(&g, "root", source, offset));
 
             assert!(storage.arena.nodes.is_empty());
+            assert!(storage.choices.is_empty());
             assert!(storage.memo.rules.entries.is_empty());
             assert!(storage.memo.applications.entries.is_empty());
             assert!(storage.memo.trivia.is_empty());
