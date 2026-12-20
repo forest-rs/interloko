@@ -4,7 +4,8 @@
 use alloc::vec::Vec;
 
 use super::{ParseContext, SyntaxElement, SyntaxEvent, events, match_region};
-use crate::{CompiledGrammar, ParseError, ParseMetrics, RuleNodeKind, Span};
+use crate::tree::Selector;
+use crate::{CompiledGrammar, GrammarAction, ParseError, ParseMetrics, RuleNodeKind, Span};
 
 #[derive(Debug)]
 struct Entry<'g> {
@@ -102,6 +103,35 @@ impl<'a, 'g, 's> SyntaxCursor<'a, 'g, 's> {
     #[must_use]
     pub fn is_rule(self, name: &str) -> bool {
         self.name() == Some(name)
+    }
+
+    /// Borrow the action from the declaration that contributed this rule
+    /// or token. Pass the same grammar stack used to create the tree.
+    /// Recovery leaves and trivia never dispatch actions.
+    #[must_use]
+    pub fn action<'b>(self, grammar: &'b CompiledGrammar<'g>) -> Option<&'b GrammarAction<'g>> {
+        self.name()?;
+        grammar
+            .declaration(self.entries[0].origin?.declaration)?
+            .action
+            .as_ref()
+    }
+
+    /// Select the direct children captured by a named action argument.
+    /// The grammar distinguishes rule names from bindings and single
+    /// captures from repetitions. An absent optional capture iterates zero
+    /// times. A missing or non-capture argument returns `None`.
+    pub fn captures(
+        self,
+        action: &GrammarAction<'g>,
+        argument: &str,
+    ) -> Option<impl Iterator<Item = Self>> {
+        let (selector, limit) = Selector::from_term(action.argument(argument)?)?;
+        Some(
+            self.children()
+                .filter(move |child| selector.matches(child.name(), child.entries[0].binding_name))
+                .take(limit),
+        )
     }
 
     /// Exact spelling including all interior trivia.
@@ -423,6 +453,42 @@ mod origins {
         assert_eq!(nodes[2].kind.name(), Some("item"));
         assert_eq!(root.children().last().unwrap().element().origin, None);
         assert!(parser.parse_recovering("list", "3", 0).errors.is_empty());
+    }
+
+    #[test]
+    fn cursor_actions_follow_the_author_and_captures_follow_edges() {
+        let g = CompiledGrammar::compose(
+            parse_grammar_source_full(
+                "grammar base
+                rule name token = [a-z]
+                rule pair = left:name right:name => old(first: left, second: right)
+                end",
+            ),
+            [parse_grammar_source_full(
+                "grammar child extends base
+                rule pair += other:name `!` => new(value: other)
+                end",
+            )],
+        )
+        .unwrap();
+        let mut p = g.parser();
+        for (text, expected, argument, value) in [
+            ("a b", "old", "first", "a"),
+            ("a b", "old", "second", "b"),
+            ("x!", "new", "value", "x"),
+        ] {
+            let tree = p.parse_syntax("pair", text, 0).into_result().unwrap();
+            let node = tree.root().find_rule("pair").unwrap();
+            let action = node.action(&g).unwrap();
+            assert_eq!(action.name, expected);
+            assert!(
+                node.captures(action, argument)
+                    .unwrap()
+                    .map(|c| c.text())
+                    .eq([value])
+            );
+            assert!(node.captures(action, "missing").is_none());
+        }
     }
 
     #[test]

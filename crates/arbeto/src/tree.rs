@@ -1019,13 +1019,13 @@ fn count_rule<'g>(
     }
 }
 
-enum Selector<'g> {
+pub(crate) enum Selector<'g> {
     Rule(&'g str),
     Binding(&'g str),
 }
 
 impl<'g> Selector<'g> {
-    fn from_term(term: &GrammarActionTerm<'g>) -> Option<(Self, usize)> {
+    pub(crate) fn from_term(term: &GrammarActionTerm<'g>) -> Option<(Self, usize)> {
         use GrammarActionTerm as Term;
         match term {
             Term::Capture { rule } => Some((Self::Rule(rule), 1)),
@@ -1036,7 +1036,7 @@ impl<'g> Selector<'g> {
         }
     }
 
-    fn matches(&self, rule: Option<&str>, binding: Option<&str>) -> bool {
+    pub(crate) fn matches(&self, rule: Option<&str>, binding: Option<&str>) -> bool {
         match self {
             Self::Rule(name) => rule == Some(name),
             Self::Binding(name) => binding == Some(name),
