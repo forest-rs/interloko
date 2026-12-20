@@ -33,6 +33,22 @@ and returns. It also accepts pragmas and dynamic arrays. It uses ASCII
 identifiers and leaves name resolution, numeric range checks and execution to
 a language implementation.
 
+### Rename a selector
+
+```sh
+cargo run -q -p arbeto_languages -- smalltalk --rename select:thenCollect: filter:map:
+printf 'at: i put: v ^ self at: i put: v' | cargo run -q -p arbeto_languages -- smalltalk --rename at:put: store:as: -
+```
+
+The second command prints `store: i as: v ^ self store: i as: v`.
+Only the byte ranges of matching selector parts change. Comments, spaces,
+line endings, argument names, strings and symbol literals stay intact.
+The command prints the result to standard output and leaves files untouched.
+
+A rename must keep the selector kind and number of arguments. It applies to
+the declaration and all matching sends in this method, regardless of the
+receiver's class. It does not follow dynamic dispatch or reflective uses.
+
 ### Check the Pharo corpus
 
 The [opt-in test](src/smalltalk/pharo.rs) uses `curl` to read six class

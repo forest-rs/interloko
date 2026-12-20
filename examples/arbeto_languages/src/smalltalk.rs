@@ -4,20 +4,19 @@ mod ast;
 #[cfg(test)]
 mod pharo;
 
-use arbeto::Span;
+use arbeto::{CompiledGrammar, Span};
 use ast::Method;
 
 pub const SAMPLE: &str = include_str!("../select.st");
 const GRAMMAR: &str = include_str!("../smalltalk.grammar");
 
-fn method(source: &str) -> Result<Method<'_>, String> {
-    let grammar = super::compile(GRAMMAR, &[]);
-    let tree = super::recognize(&grammar, "method", source)?;
-    Method::lower(&grammar, source, Span::new(0, source.len()), &tree)
+fn method<'s>(grammar: &CompiledGrammar<'static>, source: &'s str) -> Result<Method<'s>, String> {
+    let tree = super::recognize(grammar, "method", source)?;
+    Method::lower(grammar, source, Span::new(0, source.len()), &tree)
 }
 
 pub fn parse(source: &str) -> Result<String, String> {
-    let method = method(source)?;
+    let method = method(&super::compile(GRAMMAR, &[]), source)?;
     let mut out = String::new();
     let mut label = "method ";
     method.visit_messages(|msg| {
@@ -29,6 +28,63 @@ pub fn parse(source: &str) -> Result<String, String> {
         out.push('\n');
     });
     Ok(out)
+}
+
+/// Replace selector tokens in the declaration and matching sends.
+/// Receivers are dynamically dispatched, so this is a spelling-based edit.
+pub fn rename(source: &str, old: &str, new: &str) -> Result<String, String> {
+    let grammar = super::compile(GRAMMAR, &[]);
+    if shape(&grammar, old)? != shape(&grammar, new)? {
+        return Err("a rename must preserve selector kind and argument count".into());
+    }
+    let method = method(&grammar, source)?;
+    let mut edits = Vec::new();
+    method.visit_messages(|message| {
+        let parts = message.selector.iter().map(|span| method.text(*span));
+        if parts.eq(old.split_inclusive(':')) {
+            edits.extend(
+                message
+                    .selector
+                    .iter()
+                    .copied()
+                    .zip(new.split_inclusive(':')),
+            );
+        }
+    });
+    if edits.is_empty() {
+        return Err(format!("no declaration or send of {old:?}"));
+    }
+    // A nested send can sit between two parts of the outer selector.
+    edits.sort_unstable_by_key(|(span, _)| span.start);
+    let mut out = String::with_capacity(source.len());
+    let mut cursor = 0;
+    for (span, replacement) in edits {
+        out.push_str(&source[cursor..span.start]);
+        out.push_str(replacement);
+        cursor = span.end;
+    }
+    out.push_str(&source[cursor..]);
+    Ok(out)
+}
+
+#[derive(PartialEq)]
+enum Shape {
+    Unary,
+    Binary,
+    Keyword(usize),
+}
+
+fn shape(grammar: &CompiledGrammar<'static>, name: &str) -> Result<Shape, String> {
+    // The grammar already recognizes complete selectors in symbol literals.
+    let tree = super::recognize(grammar, "symbol-name", name)
+        .map_err(|_| format!("invalid Smalltalk selector {name:?}"))?;
+    Ok(if name.ends_with(':') {
+        Shape::Keyword(name.matches(':').count())
+    } else if tree.find_rule("operator-text").is_some() {
+        Shape::Binary
+    } else {
+        Shape::Unary
+    })
 }
 
 #[test]
@@ -60,7 +116,7 @@ fn parses_methods_and_assembles_selectors() {
 #[test]
 fn comments_and_selector_parts_refer_to_the_original_bytes() {
     let source = "\"π\"\r\nat: i \"middle\" put: v\r\n  ^ { '\"'. $\". v }\r\n\"end\"  ";
-    let m = method(source).unwrap();
+    let m = method(&super::compile(GRAMMAR, &[]), source).unwrap();
     assert_eq!(m.text(m.span), source);
     let text = |spans: &[Span]| spans.iter().map(|s| m.text(*s)).collect::<Vec<_>>();
     assert_eq!(text(&m.comments), ["\"π\"", "\"middle\"", "\"end\""]);
@@ -78,7 +134,11 @@ fn comments_and_selector_parts_refer_to_the_original_bytes() {
 #[test]
 fn keyword_arguments_preserve_precedence_and_cascade_receivers() {
     use ast::Kind;
-    let m = method("build ^ List new add: a size + b put: c; yourself").unwrap();
+    let m = method(
+        &super::compile(GRAMMAR, &[]),
+        "build ^ List new add: a size + b put: c; yourself",
+    )
+    .unwrap();
     let Kind::Return(result) = &m.body[0].kind else {
         panic!("expected return")
     };
@@ -96,4 +156,34 @@ fn keyword_arguments_preserve_precedence_and_cascade_receivers() {
     assert_eq!(m.text(receiver.span), "a size");
     assert_eq!(m.text(message.selector[0]), "+");
     assert_eq!(m.text(message.arguments[0].span), "b");
+}
+
+#[test]
+fn rename_edits_only_complete_selectors_including_interleaved_sends() {
+    let source = "at: i\r\n  \"ĝ\" put: x\r\n\t^ self at: (self at: i put: x) put: #at:put:.\r\n";
+    let expected =
+        "store: i\r\n  \"ĝ\" as: x\r\n\t^ self store: (self store: i as: x) as: #at:put:.\r\n";
+    let edited = rename(source, "at:put:", "store:as:").unwrap();
+    assert_eq!(edited, expected);
+    assert_eq!(rename(&edited, "store:as:", "at:put:").unwrap(), source);
+
+    let source = "size \"size\" | size | size := 'size'. ^ self size; size: size; size";
+    assert_eq!(
+        rename(source, "size", "count").unwrap(),
+        "count \"size\" | size | size := 'size'. ^ self count; size: size; count"
+    );
+    assert_eq!(
+        rename("+ x ^ self + x", "+", "++").unwrap(),
+        "++ x ^ self ++ x"
+    );
+}
+
+#[test]
+fn rename_requires_a_valid_matching_selector_with_the_same_shape() {
+    for new in ["", "1abc", "size:", "two words", "size ", "+"] {
+        assert!(rename("size", "size", new).is_err(), "{new:?}");
+    }
+    assert!(rename("at: i", "at:", "at:put:").is_err());
+    assert!(rename("other ^ #size", "size", "count").is_err());
+    assert!(rename("bad ^ [", "bad", "good").is_err());
 }

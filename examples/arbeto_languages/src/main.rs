@@ -8,16 +8,27 @@ use arbeto::{CompiledGrammar, RuleNode, interpret_region_compiled, parse_grammar
 mod smalltalk;
 mod turtle;
 
-type Parser = fn(&str) -> Result<String, String>;
+const USAGE: &str = "usage: arbeto_languages smalltalk [--rename OLD NEW] [file|-]\n       arbeto_languages turtle [file|-]";
 
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
-    let (sample, parse): (&str, Parser) = match args.next().as_deref() {
-        Some("turtle") => (turtle::SAMPLE, turtle::parse),
-        Some("smalltalk") => (smalltalk::SAMPLE, smalltalk::parse),
-        _ => return Err("usage: arbeto_languages <turtle|smalltalk> [file|-]".into()),
+    let language = args.next().ok_or(USAGE)?;
+    let sample = match language.as_str() {
+        "turtle" => turtle::SAMPLE,
+        "smalltalk" => smalltalk::SAMPLE,
+        _ => return Err(USAGE.into()),
     };
-    let input = match args.next().as_deref() {
+    let mut args = args.peekable();
+    let rename = if language == "smalltalk" && args.next_if(|s| s == "--rename").is_some() {
+        Some((args.next().ok_or(USAGE)?, args.next().ok_or(USAGE)?))
+    } else {
+        None
+    };
+    let file = args.next();
+    if args.next().is_some() {
+        return Err(USAGE.into());
+    }
+    let input = match file.as_deref() {
         None => sample.to_owned(),
         Some("-") => {
             let mut text = String::new();
@@ -28,10 +39,12 @@ fn run() -> Result<(), String> {
         }
         Some(path) => fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?,
     };
-    if args.next().is_some() {
-        return Err("expected a single source file".into());
-    }
-    print!("{}", parse(&input)?);
+    let output = match rename {
+        Some((old, new)) => smalltalk::rename(&input, &old, &new)?,
+        None if language == "smalltalk" => smalltalk::parse(&input)?,
+        None => turtle::parse(&input)?,
+    };
+    print!("{output}");
     Ok(())
 }
 
