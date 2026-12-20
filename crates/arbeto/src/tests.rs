@@ -3326,6 +3326,63 @@ fn explicit_override_required_even_when_the_rule_is_inherited_indirectly() {
 }
 
 #[test]
+fn slots_survive_overrides_and_declarations_follow_their_layer() {
+    let mut g = CompiledGrammar::compose(
+        parse_grammar_source_full(
+            "grammar base
+             rule root = value | other
+             rule value = [a]
+             rule other = [b]
+             end",
+        ),
+        [],
+    )
+    .unwrap();
+    let root = g.effective_rule("root").unwrap().declaration_id;
+    let value = g.rule_id("value").unwrap();
+    let original = g.effective_rule_by_id(value).unwrap().declaration_id;
+
+    g.push_layer(parse_grammar_source_full(
+        "grammar middle extends base
+         rule extra = [x]
+         end",
+    ))
+    .unwrap();
+    let extra = g.rule_id("extra").unwrap();
+    g.push_layer(parse_grammar_source_full(
+        "grammar leaf extends middle
+         rule value := [c]
+         end",
+    ))
+    .unwrap();
+    let current = g.effective_rule_by_id(value).unwrap();
+    let replacement = current.declaration_id;
+    assert_ne!(original, replacement);
+    assert_eq!(g.rule_id("value"), Some(value));
+    assert_eq!(g.effective_rule("root").unwrap().declaration_id, root);
+    assert_eq!(current.overridden.unwrap().owner_depth, 2);
+    assert_eq!(
+        g.declaration(original),
+        Some(current.overridden.unwrap().rule)
+    );
+    assert_eq!(g.declaration(replacement), g.direct_rule("value"));
+    assert!(interpret_region_compiled(&g, "root", "c", 0).is_ok());
+    for entry in g.effective_rules() {
+        assert_eq!(g.effective_rule_by_id(entry.id), Some(entry));
+    }
+
+    assert!(g.pop_layer());
+    assert!(g.declaration(replacement).is_none());
+    assert_eq!(
+        g.effective_rule_by_id(value).unwrap().declaration_id,
+        original
+    );
+    assert!(g.pop_layer());
+    assert!(g.effective_rule_by_id(extra).is_none());
+    assert!(interpret_region_compiled(&g, "root", "a", 0).is_ok());
+}
+
+#[test]
 fn composed_choices_keep_branch_owners_without_implicit_rule_nodes() {
     let base = parse_grammar_source_full(
         "grammar base\nrule token local = [a]\nrule atom = token #first | [b] #second",

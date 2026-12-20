@@ -255,6 +255,23 @@ pub struct OverriddenRule<'a, 'g> {
     pub owner_grammar: Option<&'g str>,
 }
 
+/// A slot in the base-first rule order of one compiled grammar stack.
+///
+/// An override keeps the same slot. A slot can be used with descendants
+/// of its introducing layer, but has no meaning across unrelated stacks
+/// or after popping and replacing that layer. Reacquire it by name there.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct RuleId(usize);
+
+/// An authored declaration in one compiled grammar stack.
+///
+/// Unlike a [`RuleId`], this identifies a particular definition, override
+/// or edit. IDs of earlier declarations survive pushing more layers.
+/// Use [`CompiledGrammar::declaration`] with the same stack. IDs are
+/// positional and can be reused after popping a layer.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct DeclarationId(usize);
+
 /// Read-only descriptor for one effective rule in a [`CompiledGrammar`].
 ///
 /// Combines the resolved [`SourceAuthoredRule`] with its inheritance
@@ -263,6 +280,10 @@ pub struct OverriddenRule<'a, 'g> {
 /// grammar's depth and optional name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EffectiveRule<'a, 'g> {
+    /// Logical slot shared by overrides of this rule.
+    pub id: RuleId,
+    /// Declaration that supplied or last edited the effective body.
+    pub declaration_id: DeclarationId,
     /// Effective rule definition selected by this grammar.
     pub rule: &'a SourceAuthoredRule<'g>,
     /// How this rule was resolved relative to the parent chain.
@@ -446,7 +467,7 @@ pub struct CompiledGrammar<'g> {
     // action references valid. The rule name identifies the declaration.
     layer: NonZeroU32,
     /// Each layer appends a disjoint range of declaration IDs. Overriding a
-    /// slot changes its ID, while inheriting it preserves the author's ID.
+    /// slot changes its declaration ID while preserving its rule ID.
     first_id: usize,
     /// Declared dependency, independent of the previous composition state.
     header: GrammarSourceHeader<'g>,
@@ -474,13 +495,13 @@ pub struct CompiledGrammar<'g> {
 /// cross a rule boundary, so internal cuts cannot commit the outer choice.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum LinkedBody {
-    Choice(Box<[usize]>),
+    Choice(Box<[RuleId]>),
     /// `head (op rhs)*` or `head (op rhs)?`. The grammar selects the
     /// right operand, which may recurse for right-associative operators.
     Infix {
-        head: usize,
-        op: usize,
-        rhs: usize,
+        head: RuleId,
+        op: RuleId,
+        rhs: RuleId,
         repeat: bool,
     },
 }
@@ -710,7 +731,7 @@ impl<'g> CompiledGrammar<'g> {
         }));
         let mut edits = BTreeMap::new();
         for (index, rule) in rules.iter().enumerate() {
-            let Some(position) = parent.slot_index(rule.name) else {
+            let Some(RuleId(position)) = parent.rule_id(rule.name) else {
                 slots.push(RuleSlot::standalone(index, rule, &mut edits));
                 continue;
             };
@@ -772,8 +793,8 @@ impl<'g> CompiledGrammar<'g> {
         }
         let link = |item: &RuleExpression<'_>| {
             let Rule(name) = item else { return None };
-            let index = self.slot_index(name)?;
-            let (target, _) = self.resolve_slot(self.slots[index]);
+            let index = self.rule_id(name)?;
+            let (target, _) = self.resolve_slot(self.slots[index.0]);
             (!target.local).then_some(index)
         };
         match &rule.expression {
@@ -1113,7 +1134,7 @@ impl<'g> CompiledGrammar<'g> {
     /// Looks up a declaration authored directly on this layer.
     #[must_use]
     pub fn direct_rule(&self, name: &str) -> Option<&SourceAuthoredRule<'g>> {
-        let slot = self.slots[self.slot_index(name)?];
+        let slot = self.slots[self.rule_id(name)?.0];
         (slot.depth == 0).then(|| &self.direct[slot.index])
     }
 
@@ -1166,7 +1187,8 @@ impl<'g> CompiledGrammar<'g> {
     pub fn effective_rules(&self) -> Vec<EffectiveRule<'_, 'g>> {
         self.slots
             .iter()
-            .map(|&slot| self.build_effective_rule(self.resolve_slot(slot).0, slot.depth))
+            .enumerate()
+            .map(|(index, &slot)| self.build_effective_rule(RuleId(index), slot))
             .collect()
     }
 
@@ -1174,18 +1196,36 @@ impl<'g> CompiledGrammar<'g> {
     /// owning-grammar provenance.
     #[must_use]
     pub fn effective_rule(&self, name: &str) -> Option<EffectiveRule<'_, 'g>> {
-        let (rule, owner_depth) = self.rule_with_depth(name)?;
-        Some(self.build_effective_rule(rule, owner_depth))
+        self.effective_rule_by_id(self.rule_id(name)?)
     }
 
-    fn build_effective_rule<'a>(
-        &'a self,
-        rule: &'a SourceAuthoredRule<'g>,
-        owner_depth: u32,
-    ) -> EffectiveRule<'a, 'g> {
-        let owner_grammar = self.ancestor(owner_depth).and_then(Self::name);
+    /// Resolves a slot in this stack. Returns `None` for an out-of-range ID.
+    #[must_use]
+    pub fn effective_rule_by_id(&self, id: RuleId) -> Option<EffectiveRule<'_, 'g>> {
+        Some(self.build_effective_rule(id, *self.slots.get(id.0)?))
+    }
+
+    /// Returns the original source declaration, including the selectors of
+    /// a subtraction or the new branches of an extension. For the combined
+    /// body, use [`Self::effective_rule_by_id`].
+    #[must_use]
+    pub fn declaration(&self, id: DeclarationId) -> Option<&SourceAuthoredRule<'g>> {
+        let mut owner = self;
+        while id.0 < owner.first_id {
+            owner = owner.parent()?;
+        }
+        owner.direct.get(id.0 - owner.first_id)
+    }
+
+    fn build_effective_rule(&self, id: RuleId, slot: RuleSlot<'g>) -> EffectiveRule<'_, 'g> {
+        let (rule, owner) = self.resolve_slot(slot);
+        let declaration_id = DeclarationId(owner.first_id + slot.index);
+        let owner_depth = slot.depth;
+        let owner_grammar = owner.name();
         if owner_depth > 0 {
             return EffectiveRule {
+                id,
+                declaration_id,
                 rule,
                 resolution: EffectiveRuleResolution::Inherited,
                 owner_depth,
@@ -1193,14 +1233,13 @@ impl<'g> CompiledGrammar<'g> {
                 overridden: None,
             };
         }
-        let overridden = self.parent.as_deref().and_then(|parent| {
-            let (parent_rule, parent_depth) = parent.rule_with_depth(rule.name)?;
-            let overridden_depth = parent_depth + 1;
-            let overridden_grammar = self.ancestor(overridden_depth).and_then(Self::name);
+        let overridden = self.parent().and_then(|parent| {
+            let previous = parent.slots[parent.rule_id(rule.name)?.0];
+            let (parent_rule, author) = parent.resolve_slot(previous);
             Some(OverriddenRule {
                 rule: parent_rule,
-                owner_depth: overridden_depth,
-                owner_grammar: overridden_grammar,
+                owner_depth: previous.depth + 1,
+                owner_grammar: author.name(),
             })
         });
         let resolution = if overridden.is_some() {
@@ -1209,6 +1248,8 @@ impl<'g> CompiledGrammar<'g> {
             EffectiveRuleResolution::Direct
         };
         EffectiveRule {
+            id,
+            declaration_id,
             rule,
             resolution,
             owner_depth: 0,
@@ -1229,25 +1270,27 @@ impl<'g> CompiledGrammar<'g> {
     ///
     /// [`rule`]: CompiledGrammar::rule
     fn rule_with_depth(&self, name: &str) -> Option<(&SourceAuthoredRule<'g>, u32)> {
-        let slot = self.slots[self.slot_index(name)?];
+        let slot = self.slots[self.rule_id(name)?.0];
         Some((self.resolve_slot(slot).0, slot.depth))
     }
 
-    fn slot_index(&self, name: &str) -> Option<usize> {
+    /// Finds the logical slot for a rule name, including inherited rules.
+    #[must_use]
+    pub fn rule_id(&self, name: &str) -> Option<RuleId> {
         let candidate = self.direct_index[bucket(name, self.direct_index.len())];
         if self
             .slots
             .get(candidate)
             .is_some_and(|slot| slot.name == name)
         {
-            return Some(candidate);
+            return Some(RuleId(candidate));
         }
         let key = name_prefix(name);
         let position = self.sorted_indices.partition_point(|&(prefix, index)| {
             prefix < key || (prefix == key && self.slots[index].name < name)
         });
         let &(_, index) = self.sorted_indices.get(position)?;
-        (self.slots[index].name == name).then_some(index)
+        (self.slots[index].name == name).then_some(RuleId(index))
     }
 
     fn resolve_slot(&self, slot: RuleSlot<'g>) -> (&SourceAuthoredRule<'g>, &Self) {
@@ -1405,13 +1448,8 @@ pub(crate) struct RuleLookup<'a, 'g> {
     trivia_policy: TriviaPolicy<'g>,
 }
 
-/// One declaration in a compiled stack, or an index in the sole rule slice.
-/// The layer belongs to the author, even when reached through a child.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct RuleId(usize);
-
 pub(crate) struct ResolvedRule<'a, 'g> {
-    pub id: RuleId,
+    pub id: DeclarationId,
     pub first: First,
     pub rule: &'a SourceAuthoredRule<'g>,
     pub owner: RuleLookup<'a, 'g>,
@@ -1502,7 +1540,7 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
                 .find(|(_, r)| r.name == name)?;
             return (rule.definition_kind != RuleDefinitionKind::Subtract).then_some(
                 ResolvedRule {
-                    id: RuleId(index),
+                    id: DeclarationId(index),
                     first: First::ANY,
                     rule,
                     owner: self,
@@ -1510,12 +1548,12 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
                 },
             );
         };
-        self.resolve_call(grammar.slot_index(name)?, None)
+        self.resolve_call(grammar.rule_id(name)?, None)
     }
 
     pub(crate) fn resolve_call(
         self,
-        index: usize,
+        RuleId(index): RuleId,
         lookahead: Option<&[u8]>,
     ) -> Option<ResolvedRule<'a, 'g>> {
         let grammar = self.grammar?;
@@ -1525,7 +1563,7 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
         }
         let (rule, owner) = grammar.resolve_slot(slot);
         Some(ResolvedRule {
-            id: RuleId(owner.first_id + slot.index),
+            id: DeclarationId(owner.first_id + slot.index),
             first: slot.first,
             rule,
             owner: owner.lookup(),

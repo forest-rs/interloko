@@ -95,8 +95,8 @@ impl CompiledGrammar<'_> {
             {
                 return First::ANY;
             }
-            self.slot_index(name)
-                .map_or(First::ANY, |slot| self.first(slot, cache, depth + 1))
+            self.rule_id(name)
+                .map_or(First::ANY, |slot| self.first(slot.0, cache, depth + 1))
         });
         cache[index] = Some(first);
         first

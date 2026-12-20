@@ -812,6 +812,40 @@ For ``expr = (expr `+` digit | digit) #sum`` extended with
 ``expr += expr `*` digit #product``, `1+2*3` matches. In `1*2+3` the product
 has already grown, so the group cannot resume to consume `+3`.
 
+### Following a rule through overrides
+
+[`RuleId`](crate::RuleId) identifies a slot. [`DeclarationId`](crate::DeclarationId)
+identifies one definition or edit in the stack. Adding a dialect preserves the
+slots of inherited names, even when their implementations change.
+
+```rust
+use arbeto::{CompiledGrammar, parse_grammar_source_full};
+
+let base = parse_grammar_source_full("
+    grammar base
+    rule digit = [0-9]
+    end
+");
+let mut grammar = CompiledGrammar::compose(base, []).unwrap();
+let digit = grammar.effective_rule("digit").unwrap();
+let (slot, original) = (digit.id, digit.declaration_id);
+
+grammar.push_layer(parse_grammar_source_full("
+    grammar hex extends base
+    rule digit := [0-9A-F]
+    end
+")).unwrap();
+
+let hex = grammar.effective_rule_by_id(slot).unwrap();
+assert_ne!(hex.declaration_id, original);
+assert_eq!(grammar.declaration(original).unwrap().name, "digit");
+```
+
+IDs are local to a stack. Reacquire IDs for layers you pop and replace.
+When migrating code that destructures [`EffectiveRule`], include `id` and
+`declaration_id` or use `..`. Obtain descriptors from the grammar instead
+of constructing them with struct literals.
+
 ### Inspecting a compiled grammar
 
 Inherited rules live in their original layer. [`CompiledGrammar::rules`]

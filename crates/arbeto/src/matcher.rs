@@ -21,8 +21,8 @@ use crate::class::character_class_contains;
 use crate::error::{ExpectedFragment, ParseError};
 use crate::expr::RuleExpression;
 use crate::grammar::{
-    CompiledGrammar, First, LinkedBody, Origin, ResolvedRule, RuleId, RuleLookup, RuleShape,
-    SourceAuthoredRule, TriviaMode, TriviaPolicy,
+    CompiledGrammar, DeclarationId, First, LinkedBody, Origin, ResolvedRule, RuleId, RuleLookup,
+    RuleShape, SourceAuthoredRule, TriviaMode, TriviaPolicy,
 };
 use crate::tree::{Parse, ParseMetrics, ParseReport, RecoveryReport, RuleNode, RuleNodeKind};
 
@@ -618,7 +618,7 @@ impl<K: PartialEq, V> PositionMemo<K, V> {
 /// Rule-memo key within one position of a [`PositionMemo`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct MemoKey {
-    id: RuleId,
+    id: DeclarationId,
     in_trivia: bool,
 }
 
@@ -1228,7 +1228,7 @@ fn interpret_linked(
 
 fn linked_operand(
     context: &mut ParseContext<'_, '_, '_>,
-    index: usize,
+    index: RuleId,
     position: usize,
 ) -> Option<usize> {
     let target = context.root_lookup.resolve_call(index, None)?;
