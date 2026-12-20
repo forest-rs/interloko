@@ -139,14 +139,14 @@ impl<'g> CompiledGrammar<'g> {
         {
             return Some(Reference::Parameter(index));
         }
-        let (name, scope) = match expr {
-            Rule(name) | Apply { rule: name, .. } => {
-                (*name, author.lookup().dispatch(self.lookup(), name).grammar)
-            }
-            Super(name) => (*name, author.parent()),
+        let name = match expr {
+            Rule(name) | Apply { rule: name, .. } | Super(name) => *name,
             _ => return None,
         };
-        let target = scope.and_then(|g| Some((g, g.rule_id(name)?)));
+        let target = super::program::Call::bind(author, expr).and_then(|call| {
+            let (scope, slot) = call.target(self.lookup(), author.lookup())?;
+            Some((scope.grammar?, slot))
+        });
         Some(Reference::Call { name, target })
     }
 

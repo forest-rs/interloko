@@ -37,6 +37,16 @@ pub(crate) fn valid_class(class: &str) -> bool {
     true
 }
 
+pub(crate) fn ascii_mask(class: &str) -> u128 {
+    let mut bits = 0;
+    for b in 0..=127u8 {
+        if character_class_contains(class, char::from(b)) {
+            bits |= 1 << b;
+        }
+    }
+    bits
+}
+
 pub(crate) fn character_class_contains(class: &str, ch: char) -> bool {
     let (negated, body) = match class.strip_prefix('^') {
         Some(rest) => (true, rest),

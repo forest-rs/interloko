@@ -20,9 +20,10 @@ use crate::Span;
 use crate::class::character_class_contains;
 use crate::error::{ExpectedFragment, ParseError};
 use crate::expr::RuleExpression;
+use crate::grammar::program::{Body, Call, Op, Program, Terminal};
 use crate::grammar::{
-    CompiledGrammar, DeclarationId, First, LinkedBody, Origin, ResolvedRule, RuleId, RuleLookup,
-    RuleShape, SourceAuthoredRule, TriviaMode, TriviaPolicy,
+    CompiledGrammar, DeclarationId, First, Origin, ResolvedRule, RuleLookup, RuleShape,
+    SourceAuthoredRule, TriviaMode, TriviaPolicy,
 };
 use crate::tree::{Parse, ParseMetrics, ParseReport, RecoveryReport, RuleNode, RuleNodeKind};
 
@@ -1125,7 +1126,7 @@ fn interpret_rule_definition<'g>(
     position: usize,
     shape: RuleShape,
 ) -> Result<NodeId, ParseFailure<'g>> {
-    let linked = target.linked_body();
+    let program = target.program();
     let ResolvedRule {
         owner: lookup,
         rule,
@@ -1161,9 +1162,9 @@ fn interpret_rule_definition<'g>(
     }
     let children_from = context.arena.pending.len();
     // Diagnostic passes visit the original expressions for full expectations.
-    let matched = if let Some(body) = linked.filter(|_| !context.collect_expected) {
-        let end =
-            interpret_linked(context, body, start).ok_or_else(|| ParseFailure::rejected(start))?;
+    let matched = if let Some((program, body)) = program.filter(|_| !context.collect_expected) {
+        let end = execute_body(context, lookup, program, body, start, raw)
+            .ok_or_else(|| ParseFailure::rejected(start))?;
         ExpressionMatch {
             action_layer: lookup.action_layer(rule),
             ..ExpressionMatch::at(end)
@@ -1185,34 +1186,47 @@ fn interpret_rule_definition<'g>(
         .finish(rule, shape, start, children_from, matched))
 }
 
-/// Follow slot IDs through the entry grammar. The first call starts at
-/// an already normalized position. Subsequent calls must apply the active
-/// callee's trivia policy, which an override may have changed.
-fn interpret_linked(
-    context: &mut ParseContext<'_, '_, '_>,
-    body: &LinkedBody,
+/// Only complete, cut-free bodies reach this path. Rule calls handle
+/// their own cuts. Roll back all emitted children of a losing sequence.
+fn execute_body<'g>(
+    context: &mut ParseContext<'_, 'g, '_>,
+    owner: RuleLookup<'_, 'g>,
+    program: &Program<'g>,
+    body: &Body,
     start: usize,
+    raw: bool,
 ) -> Option<usize> {
-    let mut first = |index| {
-        let input = &context.source.as_bytes()[start..];
-        let target = context.root_lookup.resolve_call(index, Some(input))?;
-        let node = interpret_resolved_rule(context, target, start, RuleUse::Child).ok()?;
-        context.arena.push_child(node);
-        Some(context.node_end(node))
-    };
     let (mut end, op, rhs, repeat) = match *body {
-        LinkedBody::Choice(ref calls) => return calls.iter().copied().find_map(first),
-        LinkedBody::Infix {
+        Body::Choice(ref arms) => {
+            let from = context.arena.pending.len();
+            for arm in program.alternatives(arms.clone()) {
+                let end = arm.iter().try_fold(start, |position, &op| match op {
+                    Op::Match(index) => {
+                        let (terminal, ascii) = program.terminal(index);
+                        match_terminal(context, terminal, ascii, position, raw)
+                            .ok()
+                            .map(|m| m.end)
+                    }
+                    Op::Call(call) => execute_call(context, owner, call, position),
+                });
+                if end.is_some() {
+                    return end;
+                }
+                context.arena.pending.truncate(from);
+            }
+            return None;
+        }
+        Body::Infix {
             head,
             op,
             rhs,
             repeat,
-        } => (first(head)?, op, rhs, repeat),
+        } => (execute_call(context, owner, head, start)?, op, rhs, repeat),
     };
     loop {
         let from = context.arena.pending.len();
-        let next =
-            linked_operand(context, op, end).and_then(|pos| linked_operand(context, rhs, pos));
+        let next = execute_call(context, owner, op, end)
+            .and_then(|pos| execute_call(context, owner, rhs, pos));
         // The pair is one speculative unit. A failed right operand must
         // leave the operator available to a surrounding rule.
         let Some(next) = next.filter(|&n| !repeat || n > end) else {
@@ -1226,19 +1240,25 @@ fn interpret_linked(
     }
 }
 
-fn linked_operand(
-    context: &mut ParseContext<'_, '_, '_>,
-    index: RuleId,
+fn execute_call<'g>(
+    context: &mut ParseContext<'_, 'g, '_>,
+    owner: RuleLookup<'_, 'g>,
+    call: Call,
     position: usize,
 ) -> Option<usize> {
-    let target = context.root_lookup.resolve_call(index, None)?;
-    let start = if target.rule.trivia == TriviaMode::Raw {
-        position
-    } else {
-        context.skip_trivia(position)
-    };
-    if !target.first.allows(&context.source.as_bytes()[start..]) {
-        return None;
+    let (scope, index) = call.target(context.root_lookup, owner)?;
+    let target = scope.resolve_call(index)?;
+    // Predictions in an ancestor do not account for dynamic calls
+    // to overrides introduced by later layers.
+    if scope.memo_scope() == context.root_lookup.memo_scope() {
+        let start = if target.rule.trivia == TriviaMode::Raw {
+            position
+        } else {
+            context.skip_trivia(position)
+        };
+        if !target.first.allows(&context.source.as_bytes()[start..]) {
+            return None;
+        }
     }
     let node = interpret_resolved_rule(context, target, position, RuleUse::Child).ok()?;
     context.arena.push_child(node);
@@ -1499,7 +1519,8 @@ fn match_expression<'g>(
         | RuleExpression::AsciiCaselessLiteral(_)
         | RuleExpression::CharacterClass(_)
         | RuleExpression::UntilLiteral(_) => {
-            interpret_atom(context, lookup, params, expression, position, raw)
+            let terminal = Terminal::from_expression(expression).expect("terminal");
+            match_terminal(context, terminal, None, position, raw)
         }
         RuleExpression::Sequence(items) => {
             interpret_sequence(context, lookup, params, items, position, raw)
@@ -1589,16 +1610,15 @@ fn interpret_reference<'g>(
     }
 }
 
-fn interpret_atom<'g>(
+fn match_terminal<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
-    _lookup: RuleLookup<'_, 'g>,
-    _params: Bindings<'_, 'g>,
-    expression: &RuleExpression<'g>,
+    terminal: Terminal<'g>,
+    ascii: Option<u128>,
     position: usize,
     raw: bool,
 ) -> Result<ExpressionMatch<'g>, ParseFailure<'g>> {
-    match expression {
-        RuleExpression::Literal(value) | RuleExpression::AsciiCaselessLiteral(value) => {
+    match terminal {
+        Terminal::Literal(value) | Terminal::Caseless(value) => {
             let start = if raw {
                 position
             } else {
@@ -1606,7 +1626,7 @@ fn interpret_atom<'g>(
             };
             let rest = &context.source[start..];
             let end = start + value.len();
-            let matched = if matches!(expression, RuleExpression::AsciiCaselessLiteral(_)) {
+            let matched = if matches!(terminal, Terminal::Caseless(_)) {
                 rest.get(..value.len())
                     .is_some_and(|prefix| prefix.eq_ignore_ascii_case(value))
             } else {
@@ -1624,12 +1644,15 @@ fn interpret_atom<'g>(
                 .push_leaf(RuleNodeKind::Literal { value }, start, end);
             Ok(ExpressionMatch::at(end))
         }
-        RuleExpression::CharacterClass(value) => {
+        Terminal::Class(value) => {
             let start = position;
             let matched_ch = context.source[start..]
                 .chars()
                 .next()
-                .filter(|ch| character_class_contains(value, *ch));
+                .filter(|ch| match ascii {
+                    Some(mask) if ch.is_ascii() => mask & (1 << (*ch as u8)) != 0,
+                    _ => character_class_contains(value, *ch),
+                });
             let Some(ch) = matched_ch else {
                 return Err(context.expected_at_source(
                     start,
@@ -1643,7 +1666,7 @@ fn interpret_atom<'g>(
                 .push_leaf(RuleNodeKind::CharacterClass { value }, start, end);
             Ok(ExpressionMatch::at(end))
         }
-        RuleExpression::UntilLiteral(value) => {
+        Terminal::Until(value) => {
             let start = position;
             let relative_end = context.source[start..]
                 .match_indices(value)
@@ -1659,7 +1682,6 @@ fn interpret_atom<'g>(
             );
             Ok(ExpressionMatch::at(relative_end))
         }
-        _ => unreachable!("expression dispatched to the matching interpreter"),
     }
 }
 

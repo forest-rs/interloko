@@ -27,15 +27,7 @@ impl First {
                 // Over-accept case variants. The actual literal still checks case.
                 Self(1 << b.to_ascii_lowercase() | 1 << b.to_ascii_uppercase())
             }
-            CharacterClass(class) => {
-                let mut bits = 0;
-                for b in 0..=127u8 {
-                    if crate::class::character_class_contains(class, char::from(b)) {
-                        bits |= 1 << b;
-                    }
-                }
-                Self(bits)
-            }
+            CharacterClass(class) => Self(crate::class::ascii_mask(class)),
             Rule(name) => call(name),
             Sequence(items) => items
                 .iter()

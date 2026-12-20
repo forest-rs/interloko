@@ -10,7 +10,9 @@ mod analysis;
 mod composition;
 mod consumption;
 mod first;
+pub(crate) mod program;
 pub(crate) use first::First;
+use program::Program;
 
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
@@ -494,9 +496,8 @@ pub struct CompiledGrammar<'g> {
     direct: Declarations<'g>,
     /// Effective rules keep their position when a stronger layer replaces them.
     slots: Vec<RuleSlot<'g>>,
-    /// Calls resolved to slots, indexed by declaration. Descendants can
-    /// reuse the same links because overrides keep the original slot.
-    linked: Vec<Option<LinkedBody>>,
+    /// Immutable operations for this layer, indexed by direct declaration.
+    program: Program<'g>,
     /// Name prefixes and slot indices, sorted by full name then slot index.
     sorted_indices: Vec<(u64, usize)>,
     /// One candidate per bucket. Collisions use the sorted name index.
@@ -508,21 +509,6 @@ pub struct CompiledGrammar<'g> {
     edits: BTreeMap<&'g str, Edit<'g>>,
     /// Grammar-wide policy for skipping trivia in non-`raw` rules.
     trivia_policy: TriviaPolicy<'g>,
-}
-
-/// Common patterns made entirely of ordinary rule calls. Calls still
-/// cross a rule boundary, so internal cuts cannot commit the outer choice.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum LinkedBody {
-    Choice(Box<[RuleId]>),
-    /// `head (op rhs)*` or `head (op rhs)?`. The grammar selects the
-    /// right operand, which may recurse for right-associative operators.
-    Infix {
-        head: RuleId,
-        op: RuleId,
-        rhs: RuleId,
-        repeat: bool,
-    },
 }
 
 /// Index into the owning grammar's declarations. Inheriting a rule copies
@@ -678,7 +664,7 @@ impl<'g> CompiledGrammar<'g> {
             direct: rules,
             sorted_indices: sorted_indices(&slots),
             direct_index: direct_index(&slots),
-            linked: Vec::new(),
+            program: Program::default(),
             slots,
             parent: None,
             edits,
@@ -780,7 +766,7 @@ impl<'g> CompiledGrammar<'g> {
             direct: rules,
             sorted_indices: sorted_indices(&slots),
             direct_index: direct_index(&slots),
-            linked: Vec::new(),
+            program: Program::default(),
             slots,
             parent: None,
             edits,
@@ -793,57 +779,7 @@ impl<'g> CompiledGrammar<'g> {
 
     fn link_rules(&mut self) {
         self.compute_first_sets();
-        self.linked = self
-            .direct
-            .iter()
-            .map(|rule| self.link_body(rule))
-            .collect();
-    }
-
-    fn link_body(&self, rule: &SourceAuthoredRule<'g>) -> Option<LinkedBody> {
-        use RuleExpression::*;
-        // Preserve parameter substitution, edited branch origins, and raw
-        // rules that call helpers with their own trivia policies.
-        if !rule.params.is_empty()
-            || self.edits.contains_key(rule.name)
-            || rule.trivia == TriviaMode::Raw
-        {
-            return None;
-        }
-        let link = |item: &RuleExpression<'_>| {
-            let Rule(name) = item else { return None };
-            let index = self.rule_id(name)?;
-            let (target, _) = self.resolve_slot(self.slots[index.0]);
-            (!target.local).then_some(index)
-        };
-        match &rule.expression {
-            Choice(items) => Some(LinkedBody::Choice(
-                items.iter().map(link).collect::<Option<_>>()?,
-            )),
-            Sequence(items) => {
-                let [head, rest] = items.as_slice() else {
-                    return None;
-                };
-                let (tail, repeat) = match rest {
-                    ZeroOrMore(inner) => (inner, true),
-                    Optional(inner) => (inner, false),
-                    _ => return None,
-                };
-                let Sequence(pair) = tail.as_ref() else {
-                    return None;
-                };
-                let [op, rhs] = pair.as_slice() else {
-                    return None;
-                };
-                Some(LinkedBody::Infix {
-                    head: link(head)?,
-                    op: link(op)?,
-                    rhs: link(rhs)?,
-                    repeat,
-                })
-            }
-            _ => None,
-        }
+        self.program = Program::compile(self);
     }
 
     /// Strict variant of [`compile_with_parent`] that runs [`validate`] on the
@@ -1493,9 +1429,12 @@ pub(crate) struct ResolvedRule<'a, 'g> {
 }
 
 impl<'a, 'g> ResolvedRule<'a, 'g> {
-    pub(crate) fn linked_body(&self) -> Option<&'a LinkedBody> {
+    pub(crate) fn program(&self) -> Option<(&'a Program<'g>, &'a program::Body)> {
         let owner = self.owner.grammar?;
-        owner.linked[self.id.0 - owner.first_id].as_ref()
+        Some((
+            &owner.program,
+            owner.program.body(self.id.0 - owner.first_id)?,
+        ))
     }
 }
 
@@ -1584,19 +1523,12 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
                 },
             );
         };
-        self.resolve_call(grammar.rule_id(name)?, None)
+        self.resolve_call(grammar.rule_id(name)?)
     }
 
-    pub(crate) fn resolve_call(
-        self,
-        RuleId(index): RuleId,
-        lookahead: Option<&[u8]>,
-    ) -> Option<ResolvedRule<'a, 'g>> {
+    pub(crate) fn resolve_call(self, RuleId(index): RuleId) -> Option<ResolvedRule<'a, 'g>> {
         let grammar = self.grammar?;
         let slot = grammar.slots[index];
-        if lookahead.is_some_and(|input| !slot.first.allows(input)) {
-            return None;
-        }
         let (rule, owner) = grammar.resolve_slot(slot);
         Some(ResolvedRule {
             id: DeclarationId(owner.first_id + slot.index),
