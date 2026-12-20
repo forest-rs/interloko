@@ -779,7 +779,7 @@ impl<'g> CompiledGrammar<'g> {
 
     fn link_rules(&mut self) {
         self.compute_first_sets();
-        self.program = Program::compile(self);
+        self.program = Program::compile(self.lookup());
     }
 
     /// Strict variant of [`compile_with_parent`] that runs [`validate`] on the
@@ -1378,6 +1378,7 @@ impl<'g> CompiledGrammar<'g> {
         RuleLookup {
             rules: &self.direct,
             grammar: Some(self),
+            program: Some(&self.program),
             trivia_policy: self.trivia_policy,
         }
     }
@@ -1416,6 +1417,8 @@ pub(crate) struct RuleLookup<'a, 'g> {
     /// lookups built from raw rule slices, which do not support
     /// inheritance (`Super`) since there is no parent chain.
     grammar: Option<&'a CompiledGrammar<'g>>,
+    /// Compiled once per layer or temporarily for slice entry points.
+    program: Option<&'a Program<'g>>,
     /// Active trivia-skipping policy for this grammar.
     trivia_policy: TriviaPolicy<'g>,
 }
@@ -1430,11 +1433,9 @@ pub(crate) struct ResolvedRule<'a, 'g> {
 
 impl<'a, 'g> ResolvedRule<'a, 'g> {
     pub(crate) fn program(&self) -> Option<(&'a Program<'g>, &'a program::Body)> {
-        let owner = self.owner.grammar?;
-        Some((
-            &owner.program,
-            owner.program.body(self.id.0 - owner.first_id)?,
-        ))
+        let program = self.owner.program?;
+        let first = self.owner.grammar.map_or(0, |g| g.first_id);
+        Some((program, program.body(self.id.0 - first)?))
     }
 }
 
@@ -1443,7 +1444,15 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
         Self {
             rules,
             grammar: None,
+            program: None,
             trivia_policy: default_trivia_policy_for_rules(rules),
+        }
+    }
+
+    pub(crate) fn with_program(self, program: &'a Program<'g>) -> Self {
+        Self {
+            program: Some(program),
+            ..self
         }
     }
 
@@ -1508,15 +1517,24 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
         }
     }
 
-    /// Looks up the body, authoring scope and compiled left-recursion flag.
-    /// Slice lookups defer the scan until a memo miss needs the body.
-    pub(crate) fn resolve_rule(self, name: &str) -> Option<ResolvedRule<'a, 'g>> {
-        let Some(grammar) = self.grammar else {
-            let (index, rule) = self
+    fn rule_id(self, name: &str) -> Option<RuleId> {
+        match self.grammar {
+            Some(g) => g.rule_id(name),
+            None => self
                 .rules
                 .iter()
-                .enumerate()
-                .find(|(_, r)| r.name == name)?;
+                .position(|rule| rule.name == name)
+                .map(RuleId),
+        }
+    }
+
+    pub(crate) fn resolve_rule(self, name: &str) -> Option<ResolvedRule<'a, 'g>> {
+        self.resolve_call(self.rule_id(name)?)
+    }
+
+    pub(crate) fn resolve_call(self, RuleId(index): RuleId) -> Option<ResolvedRule<'a, 'g>> {
+        let Some(grammar) = self.grammar else {
+            let rule = &self.rules[index];
             return (rule.definition_kind != RuleDefinitionKind::Subtract).then_some(
                 ResolvedRule {
                     id: DeclarationId(index),
@@ -1527,11 +1545,6 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
                 },
             );
         };
-        self.resolve_call(grammar.rule_id(name)?)
-    }
-
-    pub(crate) fn resolve_call(self, RuleId(index): RuleId) -> Option<ResolvedRule<'a, 'g>> {
-        let grammar = self.grammar?;
         let slot = grammar.slots[index];
         let (rule, owner) = grammar.resolve_slot(slot);
         Some(ResolvedRule {

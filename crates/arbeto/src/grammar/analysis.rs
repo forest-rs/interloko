@@ -143,7 +143,7 @@ impl<'g> CompiledGrammar<'g> {
             Rule(name) | Apply { rule: name, .. } | Super(name) => *name,
             _ => return None,
         };
-        let target = super::program::Call::bind(author, expr).and_then(|call| {
+        let target = super::program::Call::bind(author.lookup(), expr).and_then(|call| {
             let (scope, slot) = call.target(self.lookup(), author.lookup())?;
             Some((scope.grammar?, slot))
         });

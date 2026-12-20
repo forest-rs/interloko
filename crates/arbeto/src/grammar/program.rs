@@ -5,7 +5,7 @@
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::ops::Range;
 
-use super::{CompiledGrammar, Origin, RuleExpression, RuleId, RuleLookup};
+use super::{Origin, RuleExpression, RuleId, RuleLookup};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Program<'g> {
@@ -27,6 +27,10 @@ pub(crate) enum Op<'g> {
     Bind(&'g str),
     Match(usize),
     Call(Call),
+    /// An unresolved reference in unchecked input fails only its own path.
+    Missing(&'g str),
+    /// No rule call is made when the enclosing operand cannot be resolved.
+    MissingOperand(&'g str),
     /// Start accumulating expectations for an ordered choice.
     Choice,
     /// Save input and pending children for an operand.
@@ -112,23 +116,19 @@ impl Scope {
 }
 
 impl<'g> Program<'g> {
-    pub(super) fn compile(grammar: &CompiledGrammar<'g>) -> Self {
+    pub(crate) fn compile(grammar: RuleLookup<'_, 'g>) -> Self {
         let mut program = Self::default();
         let mut pool = BTreeMap::new();
-        for direct in grammar.direct.iter() {
-            let rule = grammar.effective_body(direct);
+        for direct in grammar.rules.iter() {
+            let rule = grammar.grammar.map_or(direct, |g| g.effective_body(direct));
             let start = program.code.len();
             let terminals = program.terminals.len();
             let body = if rule.params.is_empty()
                 && !crate::matcher::has_direct_left_recursion(rule)
                 && match &rule.expression {
-                    RuleExpression::Choice(items) => program.lower_choice(
-                        grammar,
-                        items,
-                        &mut pool,
-                        true,
-                        grammar.origins(rule.name),
-                    ),
+                    RuleExpression::Choice(items) => {
+                        program.lower_choice(grammar, items, &mut pool, true, grammar.origins(rule))
+                    }
                     expr => program.lower(grammar, expr, &mut pool, Scope::RULE),
                 }
                 .is_some()
@@ -161,7 +161,7 @@ impl<'g> Program<'g> {
 
     fn lower_choice(
         &mut self,
-        grammar: &CompiledGrammar<'g>,
+        grammar: RuleLookup<'_, 'g>,
         items: &[RuleExpression<'g>],
         pool: &mut BTreeMap<Terminal<'g>, usize>,
         forward_label: bool,
@@ -181,7 +181,7 @@ impl<'g> Program<'g> {
             // retry selects its own author relative to the same rule owner.
             let author = if let Some(&origin) = origins.get(index) {
                 self.code.push(Op::Branch(origin));
-                grammar.ancestor(origin.depth)?
+                grammar.author(origin)
             } else {
                 grammar
             };
@@ -205,14 +205,17 @@ impl<'g> Program<'g> {
 
     fn lower(
         &mut self,
-        grammar: &CompiledGrammar<'g>,
+        grammar: RuleLookup<'_, 'g>,
         expr: &RuleExpression<'g>,
         pool: &mut BTreeMap<Terminal<'g>, usize>,
         scope: Scope,
     ) -> Option<()> {
         use RuleExpression::*;
         match expr {
-            Rule(_) | Super(_) => self.code.push(Op::Call(Call::bind(grammar, expr)?)),
+            Super(name) if grammar.parent().is_none() => self.code.push(Op::MissingOperand(name)),
+            Rule(name) | Super(name) => self
+                .code
+                .push(Call::bind(grammar, expr).map_or(Op::Missing(name), Op::Call)),
             Sequence(items) => {
                 for item in items {
                     self.lower(grammar, item, pool, scope.without_label())?;
@@ -292,12 +295,12 @@ impl<'g> Program<'g> {
 }
 
 impl Call {
-    pub(super) fn bind(author: &CompiledGrammar<'_>, expr: &RuleExpression<'_>) -> Option<Self> {
+    pub(super) fn bind(author: RuleLookup<'_, '_>, expr: &RuleExpression<'_>) -> Option<Self> {
         use RuleExpression::{Apply, Rule, Super};
         match expr {
             Rule(name) | Apply { rule: name, .. } => {
                 let id = author.rule_id(name)?;
-                let (target, _) = author.resolve_slot(author.slots[id.0]);
+                let target = author.resolve_call(id)?.rule;
                 Some(if target.local {
                     Self::Local(id)
                 } else {
@@ -325,6 +328,7 @@ impl Call {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CompiledGrammar;
     use crate::{inspect_region_lossless, parse_grammar_source_full as source};
 
     fn compare(g: &CompiledGrammar<'_>, name: &str, inputs: &[&str]) {
@@ -667,19 +671,41 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_lowering_does_not_retain_or_reuse_private_terminals() {
+    fn missing_rules_and_missing_operands_use_different_trivia_scopes() {
+        let g = CompiledGrammar::compile(crate::parse_grammar_source(
+            "rule call raw = [a] missing
+             rule parent raw = [a] super.missing
+             rule application raw = [a] missing<[b]>",
+        ));
+        // A call starts a new rule scope. A missing parent or application
+        // fails in the raw caller, before any rule was entered.
+        for (rule, start) in [("call", 9), ("parent", 8), ("application", 8)] {
+            let err = crate::interpret_region_compiled(&g, rule, "a b", 7).unwrap_err();
+            assert_eq!(err.span, crate::Span::new(start, 10), "{rule}");
+        }
+    }
+
+    #[test]
+    fn unchecked_missing_calls_fail_only_the_path_that_uses_them() {
         // Unchecked compilation permits an unresolved call after a terminal.
         let g = CompiledGrammar::compile(crate::parse_grammar_source(
             "grammar fallback
-                 rule broken = [a] missing
+                 rule broken = [a] missing | [a] [c]
                  rule root = [c] | [a]
                  end",
         ));
         let p = &g.program;
-        assert!(p.body(0).is_none());
+        assert!(p.body(0).is_some());
         assert!(p.body(1).is_some());
         assert_eq!(p.terminals.len(), 2);
-        compare(&g, "root", &["a", "b", "c"]);
+        assert!(crate::interpret_region_compiled(&g, "broken", "ac", 0).is_ok());
+        let error = crate::interpret_region_compiled(&g, "broken", "a", 0).unwrap_err();
+        assert!(
+            error
+                .expected
+                .contains(&crate::ExpectedFragment::Rule("missing"))
+        );
+        compare(&g, "broken", &["a", "ac", "c"]);
     }
 
     #[test]

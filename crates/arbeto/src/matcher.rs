@@ -460,6 +460,11 @@ impl<'a, 'g, 's> ParseContext<'a, 'g, 's> {
         current
     }
 
+    fn missing_rule(&mut self, name: &'g str, position: usize) -> ParseFailure<'g> {
+        self.metrics.rule_attempts = self.metrics.rule_attempts.saturating_add(1);
+        self.expected_at_source(position, ExpectedFragment::Rule(name), self.in_trivia())
+    }
+
     fn expected_at_source(
         &mut self,
         position: usize,
@@ -667,8 +672,8 @@ struct ApplyMemoKey<'g> {
 /// parse an embedded region while preserving outer source coordinates.
 ///
 /// Use [`interpret_region_compiled`] with a pre-built [`CompiledGrammar`] for
-/// repeated calls against the same rules; this slice-taking entry point falls
-/// back to a linear name lookup.
+/// repeated calls against the same rules. This slice entry point builds a
+/// temporary program for each call.
 pub fn interpret_region<'g, 's>(
     rules: &[SourceAuthoredRule<'g>],
     root_rule: &'g str,
@@ -680,9 +685,7 @@ pub fn interpret_region<'g, 's>(
 
 /// Same as [`interpret_region`] but accepts a pre-built [`CompiledGrammar`].
 ///
-/// Lookups use the compiled name index (binary search) instead of the linear
-/// scan used by the slice-taking entry point. Behavior is otherwise
-/// identical.
+/// Reuses the grammar's program and name index across calls.
 pub fn interpret_region_compiled<'g, 's>(
     grammar: &CompiledGrammar<'g>,
     root_rule: &'g str,
@@ -705,8 +708,10 @@ pub fn inspect_region<'g, 's>(
     source: &'s str,
     source_offset: usize,
 ) -> ParseReport<'g, 's> {
+    let lookup = RuleLookup::from_slice(rules);
+    let program = Program::compile(lookup);
     inspect_region_with(
-        &mut ParseStorage::new().start(source, source_offset, RuleLookup::from_slice(rules)),
+        &mut ParseStorage::new().start(source, source_offset, lookup.with_program(&program)),
         root_rule,
     )
 }
@@ -977,6 +982,8 @@ pub fn interpret_rule_error<'g>(
     source_offset: usize,
 ) -> ParseError<'g> {
     let lookup = RuleLookup::from_slice(rules);
+    let program = Program::compile(lookup);
+    let lookup = lookup.with_program(&program);
     interpret_rule_error_with(lookup, lookup, rule_name, source, position, source_offset)
 }
 
@@ -1048,9 +1055,7 @@ fn interpret_rule<'g>(
     usage: RuleUse,
 ) -> Result<NodeId, ParseFailure<'g>> {
     let Some(target) = lookup.resolve_rule(name) else {
-        context.metrics.rule_attempts = context.metrics.rule_attempts.saturating_add(1);
-        let in_trivia = context.in_trivia();
-        return Err(context.expected_at_source(position, ExpectedFragment::Rule(name), in_trivia));
+        return Err(context.missing_rule(name, position));
     };
     call_rule(context, lookup, target, position, usage)
 }
@@ -1244,6 +1249,10 @@ fn execute_body<'g>(
                 author = owner.author(origin);
                 action_layer = origin.action_layer;
                 continue;
+            }
+            Op::Missing(name) => Err(context.missing_rule(name, pos)),
+            Op::MissingOperand(name) => {
+                Err(context.expected_at_source(pos, ExpectedFragment::Rule(name), raw))
             }
             Op::Call(call) => execute_call(context, author, call, pos, raw),
             Op::Label(name) => {
