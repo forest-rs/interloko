@@ -28,7 +28,7 @@ pub use grammar::{
     TriviaPolicy,
 };
 pub use matcher::{
-    Parser, SyntaxCursor, SyntaxElement, SyntaxEvent, SyntaxTree, inspect_region,
+    Parser, SyntaxCursor, SyntaxElement, SyntaxEvent, SyntaxSnapshot, SyntaxTree, inspect_region,
     inspect_region_compiled, interpret_region, interpret_region_compiled,
     interpret_region_recovering, interpret_rule_error, interpret_rule_error_compiled,
     visit_region_lossless,

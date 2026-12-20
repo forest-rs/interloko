@@ -9,7 +9,7 @@ mod parser;
 mod syntax;
 pub use events::{SyntaxElement, SyntaxEvent, visit_region_lossless};
 pub use parser::Parser;
-pub use syntax::{SyntaxCursor, SyntaxTree};
+pub use syntax::{SyntaxCursor, SyntaxSnapshot, SyntaxTree};
 
 use alloc::vec;
 use alloc::vec::Vec;

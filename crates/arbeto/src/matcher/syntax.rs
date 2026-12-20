@@ -1,13 +1,14 @@
 //! Retain a region in preorder. Child widths partition the parent's text,
 //! and subtree lengths let a cursor skip descendants in constant time.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::{ParseContext, SyntaxElement, SyntaxEvent, events, match_region};
 use crate::tree::Selector;
 use crate::{CompiledGrammar, GrammarAction, ParseError, ParseMetrics, RuleNodeKind, Span};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Entry<'g> {
     kind: RuleNodeKind<'g>,
     origin: Option<crate::AlternativeId>,
@@ -36,7 +37,42 @@ pub struct SyntaxTree<'g, 's> {
     pub metrics: ParseMetrics,
 }
 
+/// A syntax index and its source, retained independently of the input buffer.
+///
+/// [`SyntaxTree::into_snapshot`] transfers the index and copies the source
+/// once. Grammar names still borrow the grammar source. Diagnostics and
+/// parser counters belong to the parse and are not part of the snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyntaxSnapshot<'g> {
+    entries: Vec<Entry<'g>>,
+    source: String,
+    offset: usize,
+}
+
+impl<'g> SyntaxSnapshot<'g> {
+    /// Visit the entire region, including trivia and any unparsed bytes.
+    #[must_use]
+    pub fn root(&self) -> SyntaxCursor<'_, 'g, '_> {
+        SyntaxCursor {
+            entries: &self.entries,
+            text: &self.source,
+            offset: self.offset,
+        }
+    }
+}
+
 impl<'g, 's> SyntaxTree<'g, 's> {
+    /// Keep the syntax after the input buffer goes away. This consumes
+    /// the tree and discards its diagnostics and work counters.
+    #[must_use]
+    pub fn into_snapshot(self) -> SyntaxSnapshot<'g> {
+        SyntaxSnapshot {
+            entries: self.entries,
+            source: String::from(self.source),
+            offset: self.offset,
+        }
+    }
+
     /// Require an error-free tree, returning the first diagnostic on failure.
     /// Keep the tree instead to inspect all errors and any partial syntax.
     pub fn into_result(self) -> Result<Self, ParseError<'g>> {
@@ -421,6 +457,23 @@ impl<'g> Builder<'g> {
 mod tests {
     use super::*;
     use crate::{CompiledGrammar, parse_grammar_source};
+
+    #[test]
+    fn snapshot_keeps_the_index_after_the_input_is_dropped() {
+        let g = CompiledGrammar::compile(parse_grammar_source("rule root = [λ]"));
+        let snapshot = {
+            let input = String::from(" λ ?");
+            let tree = g.parser().parse_syntax("root", &input, 12);
+            let entries = tree.entries.as_ptr();
+            let snapshot = tree.into_snapshot();
+            assert_eq!(snapshot.entries.as_ptr(), entries);
+            snapshot
+        };
+        let root = snapshot.root();
+        assert_eq!(root.text(), " λ ?");
+        assert_eq!(root.find_rule("root").unwrap().span(), Span::new(13, 15));
+        assert_eq!(root.path_to_offset(16).last().unwrap().text(), "?");
+    }
 
     #[test]
     fn relocation_preserves_trivia_empty_siblings_and_damaged_regions() {
