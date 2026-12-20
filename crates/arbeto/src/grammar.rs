@@ -433,8 +433,9 @@ impl<'g> SourceAuthoredRule<'g> {
 /// `*_compiled` matching entry points ([`interpret_region_compiled`](crate::interpret_region_compiled),
 /// [`inspect_region_compiled`](crate::inspect_region_compiled), [`interpret_rule_error_compiled`](crate::interpret_rule_error_compiled)) use that
 /// index for O(log n) name lookup. Each declaration gets a dense ID for
-/// memoization. Plain choices between ordinary rules can call slots directly.
-/// An inherited choice sees the current implementation of each slot.
+/// memoization. Plain choices and sequences like `term (op term)*` can
+/// call rule slots directly. Inherited calls see the current implementation
+/// of each slot.
 ///
 /// Build once per grammar and reuse across many parses. Composition can
 /// borrow parsed sources or take ownership of them. Each layer owns its
@@ -453,9 +454,9 @@ pub struct CompiledGrammar<'g> {
     direct: Declarations<'g>,
     /// Effective rules keep their position when a stronger layer replaces them.
     slots: Vec<RuleSlot<'g>>,
-    /// Direct choices of ordinary calls, indexed by declaration. Slots stay
-    /// stable through overrides, so descendants can reuse the same links.
-    choices: Vec<Box<[usize]>>,
+    /// Calls resolved to slots, indexed by declaration. Descendants can
+    /// reuse the same links because overrides keep the original slot.
+    linked: Vec<Option<LinkedBody>>,
     /// Name prefixes and slot indices, sorted by full name then slot index.
     sorted_indices: Vec<(u64, usize)>,
     /// One candidate per bucket. Collisions use the sorted name index.
@@ -467,6 +468,21 @@ pub struct CompiledGrammar<'g> {
     edits: BTreeMap<&'g str, Edit<'g>>,
     /// Grammar-wide policy for skipping trivia in non-`raw` rules.
     trivia_policy: TriviaPolicy<'g>,
+}
+
+/// Common patterns made entirely of ordinary rule calls. Calls still
+/// cross a rule boundary, so internal cuts cannot commit the outer choice.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum LinkedBody {
+    Choice(Box<[usize]>),
+    /// `head (op rhs)*` or `head (op rhs)?`. The grammar selects the
+    /// right operand, which may recurse for right-associative operators.
+    Infix {
+        head: usize,
+        op: usize,
+        rhs: usize,
+        repeat: bool,
+    },
 }
 
 /// Index into the owning grammar's declarations. Inheriting a rule copies
@@ -622,7 +638,7 @@ impl<'g> CompiledGrammar<'g> {
             direct: rules,
             sorted_indices: sorted_indices(&slots),
             direct_index: direct_index(&slots),
-            choices: Vec::new(),
+            linked: Vec::new(),
             slots,
             parent: None,
             edits,
@@ -724,7 +740,7 @@ impl<'g> CompiledGrammar<'g> {
             direct: rules,
             sorted_indices: sorted_indices(&slots),
             direct_index: direct_index(&slots),
-            choices: Vec::new(),
+            linked: Vec::new(),
             slots,
             parent: None,
             edits,
@@ -737,36 +753,57 @@ impl<'g> CompiledGrammar<'g> {
 
     fn link_rules(&mut self) {
         self.compute_first_sets();
-        self.choices = self
+        self.linked = self
             .direct
             .iter()
-            .map(|rule| self.link_choice(rule).unwrap_or_default())
+            .map(|rule| self.link_body(rule))
             .collect();
     }
 
-    fn link_choice(&self, rule: &SourceAuthoredRule<'g>) -> Option<Box<[usize]>> {
-        // Edited choices have per-branch origins, and raw choices can
-        // dispatch to rules with different trivia policies.
+    fn link_body(&self, rule: &SourceAuthoredRule<'g>) -> Option<LinkedBody> {
+        use RuleExpression::*;
+        // Preserve parameter substitution, edited branch origins, and raw
+        // rules that call helpers with their own trivia policies.
         if !rule.params.is_empty()
             || self.edits.contains_key(rule.name)
             || rule.trivia == TriviaMode::Raw
         {
             return None;
         }
-        let RuleExpression::Choice(items) = &rule.expression else {
-            return None;
+        let link = |item: &RuleExpression<'_>| {
+            let Rule(name) = item else { return None };
+            let index = self.slot_index(name)?;
+            let (target, _) = self.resolve_slot(self.slots[index]);
+            (!target.local).then_some(index)
         };
-        items
-            .iter()
-            .map(|item| {
-                let RuleExpression::Rule(name) = item else {
+        match &rule.expression {
+            Choice(items) => Some(LinkedBody::Choice(
+                items.iter().map(link).collect::<Option<_>>()?,
+            )),
+            Sequence(items) => {
+                let [head, rest] = items.as_slice() else {
                     return None;
                 };
-                let index = self.slot_index(name)?;
-                let (target, _) = self.resolve_slot(self.slots[index]);
-                (!target.local).then_some(index)
-            })
-            .collect()
+                let (tail, repeat) = match rest {
+                    ZeroOrMore(inner) => (inner, true),
+                    Optional(inner) => (inner, false),
+                    _ => return None,
+                };
+                let Sequence(pair) = tail.as_ref() else {
+                    return None;
+                };
+                let [op, rhs] = pair.as_slice() else {
+                    return None;
+                };
+                Some(LinkedBody::Infix {
+                    head: link(head)?,
+                    op: link(op)?,
+                    rhs: link(rhs)?,
+                    repeat,
+                })
+            }
+            _ => None,
+        }
     }
 
     /// Strict variant of [`compile_with_parent`] that runs [`validate`] on the
@@ -1382,10 +1419,9 @@ pub(crate) struct ResolvedRule<'a, 'g> {
 }
 
 impl<'a, 'g> ResolvedRule<'a, 'g> {
-    pub(crate) fn linked_choice(&self) -> &'a [usize] {
-        self.owner
-            .grammar
-            .map_or(&[], |owner| &owner.choices[self.id.0 - owner.first_id])
+    pub(crate) fn linked_body(&self) -> Option<&'a LinkedBody> {
+        let owner = self.owner.grammar?;
+        owner.linked[self.id.0 - owner.first_id].as_ref()
     }
 }
 
