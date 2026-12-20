@@ -17,12 +17,29 @@ use arbeto::{
 use ast::{Ast, Kind, NodeId};
 
 const SAMPLE: &str = include_str!("../sample.moo");
-const USAGE: &str = "usage: arbeto_moo [--ast|--round-trip|--textdump] [file|-]";
+const USAGE: &str =
+    "usage: arbeto_moo [--moor|--toaststunt] [--ast|--round-trip|--textdump] [file|-]";
 
 fn grammar() -> CompiledGrammar<'static> {
+    dialect(None)
+}
+
+fn dialect(name: Option<&str>) -> CompiledGrammar<'static> {
+    let layers: &[&str] = match name {
+        Some("--moor") => &[
+            include_str!("../maps.grammar"),
+            include_str!("../moor.grammar"),
+        ],
+        Some("--toaststunt") => &[
+            include_str!("../maps.grammar"),
+            include_str!("../toaststunt.grammar"),
+        ],
+        None => &[],
+        _ => unreachable!(),
+    };
     CompiledGrammar::compose(
         parse_grammar_source_full(include_str!("../verb.grammar")),
-        [],
+        layers.iter().map(|s| parse_grammar_source_full(s)),
     )
     .expect("valid verb grammar")
 }
@@ -141,9 +158,10 @@ impl<'s> Verb<'s> {
 
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1).peekable();
+    let tag = args.next_if(|a| matches!(a.as_str(), "--moor" | "--toaststunt"));
     let mode = args.next_if(|arg| arg.starts_with("--"));
     let path = args.next();
-    if args.next().is_some() {
+    if args.next().is_some() || (tag.is_some() && mode.as_deref() == Some("--textdump")) {
         return Err(USAGE.into());
     }
     let source = match path.as_deref() {
@@ -163,7 +181,7 @@ fn run() -> Result<(), String> {
             print!("{}", verb.references());
         });
     }
-    let verb = Verb::parse(&grammar(), &source, 0)?;
+    let verb = Verb::parse(&dialect(tag.as_deref()), &source, 0)?;
     let result = match mode.as_deref() {
         None => verb.references(),
         Some("--ast") => verb.dump(),
