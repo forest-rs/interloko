@@ -4045,3 +4045,28 @@ fn lossless_keeps_empty_regions_raw_tokens_and_failed_input() {
         );
     }
 }
+
+#[test]
+fn ascii_caseless_literals_preserve_spelling_and_use_explicit_boundaries() {
+    let expr = parse_rule_expression("i`a | π`");
+    assert_eq!(expr, RuleExpression::ascii_caseless_literal("a | π"));
+    assert_eq!(alloc::format!("{expr}"), "i`a | π`");
+    let g = CompiledGrammar::compile(parse_grammar_source(
+        "rule word = i`return` ![A-Za-z_0-9] `-`? [0-9]\nrule raw raw = i`a | π`\nrule exact = `if`",
+    ));
+    let input = "  ReTuRn-1";
+    let root = interpret_region_lossless(&g, "word", input, 9)
+        .unwrap()
+        .root;
+    let keyword = root
+        .leaves()
+        .find(|n| n.literal() == Some("return"))
+        .unwrap();
+    assert_eq!((keyword.text, keyword.span), ("ReTuRn", Span::new(11, 17)));
+    assert!(interpret_region_compiled(&g, "word", "return1", 0).is_err());
+    assert!(interpret_region_compiled(&g, "raw", "A | π", 0).is_ok());
+    for text in [" A | π", "a | Π", "a | 🌲"] {
+        assert!(interpret_region_compiled(&g, "raw", text, 0).is_err());
+    }
+    assert!(interpret_region_compiled(&g, "exact", "IF", 0).is_err());
+}

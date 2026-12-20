@@ -27,6 +27,9 @@ pub enum RuleExpression<'g> {
     Rule(&'g str),
     /// A literal token or delimiter.
     Literal(&'g str),
+    /// A fixed string matched with ASCII case folding, written `` i`text` ``.
+    /// Non-ASCII characters match exactly. No word boundary is implied.
+    AsciiCaselessLiteral(&'g str),
     /// A character class over a single character.
     CharacterClass(&'g str),
     /// Consume source until the next literal delimiter, without consuming it.
@@ -308,6 +311,13 @@ impl<'g> RuleExpression<'g> {
         Self::Literal(value)
     }
 
+    /// Matches a fixed string ignoring ASCII case. Add a lookahead for
+    /// the host language's word boundary when matching keywords.
+    #[must_use]
+    pub const fn ascii_caseless_literal(value: &'g str) -> Self {
+        Self::AsciiCaselessLiteral(value)
+    }
+
     /// Creates a character class expression.
     #[must_use]
     pub const fn character_class(value: &'g str) -> Self {
@@ -413,6 +423,7 @@ impl fmt::Display for RuleExpression<'_> {
         match self {
             Self::Rule(name) => formatter.write_str(name),
             Self::Literal(value) => write!(formatter, "`{value}`"),
+            Self::AsciiCaselessLiteral(value) => write!(formatter, "i`{value}`"),
             Self::CharacterClass(value) => write!(formatter, "[{value}]"),
             Self::UntilLiteral(value) => write!(formatter, "until(`{value}`)"),
             Self::Sequence(items) | Self::Choice(items) => {
@@ -589,6 +600,7 @@ impl<'g> RuleExpression<'g> {
             Self::Rule(_)
             | Self::Super(_)
             | Self::Literal(_)
+            | Self::AsciiCaselessLiteral(_)
             | Self::CharacterClass(_)
             | Self::UntilLiteral(_) => {}
         }

@@ -200,6 +200,7 @@ fn recognizes_rdf_terms_and_expands_shorthand() {
 
 #[test]
 fn prefixes_are_checked_in_document_order_including_nested_objects() {
+    assert!(parse("bAsE <urn:base:>\npReFiX ex: <urn:ex:>\nex:a ex:p ex:b .").is_ok());
     let text = "PREFIX ĝ: <urn:example:>\nĝ:a..b ĝ:p [ ĝ:k ĝ:𐀀 ] .";
     assert!(parse(text).is_ok());
     for text in [
