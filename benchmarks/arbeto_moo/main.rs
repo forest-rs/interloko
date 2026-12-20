@@ -50,25 +50,19 @@ fn measure(name: &str, corpus: &[&str], parse: impl Fn(&str)) {
 fn green(grammar: &CompiledGrammar<'static>, rules: &[&str], source: &str) -> rowan::GreenNode {
     use arbeto::{RuleNodeKind, SyntaxEvent};
     use rowan::{GreenNodeBuilder, SyntaxKind};
+    let named = |name| SyntaxKind(1 + u16::try_from(rules.binary_search(&name).unwrap()).unwrap());
     let mut b = GreenNodeBuilder::new();
     arbeto::visit_region_lossless(grammar, "verb", source, 0, |event| match event {
-        SyntaxEvent::Start(e) => {
-            let kind = match e.kind {
-                RuleNodeKind::Rule { name, .. } => {
-                    1 + u16::try_from(rules.binary_search(&name).unwrap()).unwrap()
-                }
-                _ => 0,
-            };
-            b.start_node(SyntaxKind(kind));
-        }
+        SyntaxEvent::Start(e) => b.start_node(e.kind.name().map_or(SyntaxKind(0), named)),
         SyntaxEvent::Token(e) => {
             let kind = match e.kind {
-                RuleNodeKind::Trivia { .. } => 0,
-                RuleNodeKind::Literal { .. } => 1,
-                RuleNodeKind::CharacterClass { .. } => 2,
-                _ => 3,
+                RuleNodeKind::Token { name, .. } => named(name),
+                RuleNodeKind::Trivia { .. } => SyntaxKind(u16::MAX),
+                RuleNodeKind::Literal { .. } => SyntaxKind(u16::MAX - 1),
+                RuleNodeKind::CharacterClass { .. } => SyntaxKind(u16::MAX - 2),
+                _ => SyntaxKind(u16::MAX - 3),
             };
-            b.token(SyntaxKind(u16::MAX - kind), e.text);
+            b.token(kind, e.text);
         }
         SyntaxEvent::Finish => b.finish_node(),
     })
@@ -76,11 +70,40 @@ fn green(grammar: &CompiledGrammar<'static>, rules: &[&str], source: &str) -> ro
     b.finish()
 }
 
+#[derive(Default)]
+struct TreeStats {
+    nodes: usize,
+    tokens: usize,
+    max_depth: usize,
+}
+
+impl TreeStats {
+    fn visit(&mut self, tree: &rowan::GreenNodeData, depth: usize) {
+        self.nodes += 1;
+        self.max_depth = self.max_depth.max(depth);
+        for child in tree.children() {
+            match child {
+                rowan::NodeOrToken::Node(node) => self.visit(node, depth + 1),
+                rowan::NodeOrToken::Token(_) => self.tokens += 1,
+            }
+        }
+    }
+
+    fn report(&self, parser: &str) {
+        println!(
+            "{parser} tree: {} nodes, {} tokens, max depth {}",
+            self.nodes, self.tokens, self.max_depth
+        );
+    }
+}
+
 fn main() {
     let file = std::fs::read_to_string(std::env::args_os().nth(1).unwrap()).unwrap();
     let grammar = fixture::grammar();
     let mut rules: Vec<_> = grammar.rules().map(|r| r.name).collect();
     rules.sort_unstable();
+    let mut arbeto_stats = TreeStats::default();
+    let mut moor_stats = TreeStats::default();
     let mut corpus = Vec::new();
     let mut lowered = Vec::new();
     for (address, source) in fixture::verbs(&file) {
@@ -90,13 +113,16 @@ fn main() {
         assert_eq!(tree.leaves().map(|n| n.text).collect::<String>(), source);
         let ast = ast::Ast::lower(tree.find_rule("verb").unwrap()).unwrap();
         assert_eq!(ast.ids().last(), Some(ast.root()));
-        assert_eq!(green(&grammar, &rules, source).to_string(), source);
+        let ours = green(&grammar, &rules, source);
+        assert_eq!(ours.to_string(), source);
         let (green, errors) = parse_to_cst(source);
         if !errors.is_empty() {
             eprintln!("mooR syntax rejected {address}");
             continue;
         }
         assert_eq!(green.to_string(), source);
+        arbeto_stats.visit(&ours, 1);
+        moor_stats.visit(&green, 1);
         corpus.push(source);
         if parse_program_frontend(source, CompileOptions::default()).is_ok() {
             lowered.push(source);
@@ -108,6 +134,8 @@ fn main() {
         corpus.iter().map(|s| s.len()).sum::<usize>(),
         lowered.len()
     );
+    moor_stats.report("mooR");
+    arbeto_stats.report("Arbeto");
     measure("mooR Rowan", &corpus, |s| {
         black_box(parse_to_cst(s));
     });
