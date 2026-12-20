@@ -2,7 +2,7 @@
 
 use std::process::Command;
 
-use arbeto::{Span, interpret_region_compiled};
+use arbeto::{Span, interpret_region_lossless};
 
 use super::{GRAMMAR, Method};
 
@@ -59,11 +59,13 @@ fn pharo_methods_keep_file_coordinates() {
             let start = file.len() - region.len();
             let end = start + region.find("\n]\n").expect("method terminator") + 2;
             let input = &file[start..end];
-            let tree = interpret_region_compiled(&grammar, "in-file", input, start)
+            let tree = interpret_region_lossless(&grammar, "in-file", input, start)
                 .unwrap_or_else(|error| panic!("{class} at {start}: {error:?}"))
                 .root;
             assert_eq!(tree.span, Span::new(start, end));
-            let method = Method::lower(&grammar, &file, tree.span, &tree).unwrap();
+            let method = Method::lower(&grammar, tree).unwrap();
+            let tree = &method.syntax;
+            assert_eq!(tree.leaves().map(|n| n.text).collect::<String>(), input);
             let header = input.split_once(" [").unwrap().0;
             let words = header.split_whitespace();
             let first = words.clone().next().unwrap();
@@ -81,6 +83,10 @@ fn pharo_methods_keep_file_coordinates() {
             assert_eq!(selector, expected_name, "{class} >> {header}");
 
             let owned = tree.to_owned_tree();
+            assert_eq!(
+                owned.leaves().map(|n| n.text.as_str()).collect::<String>(),
+                input
+            );
             let mut retained = owned.walk();
             for node in tree.walk() {
                 let copy = retained.next().unwrap();

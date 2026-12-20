@@ -1,5 +1,6 @@
 //! Expand top-level comma and semicolon shorthand while preserving RDF terms.
 
+use arbeto::{RuleNode, Span};
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
@@ -12,10 +13,28 @@ fn grammar() -> arbeto::CompiledGrammar<'static> {
     )
 }
 
-pub fn parse(source: &str) -> Result<String, String> {
+// Preserve the relationship between expanded triples and their shared
+// source statement. A term points to its complete original spelling.
+struct Document<'s> {
+    syntax: RuleNode<'static, 's>,
+    items: Vec<Item>,
+}
+
+enum Item {
+    Directive(Span),
+    Anonymous(Span),
+    Triple {
+        statement: Span,
+        subject: Span,
+        predicate: Span,
+        object: Span,
+    },
+}
+
+fn document(source: &str) -> Result<Document<'_>, String> {
     let grammar = grammar();
     let tree = super::recognize(&grammar, "document", source)?;
-    let mut out = String::new();
+    let mut items = Vec::new();
     let mut prefixes = BTreeSet::new();
     for node in tree.walk() {
         let Some(action) = node.action(&grammar) else {
@@ -30,7 +49,7 @@ pub fn parse(source: &str) -> Result<String, String> {
                 {
                     prefixes.insert(prefix.text);
                 }
-                writeln!(out, "{}", node.text).unwrap();
+                items.push(Item::Directive(node.span));
             }
             "use" => {
                 let prefix = node
@@ -49,10 +68,18 @@ pub fn parse(source: &str) -> Result<String, String> {
                 let scalar = u32::from_str_radix(&node.text[2..], 16)
                     .ok()
                     .and_then(char::from_u32)
-                    .ok_or_else(|| format!("invalid Unicode escape {}", node.text))?;
+                    .ok_or_else(|| {
+                        format!(
+                            "invalid Unicode escape {} at byte {}",
+                            node.text, node.span.start
+                        )
+                    })?;
                 if action.name == "iri-escape" && (scalar <= ' ' || r#"<>"{}|^\`"#.contains(scalar))
                 {
-                    return Err(format!("forbidden IRI character {}", node.text));
+                    return Err(format!(
+                        "forbidden IRI character {} at byte {}",
+                        node.text, node.span.start
+                    ));
                 }
             }
             "link" => {} // Expanded by the enclosing statement.
@@ -64,7 +91,7 @@ pub fn parse(source: &str) -> Result<String, String> {
                 // Repeating an anonymous subject would allocate a different
                 // blank node for each property. Keep its source intact.
                 if subject.text.starts_with(['[', '(']) {
-                    writeln!(out, "{} .", node.text).unwrap();
+                    items.push(Item::Anonymous(node.span));
                     continue;
                 }
                 let properties = node
@@ -83,13 +110,57 @@ pub fn parse(source: &str) -> Result<String, String> {
                         .captures(link, "objects")
                         .ok_or("expected object captures")?
                     {
-                        writeln!(out, "{} {} {} .", subject.text, predicate.text, object.text)
-                            .unwrap();
+                        items.push(Item::Triple {
+                            statement: node.span,
+                            subject: subject.span,
+                            predicate: predicate.span,
+                            object: object.span,
+                        });
                     }
                 }
             }
             name => return Err(format!("unknown statement action {name}")),
         }
+    }
+    Ok(Document {
+        syntax: tree,
+        items,
+    })
+}
+
+pub fn round_trip(source: &str) -> Result<String, String> {
+    Ok(document(source)?.syntax.leaves().map(|n| n.text).collect())
+}
+
+pub fn parse(source: &str) -> Result<String, String> {
+    let doc = document(source)?;
+    let mut out = String::new();
+    let text = |span| doc.syntax.text_at(span).expect("term in document");
+    for item in doc.items {
+        match item {
+            Item::Directive(span) => writeln!(out, "{}", text(span)),
+            Item::Anonymous(span) => writeln!(out, "{} .", text(span)),
+            Item::Triple {
+                statement,
+                subject,
+                predicate,
+                object,
+            } => {
+                debug_assert!(
+                    [subject, predicate, object]
+                        .into_iter()
+                        .all(|s| statement.contains_span(s))
+                );
+                writeln!(
+                    out,
+                    "{} {} {} .",
+                    text(subject),
+                    text(predicate),
+                    text(object)
+                )
+            }
+        }
+        .unwrap();
     }
     Ok(out)
 }
@@ -179,5 +250,52 @@ fn restrict_and_restore_directives() {
 
     assert!(grammar.pop_layer());
     let tree = super::recognize(&grammar, "document", sparql).unwrap();
-    assert_eq!(tree.children[0].action(&grammar).unwrap().name, "sparql");
+    assert_eq!(
+        tree.find_rule("directive")
+            .unwrap()
+            .action(&grammar)
+            .unwrap()
+            .name,
+        "sparql"
+    );
+}
+
+#[test]
+fn expanded_triples_share_source_locations_and_keep_comments() {
+    let input = "# source\r\n<s> <p> \"π#1\", # next\r\n  <o2>; <q> <o3>.  ";
+    let doc = document(input).unwrap();
+    let terms = doc
+        .items
+        .iter()
+        .filter_map(|item| match *item {
+            Item::Triple {
+                statement,
+                subject,
+                predicate,
+                object,
+            } => Some((statement, subject, predicate, object)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(terms.len(), 3);
+    let (statement, subject, predicate, object) = terms[0];
+    assert_eq!(
+        doc.syntax.text_at(statement),
+        Some("<s> <p> \"π#1\", # next\r\n  <o2>; <q> <o3>")
+    );
+    assert_eq!(doc.syntax.text_at(object), Some("\"π#1\""));
+    assert_eq!(terms[1].0, statement);
+    assert_eq!(terms[1].1, subject);
+    assert_eq!(terms[1].2, predicate);
+    assert_eq!(terms[2].1, subject);
+    assert_ne!(terms[2].2, predicate);
+    assert_eq!(doc.syntax.text_at(terms[1].3), Some("<o2>"));
+    assert!(
+        doc.syntax
+            .leaves()
+            .filter(|n| n.alternative_name == Some("comment"))
+            .map(|n| n.text)
+            .eq(["# source", "# next"])
+    );
+    assert_eq!(round_trip(input).unwrap(), input);
 }
