@@ -405,8 +405,9 @@ impl<'g> SourceAuthoredRule<'g> {
 /// [`parse_grammar_source`](crate::parse_grammar_source)) and builds a sorted index alongside them. The
 /// `*_compiled` matching entry points ([`interpret_region_compiled`](crate::interpret_region_compiled),
 /// [`inspect_region_compiled`](crate::inspect_region_compiled), [`interpret_rule_error_compiled`](crate::interpret_rule_error_compiled)) use that
-/// index for O(log n) name lookup. Inherited rules then walk to their
-/// owning layer.
+/// index for O(log n) name lookup. Each declaration gets a dense ID for
+/// memoization. Plain choices between ordinary rules can call slots directly.
+/// An inherited choice sees the current implementation of each slot.
 ///
 /// Build once per grammar and reuse across many parses. Composition can
 /// borrow parsed sources or take ownership of them. Each layer owns its
@@ -425,6 +426,9 @@ pub struct CompiledGrammar<'g> {
     direct: Declarations<'g>,
     /// Effective rules keep their position when a stronger layer replaces them.
     slots: Vec<RuleSlot<'g>>,
+    /// Direct choices of ordinary calls, indexed by declaration. Slots stay
+    /// stable through overrides, so descendants can reuse the same links.
+    choices: Vec<Box<[usize]>>,
     /// Base-first slot indices sorted by name for binary search.
     sorted_indices: Vec<usize>,
     /// Previous composition state. Each branch uses its authoring
@@ -445,6 +449,7 @@ struct RuleSlot<'g> {
     index: usize,
     // Computed on the effective choice once, including additions and removals.
     left_recursive: bool,
+    first: Option<u8>,
 }
 
 impl<'g> RuleSlot<'g> {
@@ -472,7 +477,20 @@ impl<'g> RuleSlot<'g> {
             depth: 0,
             index,
             left_recursive: crate::matcher::has_direct_left_recursion(rule),
+            first: first_literal_byte(&rule.expression),
         }
+    }
+}
+
+// A mismatch is conclusive only for a mandatory leading literal.
+// Ignore ASCII case even for exact literals. The matcher verifies candidates.
+fn first_literal_byte(expr: &RuleExpression<'_>) -> Option<u8> {
+    match expr {
+        RuleExpression::Literal(text) | RuleExpression::AsciiCaselessLiteral(text) => {
+            text.as_bytes().first().copied()
+        }
+        RuleExpression::Sequence(items) => first_literal_byte(items.first()?),
+        _ => None,
     }
 }
 
@@ -551,17 +569,20 @@ impl<'g> CompiledGrammar<'g> {
             .enumerate()
             .map(|(index, rule)| RuleSlot::standalone(index, rule, &mut edits))
             .collect();
-        Self {
+        let mut grammar = Self {
             layer: NonZeroU32::MIN,
             first_id: 0,
             header,
             direct: rules,
             sorted_indices: sorted_indices(&slots),
+            choices: Vec::new(),
             slots,
             parent: None,
             edits,
             trivia_policy,
-        }
+        };
+        grammar.link_choices();
+        grammar
     }
 
     /// Builds a compiled grammar that inherits from `parent`.
@@ -655,6 +676,7 @@ impl<'g> CompiledGrammar<'g> {
             header,
             direct: rules,
             sorted_indices: sorted_indices(&slots),
+            choices: Vec::new(),
             slots,
             parent: None,
             edits,
@@ -662,6 +684,40 @@ impl<'g> CompiledGrammar<'g> {
         };
         let previous = core::mem::replace(self, child);
         self.parent = Some(Box::new(previous));
+        self.link_choices();
+    }
+
+    fn link_choices(&mut self) {
+        self.choices = self
+            .direct
+            .iter()
+            .map(|rule| self.link_choice(rule).unwrap_or_default())
+            .collect();
+    }
+
+    fn link_choice(&self, rule: &SourceAuthoredRule<'g>) -> Option<Box<[usize]>> {
+        // Edited choices have per-branch origins, and raw choices can
+        // dispatch to rules with different trivia policies.
+        if !rule.params.is_empty()
+            || self.edits.contains_key(rule.name)
+            || rule.trivia == TriviaMode::Raw
+        {
+            return None;
+        }
+        let RuleExpression::Choice(items) = &rule.expression else {
+            return None;
+        };
+        items
+            .iter()
+            .map(|item| {
+                let RuleExpression::Rule(name) = item else {
+                    return None;
+                };
+                let index = self.slot_index(name)?;
+                let (target, _) = self.resolve_slot(self.slots[index]);
+                (!target.local).then_some(index)
+            })
+            .collect()
     }
 
     /// Strict variant of [`compile_with_parent`] that runs [`validate`] on the
@@ -1266,6 +1322,14 @@ pub(crate) struct ResolvedRule<'a, 'g> {
     pub left_recursive: Option<bool>,
 }
 
+impl<'a, 'g> ResolvedRule<'a, 'g> {
+    pub(crate) fn linked_choice(&self) -> &'a [usize] {
+        self.owner
+            .grammar
+            .map_or(&[], |owner| &owner.choices[self.id.0 - owner.first_id])
+    }
+}
+
 impl<'a, 'g> RuleLookup<'a, 'g> {
     pub(crate) fn from_slice(rules: &'a [SourceAuthoredRule<'g>]) -> Self {
         Self {
@@ -1350,7 +1414,23 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
                 },
             );
         };
-        let slot = grammar.slots[grammar.slot_index(name)?];
+        self.resolve_call(grammar.slot_index(name)?, None)
+    }
+
+    pub(crate) fn resolve_call(
+        self,
+        index: usize,
+        lookahead: Option<&[u8]>,
+    ) -> Option<ResolvedRule<'a, 'g>> {
+        let grammar = self.grammar?;
+        let slot = grammar.slots[index];
+        if let (Some(first), Some(input)) = (slot.first, lookahead)
+            && !input
+                .first()
+                .is_some_and(|byte| first.eq_ignore_ascii_case(byte))
+        {
+            return None;
+        }
         let (rule, owner) = grammar.resolve_slot(slot);
         Some(ResolvedRule {
             id: RuleId(owner.first_id + slot.index),

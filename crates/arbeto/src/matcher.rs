@@ -888,17 +888,23 @@ fn interpret_rule<'g>(
     name: &'g str,
     position: usize,
 ) -> Result<NodeId, ParseFailure<'g>> {
-    context.metrics.rule_attempts = context.metrics.rule_attempts.saturating_add(1);
-    let in_trivia = context.in_trivia();
-    let Some(ResolvedRule {
-        id,
-        rule,
-        owner,
-        left_recursive,
-    }) = lookup.resolve_rule(name)
-    else {
+    let Some(target) = lookup.resolve_rule(name) else {
+        context.metrics.rule_attempts = context.metrics.rule_attempts.saturating_add(1);
+        let in_trivia = context.in_trivia();
         return Err(context.expected_at_source(position, ExpectedFragment::Rule(name), in_trivia));
     };
+    interpret_resolved_rule(context, target, position)
+}
+
+fn interpret_resolved_rule<'g>(
+    context: &mut ParseContext<'_, 'g, '_>,
+    target: ResolvedRule<'_, 'g>,
+    position: usize,
+) -> Result<NodeId, ParseFailure<'g>> {
+    context.metrics.rule_attempts = context.metrics.rule_attempts.saturating_add(1);
+    let ResolvedRule { id, rule, .. } = target;
+    let name = rule.name;
+    let in_trivia = context.in_trivia();
     if !rule.params.is_empty() {
         return Err(context.expected_at_source(position, ExpectedFragment::Rule(name), in_trivia));
     }
@@ -927,7 +933,7 @@ fn interpret_rule<'g>(
     // A raw rule is one token to callers. Suppress internal expectations.
     let token = matches!(rule.trivia, TriviaMode::Raw);
     context.lookahead_depth += usize::from(token);
-    let result = interpret_rule_definition(context, owner, rule, left_recursive, position);
+    let result = interpret_rule_definition(context, target, position);
     context.lookahead_depth -= usize::from(token);
     context.memo.entries[slot].value = match &result {
         Ok(node) => RuleMatch::Matched(*node),
@@ -947,11 +953,16 @@ fn interpret_rule<'g>(
 /// Ordinary calls use the entry grammar held by the parse context.
 fn interpret_rule_definition<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
-    lookup: RuleLookup<'_, 'g>,
-    rule: &SourceAuthoredRule<'g>,
-    left_recursive: Option<bool>,
+    target: ResolvedRule<'_, 'g>,
     position: usize,
 ) -> Result<NodeId, ParseFailure<'g>> {
+    let calls = target.linked_choice();
+    let ResolvedRule {
+        owner: lookup,
+        rule,
+        left_recursive,
+        ..
+    } = target;
     let name = rule.name;
     let raw = matches!(rule.trivia, TriviaMode::Raw) || context.in_trivia();
     let start = if raw {
@@ -980,7 +991,25 @@ fn interpret_rule_definition<'g>(
         return Ok(node);
     }
     let children_from = context.arena.pending.len();
-    let matched = interpret_body(context, lookup, None, rule, start, raw)?;
+    let matched = if context.collect_expected || calls.is_empty() {
+        interpret_body(context, lookup, None, rule, start, raw)?
+    } else {
+        // Plain references cannot commit a choice or attach a branch label.
+        // Replay the ordinary choice on diagnostic passes for full expectations.
+        let input = &context.source.as_bytes()[start..];
+        let node = calls
+            .iter()
+            .find_map(|&index| {
+                let target = context.root_lookup.resolve_call(index, Some(input))?;
+                interpret_resolved_rule(context, target, start).ok()
+            })
+            .ok_or_else(|| ParseFailure::rejected(start))?;
+        context.arena.push_child(node);
+        ExpressionMatch {
+            action_layer: lookup.action_layer(rule),
+            ..ExpressionMatch::at(context.node_end(node))
+        }
+    };
     let end = matched.end;
     if rule
         .excluded_text

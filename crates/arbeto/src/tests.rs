@@ -217,6 +217,90 @@ fn packrat_memo_distinguishes_overrides_at_the_same_declaration_index() {
 }
 
 #[test]
+fn linked_choice_uses_overridden_prefixes_and_the_entry_trivia_policy() {
+    let base = CompiledGrammar::compile(parse_grammar_source(
+        "grammar base
+         rule root = first | second | other
+         rule first = `a`
+         rule second = `b`
+         rule other = `c`
+         end",
+    ));
+    let child = CompiledGrammar::compile_with_parent(
+        parse_grammar_source(
+            "grammar child extends base
+             rule second := i`cat`
+             rule trivia raw = [_]+
+             end",
+        ),
+        &base,
+    );
+    let parse = interpret_region_compiled(&child, "root", "__Cat", 10).unwrap();
+    assert!(parse.root.children[0].is_rule("second"));
+    assert_eq!(parse.root.children[0].span, Span::new(12, 15));
+    assert!(interpret_region_compiled(&child, "root", "b", 0).is_err());
+    assert!(interpret_region_compiled(&base, "root", "b", 0).is_ok());
+    // With default trivia, only root and the winning rule are attempted.
+    assert_eq!(
+        inspect_region_compiled(&base, "root", "c", 0)
+            .metrics
+            .rule_attempts,
+        2
+    );
+}
+
+#[test]
+fn linked_choices_preserve_order_empty_literals_and_diagnostics() {
+    let rules = parse_grammar_source(
+        "grammar words
+         rule root = first | second | third
+         rule first = `car`
+         rule second = i`cat`
+         rule third = `é`
+         rule nullable = first | empty
+         rule empty = ``
+         end",
+    );
+    let grammar = CompiledGrammar::compile(rules.clone());
+    for (root, text) in [
+        ("root", "car"),
+        ("root", "Cat"),
+        ("root", "é"),
+        ("root", "bad"),
+        ("root", ""),
+        ("nullable", ""),
+    ] {
+        assert_eq!(
+            interpret_region_compiled(&grammar, root, text, 3),
+            interpret_region(&rules, root, text, 3)
+        );
+    }
+}
+
+#[test]
+fn choices_with_local_helpers_keep_their_authoring_scope() {
+    let base = CompiledGrammar::compile(parse_grammar_source(
+        "grammar base
+         rule root = helper | other
+         rule helper local = `a`
+         rule other = `b`
+         end",
+    ));
+    let child = CompiledGrammar::compile_with_parent(
+        parse_grammar_source(
+            "grammar child extends base
+             rule helper := `c`
+             rule other := `d`
+             end",
+        ),
+        &base,
+    );
+    assert!(interpret_region_compiled(&child, "root", "a", 0).is_ok());
+    assert!(interpret_region_compiled(&child, "root", "d", 0).is_ok());
+    assert!(interpret_region_compiled(&child, "root", "c", 0).is_err());
+}
+
+#[test]
 fn packrat_memo_reuses_parametric_application() {
     // Both alternatives invoke the same `list-of<digit, `,`>` apply
     // at byte 0. The first alternative then fails on `x`; the second
