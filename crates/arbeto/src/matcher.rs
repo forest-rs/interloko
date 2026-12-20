@@ -6,8 +6,10 @@
 
 mod events;
 mod lossless;
+mod parser;
 pub use events::{SyntaxElement, SyntaxEvent, visit_region_lossless};
 pub use lossless::{inspect_region_lossless, interpret_region_lossless};
+pub use parser::Parser;
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -702,10 +704,7 @@ pub fn inspect_region_compiled<'g, 's>(
     source: &'s str,
     source_offset: usize,
 ) -> ParseReport<'g, 's> {
-    inspect_region_with(
-        &mut ParseStorage::new().start(source, source_offset, grammar.lookup()),
-        root_rule,
-    )
+    grammar.parser().parse(root_rule, source, source_offset)
 }
 
 /// Recovering parse over a top-level repetition.

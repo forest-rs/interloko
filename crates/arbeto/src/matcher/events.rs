@@ -1,6 +1,6 @@
 //! Emit only the winning derivation. The consumer owns the output format.
 
-use super::{ChildLink, ParseContext, ParseStorage, match_region};
+use super::{ChildLink, ParseContext, match_region};
 use crate::{CompiledGrammar, ParseError, ParseMetrics, RuleNodeKind, Span};
 
 /// Metadata shared by branch starts and tokens. Text borrows the input,
@@ -43,11 +43,21 @@ pub fn visit_region_lossless<'g, 's>(
     root_rule: &'g str,
     source: &'s str,
     source_offset: usize,
+    emit: impl FnMut(SyntaxEvent<'g, 's>),
+) -> Result<ParseMetrics, ParseError<'g>> {
+    grammar
+        .parser()
+        .visit_lossless(root_rule, source, source_offset, emit)
+}
+
+pub(super) fn visit<'g, 's>(
+    context: &mut ParseContext<'_, 'g, 's>,
+    root_rule: &'g str,
     mut emit: impl FnMut(SyntaxEvent<'g, 's>),
 ) -> Result<ParseMetrics, ParseError<'g>> {
-    let mut storage = ParseStorage::new();
-    let mut context = storage.start(source, source_offset, grammar.lookup());
-    let (root, error) = match_region(&mut context, root_rule);
+    let source = context.source;
+    let source_offset = context.source_offset;
+    let (root, error) = match_region(context, root_rule);
     if let Some(error) = error {
         return Err(error);
     }

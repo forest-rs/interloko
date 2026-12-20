@@ -3,10 +3,7 @@
 
 use alloc::vec::Vec;
 
-use super::{
-    MemoKey, ParseContext, ParseStorage, RuleMatch, SyntaxElement, inspect_region_with,
-    recovery_node,
-};
+use super::{MemoKey, ParseContext, RuleMatch, SyntaxElement, inspect_region_with, recovery_node};
 use crate::{
     CompiledGrammar, Parse, ParseError, ParseReport, RuleNode, RuleNodeKind, Span, TriviaPolicy,
 };
@@ -45,9 +42,18 @@ pub fn inspect_region_lossless<'g, 's>(
     source: &'s str,
     source_offset: usize,
 ) -> ParseReport<'g, 's> {
-    let mut storage = ParseStorage::new();
-    let mut context = storage.start(source, source_offset, grammar.lookup());
-    let mut report = inspect_region_with(&mut context, root_rule);
+    grammar
+        .parser()
+        .parse_lossless(root_rule, source, source_offset)
+}
+
+pub(super) fn inspect<'g, 's>(
+    context: &mut ParseContext<'_, 'g, 's>,
+    root_rule: &'g str,
+) -> ParseReport<'g, 's> {
+    let source = context.source;
+    let source_offset = context.source_offset;
+    let mut report = inspect_region_with(context, root_rule);
     let mut children = Vec::new();
     if let Some(root) = report.root.take() {
         children.push(root);

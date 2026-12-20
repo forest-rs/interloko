@@ -36,12 +36,14 @@ fn events<'g, 's>(node: &RuleNode<'g, 's>, out: &mut Vec<SyntaxEvent<'g, 's>>) {
 }
 
 fn check<'s>(
-    g: &CompiledGrammar<'static>,
+    parser: &mut arbeto::Parser<'_, 'static>,
     rule: &'static str,
     input: &'s str,
     offset: usize,
 ) -> arbeto::ParseReport<'static, 's> {
-    let report = inspect_region_lossless(g, rule, input, offset);
+    let g = parser.grammar();
+    let report = parser.parse_lossless(rule, input, offset);
+    assert_eq!(report, inspect_region_lossless(g, rule, input, offset));
     let region = report.root.as_ref().unwrap();
     assert_eq!(region.span, Span::new(offset, offset + input.len()));
     assert_eq!(region.leaves().map(|n| n.text).collect::<String>(), input);
@@ -50,8 +52,13 @@ fn check<'s>(
     }
 
     let mut actual = Vec::new();
-    let result = visit_region_lossless(g, rule, input, offset, |e| actual.push(e));
+    let result = parser.visit_lossless(rule, input, offset, |e| actual.push(e));
+    assert_eq!(
+        result,
+        visit_region_lossless(g, rule, input, offset, |_| {})
+    );
     let plain = inspect_region_compiled(g, rule, input, offset);
+    assert_eq!(parser.parse(rule, input, offset), plain);
     assert_eq!(plain.error, report.error, "{rule} on {input:?}");
     assert_eq!(result.err(), report.error, "{rule} on {input:?}");
     let strict = interpret_region_lossless(g, rule, input, offset);
@@ -79,12 +86,13 @@ fn edits_retain_branch_origins_bindings_and_empty_rules() {
            rule value += [a-z] #word => identifier()
            end"],
     );
+    let mut parser = g.parser();
     for (input, label, action) in [
         ("7", "digit", "integer"),
         ("a", "word", "identifier"),
         ("7", "digit", "integer"),
     ] {
-        let root = check(&g, "root", input, 31).root.unwrap();
+        let root = check(&mut parser, "root", input, 31).root.unwrap();
         let field = root
             .find_rule("root")
             .unwrap()
@@ -95,7 +103,7 @@ fn edits_retain_branch_origins_bindings_and_empty_rules() {
         assert_eq!(field.span, Span::new(31, 32));
     }
     for input in ["", "a?", "é", "aa"] {
-        assert!(!check(&g, "root", input, 31).is_success());
+        assert!(!check(&mut parser, "root", input, 31).is_success());
     }
 }
 
@@ -105,12 +113,13 @@ const VERB: &str = include_str!("../../arbeto_moo/verb.arbeto");
 #[test]
 fn inserting_parens_changes_the_choice_before_the_edit() {
     let g = grammar(NUMBERS, &[VERB]);
+    let mut parser = g.parser();
     for (input, call) in [
         ("return foo;", false),
         ("return foo();", true),
         ("return foo;", false),
     ] {
-        let tree = check(&g, "verb", input, 9).root.unwrap();
+        let tree = check(&mut parser, "verb", input, 9).root.unwrap();
         assert_eq!(tree.find_rule("builtin").is_some(), call);
         assert_eq!(
             tree.find_rule("identifier").unwrap().span,
@@ -127,8 +136,9 @@ fn missing_terminator_preserves_the_following_clause() {
     );
     let good = "if (x) return 1; else return 2; endif";
     let broken = "if (x) return 1 else return 2; endif";
+    let mut parser = g.parser();
     for (source, errors) in [(good, 0), (broken, 1), (good, 0)] {
-        let report = check(&g, "block", source, 12).with_recovery(&g);
+        let report = check(&mut parser, "block", source, 12).with_recovery(&g);
         let root = report.root.unwrap();
         assert_eq!(report.errors.len(), errors);
         assert_eq!(root.leaves().map(|n| n.text).collect::<String>(), source);
@@ -143,14 +153,15 @@ fn smalltalk_cascade_edits_agree_with_uncompiled_rules() {
     let rules = arbeto::parse_grammar_source(include_str!("../smalltalk.arbeto"));
     let g = CompiledGrammar::compile(rules.clone());
     let source = r#"build ^ List new add: "π" x; yourself"#;
-    let compare = |input: &str| {
+    let mut parser = g.parser();
+    let mut compare = |input: &str| {
         // Slice evaluation bypasses compiled dispatch and first-set filters.
         // The two engines may do different amounts of work.
         let reference = arbeto::inspect_region(&rules, "method", input, 17);
         let compiled = inspect_region_compiled(&g, "method", input, 17);
         assert_eq!(compiled.error, reference.error, "{input:?}");
         assert_eq!(compiled.root, reference.root, "{input:?}");
-        check(&g, "method", input, 17);
+        check(&mut parser, "method", input, 17);
     };
     let mut edited = source.to_owned();
     for (at, ch) in source.char_indices() {
@@ -158,7 +169,7 @@ fn smalltalk_cascade_edits_agree_with_uncompiled_rules() {
         compare(&edited);
         edited.insert(at, ch);
     }
-    let tree = check(&g, "method", &edited, 17).root.unwrap();
+    let tree = check(&mut parser, "method", &edited, 17).root.unwrap();
     assert!(tree.find_rule("cascade").is_some());
     assert!(
         tree.leaves()

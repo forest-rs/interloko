@@ -41,6 +41,34 @@ assert_eq!(parse.root.text, "radius: <integer>");
 assert!(parse.root.children.iter().any(|node| node.is_rule("name")));
 ```
 
+### Parsing multiple regions
+
+For a file of independent records, create one [`Parser`](crate::Parser) with
+[`CompiledGrammar::parser`]. Each record gets fresh matching state and its
+own byte offset. The parser reuses its allocation capacity. Returned trees
+can stay live while you parse later records.
+
+```rust
+use arbeto::{CompiledGrammar, parse_grammar_source};
+
+let grammar = CompiledGrammar::compile(parse_grammar_source(
+    "rule item = name `;`
+     rule name token = [a-z]+",
+));
+let mut parser = grammar.parser();
+let file = "oak;pine;";
+let first = parser.parse("item", &file[..4], 0).into_result().unwrap();
+let second = parser.parse("item", &file[4..], 4).into_result().unwrap();
+assert_eq!(first.root.span.end, second.root.span.start);
+```
+
+Existing free functions still work. For repeated calls, use `parser.parse`
+in place of `inspect_region_compiled`, `parser.parse_lossless` in place of
+`inspect_region_lossless`, or `parser.visit_lossless` in place of
+`visit_region_lossless`. Use `.into_result()` on either report when you need
+a complete match. Drop the parser or call `parser.release_storage()` to
+release its buffers after a large input.
+
 ## Concepts
 
 Matching uses recursive descent with packrat memoization. Recursive expression

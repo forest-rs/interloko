@@ -1,0 +1,117 @@
+//! Reuse match storage while keeping the result independent of the parser.
+
+use super::{ParseContext, ParseStorage, SyntaxEvent, events, inspect_region_with, lossless};
+use crate::{CompiledGrammar, ParseError, ParseMetrics, ParseReport};
+
+/// A compiled grammar and scratch space for parsing independent source regions.
+///
+/// Create one with [`CompiledGrammar::parser`]. Each call starts with empty
+/// memo tables and fresh metrics. The parser retains buffer capacity across
+/// calls. Use [`Self::release_storage`] to give it back after a large input.
+///
+/// Results can borrow grammar data and source text. They remain valid across
+/// subsequent calls, even when parsing different inputs or root rules.
+///
+/// ```
+/// use arbeto::{CompiledGrammar, Span, parse_grammar_source};
+///
+/// let grammar = CompiledGrammar::compile(parse_grammar_source(
+///     "rule name token = [a-z]+
+///      rule number token = [0-9]+",
+/// ));
+/// let mut parser = grammar.parser();
+/// let name = parser.parse("name", "one", 5).into_result().unwrap();
+/// assert!(parser.parse("number", "?", 9).error.is_some());
+/// let number = parser.parse("number", "1", 9).into_result().unwrap();
+/// assert_eq!(name.root.span, Span::new(5, 8));
+/// assert_eq!(number.root.span, Span::new(9, 10));
+/// ```
+pub struct Parser<'a, 'g> {
+    grammar: &'a CompiledGrammar<'g>,
+    storage: ParseStorage<'g>,
+}
+
+impl<'g> CompiledGrammar<'g> {
+    /// Creates a parser that can reuse its buffers across calls.
+    /// Buffers are allocated on demand. Independent parsers can share this grammar.
+    #[must_use]
+    pub const fn parser(&self) -> Parser<'_, 'g> {
+        Parser {
+            grammar: self,
+            storage: ParseStorage::new(),
+        }
+    }
+}
+
+impl<'a, 'g> Parser<'a, 'g> {
+    /// Returns the grammar used for matching and resolving action descriptors.
+    #[must_use]
+    pub const fn grammar(&self) -> &'a CompiledGrammar<'g> {
+        self.grammar
+    }
+
+    /// Releases all retained match buffers. Already returned trees remain valid.
+    pub fn release_storage(&mut self) {
+        self.storage = ParseStorage::new();
+    }
+
+    fn start<'s>(&mut self, source: &'s str, offset: usize) -> ParseContext<'_, 'g, 's> {
+        self.storage.start(source, offset, self.grammar.lookup())
+    }
+
+    /// Parses a region with the requested rule as the root. All spans include
+    /// `source_offset`. The report can contain a matched prefix on failure.
+    /// Use [`ParseReport::into_result`] to require a complete match.
+    #[must_use]
+    pub fn parse<'s>(
+        &mut self,
+        root_rule: &'g str,
+        source: &'s str,
+        source_offset: usize,
+    ) -> ParseReport<'g, 's> {
+        inspect_region_with(&mut self.start(source, source_offset), root_rule)
+    }
+
+    /// Parses with a region wrapper, preserving trivia and unparsed bytes even
+    /// on failure. See [`crate::inspect_region_lossless`] for the tree shape.
+    #[must_use]
+    pub fn parse_lossless<'s>(
+        &mut self,
+        root_rule: &'g str,
+        source: &'s str,
+        source_offset: usize,
+    ) -> ParseReport<'g, 's> {
+        lossless::inspect(&mut self.start(source, source_offset), root_rule)
+    }
+
+    /// Visits a successful region without materializing a tree. No events
+    /// are emitted on parse failure. See [`crate::visit_region_lossless`].
+    pub fn visit_lossless<'s>(
+        &mut self,
+        root_rule: &'g str,
+        source: &'s str,
+        source_offset: usize,
+        emit: impl FnMut(SyntaxEvent<'g, 's>),
+    ) -> Result<ParseMetrics, ParseError<'g>> {
+        events::visit(&mut self.start(source, source_offset), root_rule, emit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse_grammar_source;
+
+    #[test]
+    fn releasing_capacity_preserves_results_and_allows_further_parses() {
+        let grammar = CompiledGrammar::compile(parse_grammar_source("rule item = [a-z]+"));
+        let mut parser = grammar.parser();
+        let first = parser.parse_lossless("item", "first", 0);
+        assert!(parser.storage.arena.nodes.capacity() > 0);
+        assert!(parser.storage.memo.rules.entries.capacity() > 0);
+        parser.release_storage();
+        assert_eq!(parser.storage.arena.nodes.capacity(), 0);
+        assert_eq!(parser.storage.memo.rules.entries.capacity(), 0);
+        assert_eq!(parser.parse_lossless("item", "first", 0), first);
+    }
+}
