@@ -4297,3 +4297,185 @@ fn recovery_diagnoses_only_winning_fallbacks_and_preserves_surrounding_trivia() 
             .contains(&ExpectedFragment::CharacterClass("a-z"))
     );
 }
+
+#[test]
+fn shape_modifiers_are_exclusive_and_independent_of_trivia() {
+    let (rules, errors) = parse_grammar_source_with_diagnostics(
+        "rule bad token inline = [x]
+         rule repeated collapse collapse = [y]
+         rule good raw token local = [z]",
+    );
+    assert_eq!(errors.len(), 2);
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].shape, RuleShape::Token);
+    assert_eq!(rules[0].trivia, TriviaMode::Raw);
+    assert!(rules[0].local);
+}
+
+#[test]
+fn named_tokens_keep_spans_actions_bindings_and_surrounding_trivia() {
+    let g = CompiledGrammar::compile(parse_grammar_source(
+        "rule root = value:word => use(value: value)
+         rule word token = [a-z]+ => read()
+         rule trivia raw = [_]+ #space",
+    ));
+    let text = "__abc_";
+    let parsed = interpret_region_lossless(&g, "root", text, 10).unwrap();
+    let root = parsed.root.find_rule("root").unwrap();
+    let word = root
+        .captures(root.action(&g).unwrap(), "value")
+        .unwrap()
+        .next()
+        .unwrap();
+    assert_eq!(word.span, Span::new(12, 15));
+    assert_eq!(word.action(&g).unwrap().name, "read");
+    assert!(word.is_rule("word") && word.children.is_empty());
+    let owned = parsed.root.to_owned_tree();
+    let copy = owned.walk().find(|n| n.is_rule("word")).unwrap();
+    assert!(matches!(copy.kind, OwnedRuleNodeKind::Token { .. }));
+    assert_eq!(copy.action(&g), word.action(&g));
+    let mut leaves = Vec::new();
+    let metrics = visit_region_lossless(&g, "root", text, 10, |event| {
+        if let SyntaxEvent::Token(e) = event {
+            leaves.push((e.kind, e.span, e.text, e.binding_name));
+        }
+    })
+    .unwrap();
+    assert_eq!(
+        leaves,
+        parsed
+            .root
+            .leaves()
+            .map(|n| (n.kind, n.span, n.text, n.binding_name))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(leaves.len(), 3);
+    // Direct terminals do not allocate a node per character.
+    let long = inspect_region_compiled(&g, "root", "__abcdefghij_", 0);
+    assert_eq!(metrics.nodes_recorded, long.metrics.nodes_recorded);
+}
+
+#[test]
+fn inline_groups_replay_child_links_with_the_callers_binding() {
+    let rules = parse_grammar_source(
+        "rule root = left:pair [x] | right:pair [y]
+         rule pair inline = part part
+         rule part token = [ab]",
+    );
+    let g = CompiledGrammar::compile(rules.clone());
+    let report = inspect_region_compiled(&g, "root", "aby", 0);
+    assert_eq!(report.metrics.memo_hits, 1);
+    let parsed = report.into_result().unwrap();
+    assert_eq!(parsed, interpret_region(&rules, "root", "aby", 0).unwrap());
+    assert_eq!(parsed.root.children.len(), 3);
+    for child in &parsed.root.children[..2] {
+        assert!(child.is_rule("part"));
+        assert_eq!(child.binding_name, Some("right"));
+    }
+    // Explicit entry points retain their named root.
+    assert!(
+        interpret_region_compiled(&g, "pair", "ab", 0)
+            .unwrap()
+            .root
+            .is_rule("pair")
+    );
+}
+
+#[test]
+fn collapsing_keeps_operators_labels_actions_and_inner_bindings() {
+    let g = CompiledGrammar::compile(parse_grammar_source(
+        "rule root = expr
+         rule expr collapse = expr [*] atom | atom
+         rule atom inline = annotated | labeled | bound | digit
+         rule annotated collapse = [a] => emit()
+         rule labeled inline = [b] #letter
+         rule bound collapse = inner:[c]
+         rule digit token = [0-9]",
+    ));
+    let parse = interpret_region_compiled(&g, "root", "a*b*c*1", 0).unwrap();
+    assert_eq!(parse.root.find_rules("expr").len(), 3);
+    assert!(parse.root.find_rule("atom").is_none());
+    assert_eq!(
+        parse
+            .root
+            .find_rule("annotated")
+            .unwrap()
+            .action(&g)
+            .unwrap()
+            .name,
+        "emit"
+    );
+    assert_eq!(
+        parse.root.find_rule("labeled").unwrap().alternative_name,
+        Some("letter")
+    );
+    assert_eq!(
+        parse.root.find_rule("bound").unwrap().children[0].binding_name,
+        Some("inner")
+    );
+    assert!(parse.root.find_rule("digit").is_some());
+}
+
+#[test]
+fn token_alternatives_do_not_hide_memoized_helpers_from_later_calls() {
+    let g = CompiledGrammar::compile(parse_grammar_source(
+        "rule root = wrapped [x] | helper [y]
+         rule wrapped token = helper
+         rule helper raw = [a] [b]",
+    ));
+    let parsed = interpret_region_lossless(&g, "root", "aby", 0).unwrap();
+    let helper = parsed.root.find_rule("helper").unwrap();
+    assert_eq!(helper.children.len(), 2);
+    assert_eq!(helper.text, "ab");
+}
+
+#[test]
+fn edited_shapes_and_token_runs_follow_the_effective_rules() {
+    let g = CompiledGrammar::compose(
+        parse_grammar_source_full(
+            "grammar base
+             rule root = item+
+             rule item inline = word
+             rule word raw token = [a] rest*
+             rule rest raw = [a-z]
+             end",
+        ),
+        [parse_grammar_source_full(
+            "grammar child extends base
+             rule item += digit
+             rule digit token = [0-9]
+             rule rest raw := [é]
+             end",
+        )],
+    )
+    .unwrap();
+    let parsed = interpret_region_compiled(&g, "root", "aé7", 5).unwrap();
+    assert_eq!(parsed.root.children.len(), 2);
+    assert_eq!(parsed.root.children[0].span, Span::new(5, 8));
+    assert!(parsed.root.children[1].is_rule("digit"));
+    let recovered = interpret_region_recovering(&g, "root", "aé?7", 5);
+    assert_eq!(recovered.errors.len(), 1);
+    let root = recovered.root.unwrap();
+    assert_eq!(root.children[0], parsed.root.children[0]);
+    assert!(root.children[2].is_rule("digit"));
+}
+
+#[test]
+fn token_applications_preserve_grammar_arguments_and_diagnostics() {
+    let g = CompiledGrammar::compile(parse_grammar_source(
+        "rule root = run<[a]> run<[b]>
+         rule run<part> token = part+",
+    ));
+    let parsed = interpret_region_lossless(&g, "root", "aaabb", 0).unwrap();
+    assert_eq!(
+        parsed.root.leaves().map(|n| n.text).collect::<Vec<_>>(),
+        ["aaa", "bb"]
+    );
+    assert_eq!(
+        interpret_region_compiled(&g, "root", "aaac", 9)
+            .unwrap_err()
+            .span
+            .start,
+        12
+    );
+}

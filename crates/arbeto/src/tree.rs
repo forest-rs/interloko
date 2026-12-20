@@ -63,6 +63,13 @@ pub enum RuleNodeKind<'g> {
         /// Use the node's `action` method to borrow the descriptor.
         action_layer: Option<NonZeroU32>,
     },
+    /// A named leaf produced by a `token` rule.
+    Token {
+        /// Matched rule name.
+        name: &'g str,
+        /// Layer that declared the winning action, if present.
+        action_layer: Option<NonZeroU32>,
+    },
     /// A node produced by a literal expression.
     Literal {
         /// Literal token from the grammar.
@@ -99,7 +106,7 @@ impl<'g> RuleNodeKind<'g> {
     #[must_use]
     pub const fn role(self) -> RuleNodeRole {
         match self {
-            Self::Rule { .. } => RuleNodeRole::NamedRule,
+            Self::Rule { .. } | Self::Token { .. } => RuleNodeRole::NamedRule,
             Self::Literal { .. } => RuleNodeRole::Literal,
             Self::CharacterClass { .. } => RuleNodeRole::CharacterClass,
             Self::OpaqueRegion { .. } => RuleNodeRole::OpaqueRegion,
@@ -113,7 +120,7 @@ impl<'g> RuleNodeKind<'g> {
     #[must_use]
     pub const fn name(self) -> Option<&'g str> {
         match self {
-            Self::Rule { name, .. } => Some(name),
+            Self::Rule { name, .. } | Self::Token { name, .. } => Some(name),
             _ => None,
         }
     }
@@ -158,7 +165,9 @@ pub struct RuleNodeKindLabel<'g>(RuleNodeKind<'g>);
 impl fmt::Display for RuleNodeKindLabel<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
-            RuleNodeKind::Rule { name, .. } => formatter.write_str(name),
+            RuleNodeKind::Rule { name, .. } | RuleNodeKind::Token { name, .. } => {
+                formatter.write_str(name)
+            }
             RuleNodeKind::Literal { value } => write!(formatter, "literal:{value}"),
             RuleNodeKind::CharacterClass { value } => write!(formatter, "class:{value}"),
             RuleNodeKind::OpaqueRegion { delimiter } => write!(formatter, "until:{delimiter}"),
@@ -241,7 +250,9 @@ impl<'g, 's> RuleNode<'g, 's> {
     /// including unlabeled alternatives. No action is executed.
     #[must_use]
     pub fn action<'a>(&self, grammar: &'a CompiledGrammar<'g>) -> Option<&'a GrammarAction<'g>> {
-        let RuleNodeKind::Rule { name, action_layer } = self.kind else {
+        let (RuleNodeKind::Rule { name, action_layer }
+        | RuleNodeKind::Token { name, action_layer }) = self.kind
+        else {
             return None;
         };
         grammar.action_at(action_layer?, name)
@@ -475,6 +486,13 @@ pub enum OwnedRuleNodeKind {
         /// Use the node's `action` method to borrow the descriptor.
         action_layer: Option<NonZeroU32>,
     },
+    /// A named leaf produced by a `token` rule.
+    Token {
+        /// Matched rule name.
+        name: String,
+        /// Layer that declared the winning action, if present.
+        action_layer: Option<NonZeroU32>,
+    },
     /// A node produced by a literal expression.
     Literal {
         /// Literal token from the grammar.
@@ -508,7 +526,7 @@ impl OwnedRuleNodeKind {
     #[must_use]
     pub const fn role(&self) -> RuleNodeRole {
         match self {
-            Self::Rule { .. } => RuleNodeRole::NamedRule,
+            Self::Rule { .. } | Self::Token { .. } => RuleNodeRole::NamedRule,
             Self::Literal { .. } => RuleNodeRole::Literal,
             Self::CharacterClass { .. } => RuleNodeRole::CharacterClass,
             Self::OpaqueRegion { .. } => RuleNodeRole::OpaqueRegion,
@@ -522,7 +540,7 @@ impl OwnedRuleNodeKind {
     #[must_use]
     pub fn name(&self) -> Option<&str> {
         match self {
-            Self::Rule { name, .. } => Some(name.as_str()),
+            Self::Rule { name, .. } | Self::Token { name, .. } => Some(name.as_str()),
             _ => None,
         }
     }
@@ -535,6 +553,10 @@ impl OwnedRuleNode {
         Self {
             kind: match node.kind {
                 RuleNodeKind::Rule { name, action_layer } => OwnedRuleNodeKind::Rule {
+                    action_layer,
+                    name: name.to_string(),
+                },
+                RuleNodeKind::Token { name, action_layer } => OwnedRuleNodeKind::Token {
                     action_layer,
                     name: name.to_string(),
                 },
@@ -580,7 +602,9 @@ impl OwnedRuleNode {
         &self,
         grammar: &'a CompiledGrammar<'g>,
     ) -> Option<&'a GrammarAction<'g>> {
-        let OwnedRuleNodeKind::Rule { name, action_layer } = &self.kind else {
+        let (OwnedRuleNodeKind::Rule { name, action_layer }
+        | OwnedRuleNodeKind::Token { name, action_layer }) = &self.kind
+        else {
             return None;
         };
         grammar.action_at((*action_layer)?, name)
