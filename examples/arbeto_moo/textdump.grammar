@@ -1,0 +1,8 @@
+grammar textdump extends lambdamoo
+rule program = header verb terminator
+rule header raw = address newline
+rule address raw = [#] digits [:] digits
+rule newline raw = [\r]? [\n]
+rule end-of-verb := &terminator
+rule terminator raw = [.] newline
+end

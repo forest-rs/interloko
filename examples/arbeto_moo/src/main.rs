@@ -4,6 +4,7 @@
 mod ast;
 #[cfg(test)]
 mod tests;
+mod textdump;
 
 use std::fmt::Write;
 use std::io::{self, Read};
@@ -16,7 +17,7 @@ use arbeto::{
 use ast::{Ast, Kind, NodeId};
 
 const SAMPLE: &str = include_str!("../sample.moo");
-const USAGE: &str = "usage: arbeto_moo [--ast|--round-trip] [file|-]";
+const USAGE: &str = "usage: arbeto_moo [--ast|--round-trip|--textdump] [file|-]";
 
 fn grammar() -> CompiledGrammar<'static> {
     CompiledGrammar::compose(
@@ -37,9 +38,18 @@ impl<'s> Verb<'s> {
         source: &'s str,
         offset: usize,
     ) -> Result<Self, String> {
-        let syntax = interpret_region_lossless(grammar, "verb", source, offset)
+        Self::parse_region(grammar, "verb", source, offset)
+    }
+
+    fn parse_region(
+        grammar: &CompiledGrammar<'static>,
+        rule: &'static str,
+        source: &'s str,
+        offset: usize,
+    ) -> Result<Self, String> {
+        let syntax = interpret_region_lossless(grammar, rule, source, offset)
             .map_err(|error| {
-                let detail = interpret_rule_error_compiled(grammar, "verb", source, 0, offset);
+                let detail = interpret_rule_error_compiled(grammar, rule, source, 0, offset);
                 let error = if detail.span.start > error.span.start {
                     detail
                 } else {
@@ -55,7 +65,7 @@ impl<'s> Verb<'s> {
                 format!("{line}:{column}: expected {expected}")
             })?
             .root;
-        let ast = Ast::lower(&syntax)?;
+        let ast = Ast::lower(syntax.find_rule("verb").expect("verb in both grammars"))?;
         Ok(Self { syntax, ast })
     }
 
@@ -147,6 +157,12 @@ fn run() -> Result<(), String> {
         }
         Some(p) => fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?,
     };
+    if mode.as_deref() == Some("--textdump") {
+        return textdump::visit(&source, |address, verb| {
+            println!("{address}");
+            print!("{}", verb.references());
+        });
+    }
     let verb = Verb::parse(&grammar(), &source, 0)?;
     let result = match mode.as_deref() {
         None => verb.references(),
