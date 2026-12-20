@@ -1481,9 +1481,13 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
     }
 
     pub(crate) fn branch(self, origins: &[Origin], index: usize) -> Self {
-        origins.get(index).map_or(self, |origin| {
-            self.ancestor(origin.depth).expect("branch owner")
-        })
+        origins
+            .get(index)
+            .map_or(self, |&origin| self.author(origin))
+    }
+
+    pub(crate) fn author(self, origin: Origin) -> Self {
+        self.ancestor(origin.depth).expect("branch owner")
     }
 
     pub(crate) fn parent(self) -> Option<RuleLookup<'a, 'g>> {

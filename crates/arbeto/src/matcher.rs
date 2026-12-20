@@ -1175,7 +1175,7 @@ fn interpret_rule_definition<'g>(
         let matched = execute_body(context, lookup, program, body, start, raw)
             .ok_or_else(|| ParseFailure::rejected(start))?;
         ExpressionMatch {
-            action_layer: lookup.action_layer(rule),
+            action_layer: matched.action_layer.or_else(|| lookup.action_layer(rule)),
             ..matched
         }
     } else {
@@ -1212,6 +1212,8 @@ fn execute_body<'g>(
     start: usize,
     raw: bool,
 ) -> Option<ExpressionMatch<'g>> {
+    let mut author = owner;
+    let mut action_layer = None;
     let mut alternative_name = None;
     let depth = context.checkpoints.len();
     let from = context.arena.pending.len();
@@ -1227,7 +1229,12 @@ fn execute_body<'g>(
                     .ok()
                     .map(|m| m.end)
             }
-            Op::Call(call) => execute_call(context, owner, call, pos),
+            Op::Branch(origin) => {
+                author = owner.author(origin);
+                action_layer = origin.action_layer;
+                continue;
+            }
+            Op::Call(call) => execute_call(context, author, call, pos),
             Op::Label(name) => {
                 alternative_name = Some(name);
                 continue;
@@ -1296,6 +1303,7 @@ fn execute_body<'g>(
     }
     debug_assert_eq!(depth, context.checkpoints.len());
     Some(ExpressionMatch {
+        action_layer,
         alternative_name,
         ..ExpressionMatch::at(pos)
     })

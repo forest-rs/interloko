@@ -5,7 +5,7 @@
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::ops::Range;
 
-use super::{CompiledGrammar, RuleExpression, RuleId, RuleLookup};
+use super::{CompiledGrammar, Origin, RuleExpression, RuleId, RuleLookup};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Program<'g> {
@@ -19,6 +19,8 @@ pub(crate) type Body = Range<usize>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Op<'g> {
+    /// Select the lexical scope and action of an edited alternative.
+    Branch(Origin),
     /// Publish the label of a successful branch to the enclosing rule.
     Label(&'g str),
     /// Bind children emitted since the matching checkpoint.
@@ -71,7 +73,8 @@ impl<'g> Program<'g> {
     pub(super) fn compile(grammar: &CompiledGrammar<'g>) -> Self {
         let mut program = Self::default();
         let mut pool = BTreeMap::new();
-        for rule in grammar.direct.iter() {
+        for direct in grammar.direct.iter() {
+            let rule = grammar.effective_body(direct);
             // Token repetition can scan a whole character run without
             // allocating a memo entry for every character. Leave those
             // bodies with the interpreter until the program can do the same.
@@ -88,11 +91,18 @@ impl<'g> Program<'g> {
             let terminals = program.terminals.len();
             let body = if !token_run
                 && rule.params.is_empty()
-                && !grammar.edits.contains_key(rule.name)
                 && !crate::matcher::has_direct_left_recursion(rule)
-                && program
-                    .lower(grammar, &rule.expression, &mut pool, true)
-                    .is_some()
+                && match &rule.expression {
+                    RuleExpression::Choice(items) => program.lower_choice(
+                        grammar,
+                        items,
+                        &mut pool,
+                        true,
+                        grammar.origins(rule.name),
+                    ),
+                    expr => program.lower(grammar, expr, &mut pool, true),
+                }
+                .is_some()
             {
                 Some(start..program.code.len())
             } else {
@@ -120,6 +130,47 @@ impl<'g> Program<'g> {
         self.terminals[index]
     }
 
+    fn lower_choice(
+        &mut self,
+        grammar: &CompiledGrammar<'g>,
+        items: &[RuleExpression<'g>],
+        pool: &mut BTreeMap<Terminal<'g>, usize>,
+        forward_label: bool,
+        origins: &[Origin],
+    ) -> Option<()> {
+        if items.is_empty() {
+            self.code.push(Op::Fail);
+            return Some(());
+        }
+        let mut exits = Vec::with_capacity(items.len() - 1);
+        for (index, item) in items.iter().enumerate() {
+            let retry = index + 1 < items.len();
+            let start = self.code.len();
+            if retry {
+                self.code.push(Op::Try(None));
+            }
+            // Only the outer choice of an edited rule has origins. Every
+            // retry selects its own author relative to the same rule owner.
+            let author = if let Some(&origin) = origins.get(index) {
+                self.code.push(Op::Branch(origin));
+                grammar.ancestor(origin.depth)?
+            } else {
+                grammar
+            };
+            self.lower(author, item, pool, forward_label)?;
+            if retry {
+                exits.push(self.code.len());
+                self.code.push(Op::Commit(0));
+                self.code[start] = Op::Try(Some(self.code.len()));
+            }
+        }
+        let end = self.code.len();
+        for exit in exits {
+            self.code[exit] = Op::Commit(end);
+        }
+        Some(())
+    }
+
     fn lower(
         &mut self,
         grammar: &CompiledGrammar<'g>,
@@ -135,26 +186,7 @@ impl<'g> Program<'g> {
                     self.lower(grammar, item, pool, false)?;
                 }
             }
-            Choice(items) => {
-                let Some((last, prefix)) = items.split_last() else {
-                    self.code.push(Op::Fail);
-                    return Some(());
-                };
-                let mut exits = Vec::with_capacity(prefix.len());
-                for item in prefix {
-                    let start = self.code.len();
-                    self.code.push(Op::Try(None));
-                    self.lower(grammar, item, pool, forward_label)?;
-                    exits.push(self.code.len());
-                    self.code.push(Op::Commit(0));
-                    self.code[start] = Op::Try(Some(self.code.len()));
-                }
-                self.lower(grammar, last, pool, forward_label)?;
-                let end = self.code.len();
-                for exit in exits {
-                    self.code[exit] = Op::Commit(end);
-                }
-            }
+            Choice(items) => self.lower_choice(grammar, items, pool, forward_label, &[])?,
             Optional(inner) | ZeroOrMore(inner) | OneOrMore(inner) | And(inner) | Not(inner) => {
                 let start = self.code.len();
                 self.code.push(Op::Try(None));
@@ -321,6 +353,48 @@ mod tests {
                 .unwrap()
                 .root;
             assert_eq!(node.alternative_name, label);
+        }
+    }
+
+    #[test]
+    fn edited_alternatives_keep_their_author_across_retries_and_inheritance() {
+        let grammar = CompiledGrammar::compose(
+            source(
+                "grammar base
+                 rule helper local = [a]
+                 rule term = [t]
+                 rule atom = helper #original | [b] #gone => base()
+                 end",
+            ),
+            [
+                source(
+                    "grammar middle extends base
+                     rule helper local := [m]
+                     rule atom += super.helper ([!] | [?]) #marked | helper #middle | term #dynamic => emit()
+                     end",
+                ),
+                source("grammar trim extends middle\nrule atom -= gone"),
+                source("grammar leaf extends trim\nrule helper := [x]\nrule term := [z]"),
+            ],
+        ).unwrap();
+        let trim = grammar.parent().unwrap();
+        assert!(trim.program.body(0).is_some());
+        compare(
+            &grammar,
+            "atom",
+            &["a!", "a?", "a", "m", "z", "x", "t", "b", ""],
+        );
+        for (text, label, action) in [
+            ("a?", "marked", "emit"),
+            ("m", "middle", "emit"),
+            ("z", "dynamic", "emit"),
+            ("a", "original", "base"),
+        ] {
+            let node = crate::interpret_region_compiled(&grammar, "atom", text, 0)
+                .unwrap()
+                .root;
+            assert_eq!(node.alternative_name, Some(label));
+            assert_eq!(node.action(&grammar).unwrap().name, action);
         }
     }
 
