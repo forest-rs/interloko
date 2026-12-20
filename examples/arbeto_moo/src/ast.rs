@@ -88,7 +88,7 @@ impl Index<NodeId> for Ast {
 impl Ast {
     pub fn lower(syntax: &Syntax<'_>) -> Result<Self, String> {
         let mut builder = Builder::default();
-        let root = builder.lower(first(syntax), false)?;
+        let root = builder.lower(syntax, false)?;
         debug_assert_eq!(root, builder.ast.root());
         Ok(builder.ast)
     }
