@@ -217,6 +217,29 @@ fn packrat_memo_distinguishes_overrides_at_the_same_declaration_index() {
 }
 
 #[test]
+fn compiled_name_index_disambiguates_shared_prefixes_and_duplicates() {
+    // The eighth byte can also fall in the middle of a UTF-8 character.
+    let entries = [
+        ("keyword-end", "end"),
+        ("keyword-", "-"),
+        ("keyword-if", "if"),
+        ("keywordé", "acute"),
+        ("keywordè", "grave"),
+    ];
+    let grammar = CompiledGrammar::compile(
+        entries
+            .into_iter()
+            .chain([("keyword-end", "ignored")])
+            .map(|(name, text)| SourceAuthoredRule::new(name, RuleExpression::Literal(text)))
+            .collect(),
+    );
+    for (name, text) in entries {
+        assert!(interpret_region_compiled(&grammar, name, text, 0).is_ok());
+    }
+    assert!(grammar.rule("keyword-else").is_none());
+}
+
+#[test]
 fn linked_choice_uses_overridden_prefixes_and_the_entry_trivia_policy() {
     let base = CompiledGrammar::compile(parse_grammar_source(
         "grammar base

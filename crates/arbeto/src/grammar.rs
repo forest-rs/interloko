@@ -429,8 +429,8 @@ pub struct CompiledGrammar<'g> {
     /// Direct choices of ordinary calls, indexed by declaration. Slots stay
     /// stable through overrides, so descendants can reuse the same links.
     choices: Vec<Box<[usize]>>,
-    /// Base-first slot indices sorted by name for binary search.
-    sorted_indices: Vec<usize>,
+    /// Name prefixes and slot indices, sorted by full name then slot index.
+    sorted_indices: Vec<(u64, usize)>,
     /// Previous composition state. Each branch uses its authoring
     /// layer for `local` helpers and `super`. Ordinary calls dispatch
     /// through the entry grammar.
@@ -494,9 +494,21 @@ fn first_literal_byte(expr: &RuleExpression<'_>) -> Option<u8> {
     }
 }
 
-fn sorted_indices(slots: &[RuleSlot<'_>]) -> Vec<usize> {
-    let mut indices: Vec<_> = (0..slots.len()).collect();
-    indices.sort_unstable_by_key(|&i| (slots[i].name, i));
+// Compare the first eight bytes inline. Only names sharing this prefix
+// need a full string comparison during binary search.
+fn name_prefix(name: &str) -> u64 {
+    let bytes = name.as_bytes();
+    let mut prefix = [0; 8];
+    let len = bytes.len().min(8);
+    prefix[..len].copy_from_slice(&bytes[..len]);
+    u64::from_be_bytes(prefix)
+}
+
+fn sorted_indices(slots: &[RuleSlot<'_>]) -> Vec<(u64, usize)> {
+    let mut indices: Vec<_> = (0..slots.len())
+        .map(|i| (name_prefix(slots[i].name), i))
+        .collect();
+    indices.sort_unstable_by_key(|&(_, i)| (slots[i].name, i));
     indices
 }
 
@@ -1148,10 +1160,11 @@ impl<'g> CompiledGrammar<'g> {
     }
 
     fn slot_index(&self, name: &str) -> Option<usize> {
-        let position = self
-            .sorted_indices
-            .partition_point(|&i| self.slots[i].name < name);
-        let index = *self.sorted_indices.get(position)?;
+        let key = name_prefix(name);
+        let position = self.sorted_indices.partition_point(|&(prefix, index)| {
+            prefix < key || (prefix == key && self.slots[index].name < name)
+        });
+        let &(_, index) = self.sorted_indices.get(position)?;
         (self.slots[index].name == name).then_some(index)
     }
 
