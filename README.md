@@ -22,6 +22,8 @@ incremental compilation, and inspectable execution concrete.
 
 Try the [standalone Arbeto language examples](examples/arbeto_languages)
 with a Smalltalk method or an RDF Turtle document.
+The [LambdaMOO example](examples/arbeto_moo) shows how to represent
+an entire verb as indexed nodes and inspect its references.
 
 Run one corpus program:
 
