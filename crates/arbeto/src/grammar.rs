@@ -8,6 +8,7 @@
 
 mod analysis;
 mod composition;
+mod consumption;
 mod first;
 pub(crate) use first::First;
 
@@ -20,6 +21,7 @@ pub use analysis::{GrammarAnalysis, RuleCall};
 use composition::Edit;
 pub(crate) use composition::Origin;
 pub use composition::{AlternativeChange, AlternativeChangeKind, AlternativeExplanation};
+pub use consumption::{Consumption, Repetition};
 use core::fmt;
 use core::num::NonZeroU32;
 

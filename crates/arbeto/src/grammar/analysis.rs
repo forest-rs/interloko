@@ -116,7 +116,40 @@ impl<'g> GrammarAnalysis<'g> {
     }
 }
 
+/// One resolution path for all static analyses. Parameters are positional
+/// because an edit may rename the formals of an inherited branch.
+pub(super) enum Reference<'a, 'g> {
+    Parameter(usize),
+    Call {
+        name: &'g str,
+        target: Option<(&'a CompiledGrammar<'g>, RuleId)>,
+    },
+}
+
 impl<'g> CompiledGrammar<'g> {
+    pub(super) fn reference<'a>(
+        &'a self,
+        author: &'a Self,
+        params: &[&str],
+        expr: &RuleExpression<'g>,
+    ) -> Option<Reference<'a, 'g>> {
+        use RuleExpression::{Apply, Rule, Super};
+        if let Rule(name) = expr
+            && let Some(index) = params.iter().position(|p| p == name)
+        {
+            return Some(Reference::Parameter(index));
+        }
+        let (name, scope) = match expr {
+            Rule(name) | Apply { rule: name, .. } => {
+                (*name, author.lookup().dispatch(self.lookup(), name).grammar)
+            }
+            Super(name) => (*name, author.parent()),
+            _ => return None,
+        };
+        let target = scope.and_then(|g| Some((g, g.rule_id(name)?)));
+        Some(Reference::Call { name, target })
+    }
+
     /// Resolves explicit calls on demand using each branch's lexical scope
     /// and this grammar as the dispatch entry. No analysis is cached.
     ///
@@ -153,30 +186,24 @@ impl<'g> CompiledGrammar<'g> {
             }
             let start = calls.len();
             for (branch, expression, author) in grammar.branches(id) {
-                let lookup = author.lookup();
                 let params = &author
                     .declaration(branch.declaration)
                     .expect("branch author")
                     .params;
                 expression.visit(&mut |expr| {
-                    let (name, scope) = match expr {
-                        RuleExpression::Rule(name) if params.contains(name) => return,
-                        RuleExpression::Rule(name) | RuleExpression::Apply { rule: name, .. } => {
-                            (*name, Some(lookup.dispatch(self.lookup(), name)))
-                        }
-                        RuleExpression::Super(name) => (*name, lookup.parent()),
-                        _ => return,
+                    let Some(Reference::Call { name, target }) =
+                        self.reference(author, params, expr)
+                    else {
+                        return;
                     };
-                    let target = scope.and_then(|scope| {
-                        let scope = scope.grammar?;
-                        let id = scope.rule_id(name)?;
+                    let target = target.map(|(scope, id)| {
                         let target = scope.slot_declaration(id);
                         // All entry slots are already scheduled. Only ancestor
                         // scopes can introduce additional, shadowed bodies.
                         if scope.layer != self.layer && rules[target.0].is_none() {
                             pending.push((scope, id));
                         }
-                        Some(target)
+                        target
                     });
                     calls.push(RuleCall {
                         branch,
@@ -190,7 +217,7 @@ impl<'g> CompiledGrammar<'g> {
         GrammarAnalysis { rules, calls }
     }
 
-    fn slot_declaration(&self, id: RuleId) -> DeclarationId {
+    pub(super) fn slot_declaration(&self, id: RuleId) -> DeclarationId {
         let slot = self.slots[id.0];
         let owner = self.ancestor(slot.depth).expect("rule owner");
         DeclarationId(owner.first_id + slot.index)
