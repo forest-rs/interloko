@@ -2,7 +2,7 @@
 //! handles counted repetitions and frames each program before parsing it.
 
 use super::{CompiledGrammar, Verb, compose};
-use arbeto::{Parser, RuleNode, Span};
+use arbeto::{Parser, Span, SyntaxTree};
 
 #[derive(Debug, PartialEq)]
 enum Value<'s> {
@@ -97,11 +97,14 @@ impl<'g, 's> Reader<'g, 's> {
         Ok(n)
     }
 
-    fn parse(&mut self, rule: &'static str, start: usize) -> Result<RuleNode<'static, 's>, String> {
+    fn parse(
+        &mut self,
+        rule: &'static str,
+        start: usize,
+    ) -> Result<SyntaxTree<'static, 's>, String> {
         self.parser
-            .parse(rule, &self.file[start..self.pos], start)
+            .parse_syntax(rule, &self.file[start..self.pos], start)
             .into_result()
-            .map(|p| p.root)
             .map_err(|e| format!("invalid {rule} at byte {}", e.span.start))
     }
 
@@ -110,24 +113,25 @@ impl<'g, 's> Reader<'g, 's> {
         for _ in 0..lines {
             self.line()?;
         }
-        let node = self.parse(rule, start)?;
-        for child in node.children.iter().filter(|n| n.is_named()) {
-            let name = child.binding_name.expect("record field label");
-            let text = child.text.trim_end_matches(['\r', '\n']);
+        let tree = self.parse(rule, start)?;
+        let record = tree.root().find_rule(rule).expect("record rule");
+        for child in record.named_children() {
+            let name = child.element().binding_name.expect("record field label");
+            let text = child.text().trim_end_matches(['\r', '\n']);
             let value = if child.is_rule("string-line") {
                 Value::String(text)
             } else {
                 let n = text
                     .parse()
-                    .map_err(|_| format!("invalid {name} at byte {}", child.span.start))?;
+                    .map_err(|_| format!("invalid {name} at byte {}", child.span().start))?;
                 if child.is_rule("ref-line") {
                     Value::Object(n)
                 } else {
                     Value::Integer(n)
                 }
             };
-            let id = self.push(child.span.start, name, value);
-            self.catalog.0[id].span = child.span;
+            let id = self.push(child.span().start, name, value);
+            self.catalog.0[id].span = child.span();
         }
         Ok(())
     }
@@ -149,9 +153,10 @@ impl<'g, 's> Reader<'g, 's> {
             } else {
                 self.line()?
             };
-            let node = self.parse("value-head", start)?;
+            let tree = self.parse("value-head", start)?;
+            let node = tree.root().find_rule("value-head").expect("value rule");
             let invalid = || format!("out-of-range value at byte {start}");
-            let value = match node.alternative_name {
+            let value = match node.element().alternative_name {
                 Some("integer") => Value::Integer(text.parse().map_err(|_| invalid())?),
                 Some("object") => Value::Object(text.parse().map_err(|_| invalid())?),
                 Some("string") => Value::String(text),
@@ -209,7 +214,14 @@ impl<'g, 's> Reader<'g, 's> {
             let start = self.pos;
             let header = self.line()?;
             let address = self.parse("slot", start)?;
-            if address.find_rule("digits").unwrap().text.parse::<usize>() != Ok(slot) {
+            if address
+                .root()
+                .find_rule("digits")
+                .unwrap()
+                .text()
+                .parse::<usize>()
+                != Ok(slot)
+            {
                 return Err(format!("expected object #{slot} at byte {start}"));
             }
             if header.ends_with(" recycled") {
@@ -326,8 +338,12 @@ pub(super) fn visit<'s>(
     let mut input = Reader::new(file, &grammar);
     for _ in 0..input.objects()? {
         let program = input.program("program")?;
-        let address = program.syntax.find_rule("address").expect("program header");
-        visit_program(address.text, &program);
+        let address = program
+            .syntax
+            .root()
+            .find_rule("address")
+            .expect("program header");
+        visit_program(address.text(), &program);
     }
     input.tasks()?;
     Ok(input.catalog)
@@ -423,16 +439,21 @@ mod tests {
             format!("{VERSION}{metadata}{first}{second}0 clocks\n0 queued tasks\n0 suspended tasks\n0 active connections with listeners\n").replace('\n', "\r\n");
         let mut addresses = vec![];
         let index = visit(&file, |address, v| {
-            v.ast.check(&v.syntax);
+            v.ast.check(v.syntax.root());
             addresses.push(address);
-            let record = v.syntax.leaves().map(|n| n.text).collect::<String>();
+            let record = v
+                .syntax
+                .root()
+                .leaves()
+                .map(|n| n.text())
+                .collect::<String>();
             assert_eq!(
                 record,
                 if address == "#0:0" { first } else { second }.replace('\n', "\r\n")
             );
             if address == "#0:0" {
-                let call = v.syntax.find_rule("call").unwrap();
-                assert_eq!(call.span.start, file.find(":ping").unwrap());
+                let call = v.syntax.root().find_rule("call").unwrap();
+                assert_eq!(call.span().start, file.find(":ping").unwrap());
             }
         })
         .unwrap();
@@ -472,15 +493,19 @@ mod tests {
         let mut count = 0;
         let mut nodes = 0;
         let index = visit(&file, |_, v| {
-            v.ast.check(&v.syntax);
+            v.ast.check(v.syntax.root());
             for id in v.ast.ids() {
                 let span = v.ast[id].span;
                 assert_eq!(v.text(id), &file[span.start..span.end]);
                 nodes += 1;
             }
-            let span = v.syntax.span;
+            let span = v.syntax.root().span();
             assert_eq!(
-                v.syntax.leaves().map(|n| n.text).collect::<String>(),
+                v.syntax
+                    .root()
+                    .leaves()
+                    .map(|n| n.text())
+                    .collect::<String>(),
                 &file[span.start..span.end]
             );
             count += 1;

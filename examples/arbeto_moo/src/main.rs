@@ -11,7 +11,7 @@ use std::io::{self, Read};
 use std::{env, fs, process::ExitCode};
 
 use arbeto::{
-    CompiledGrammar, Parser, RuleNode, interpret_rule_error_compiled, line_column_at_byte_offset,
+    CompiledGrammar, Parser, SyntaxTree, interpret_rule_error_compiled, line_column_at_byte_offset,
     parse_grammar_source_full,
 };
 use ast::{Ast, Kind, NodeId};
@@ -49,7 +49,7 @@ fn compose(layers: impl IntoIterator<Item = &'static str>) -> CompiledGrammar<'s
 }
 
 struct Verb<'s> {
-    syntax: RuleNode<'static, 's>,
+    syntax: SyntaxTree<'static, 's>,
     ast: Ast,
 }
 
@@ -69,7 +69,7 @@ impl<'s> Verb<'s> {
         offset: usize,
     ) -> Result<Self, String> {
         let syntax = parser
-            .parse_lossless(rule, source, offset)
+            .parse_syntax(rule, source, offset)
             .into_result()
             .map_err(|error| {
                 let detail =
@@ -87,14 +87,19 @@ impl<'s> Verb<'s> {
                     .collect::<Vec<_>>()
                     .join(" or ");
                 format!("{line}:{column}: expected {expected}")
-            })?
-            .root;
-        let ast = Ast::lower(syntax.find_rule("verb").expect("verb in both grammars"))?;
+            })?;
+        let ast = Ast::lower(
+            syntax
+                .root()
+                .find_rule("verb")
+                .expect("verb in both grammars"),
+        )?;
         Ok(Self { syntax, ast })
     }
 
     fn text(&self, id: NodeId) -> &'s str {
         self.syntax
+            .root()
             .text_at(self.ast[id].span)
             .expect("verb node in region")
     }
@@ -163,13 +168,10 @@ impl<'s> Verb<'s> {
     }
 }
 
-fn recover<'s>(
-    mut g: CompiledGrammar<'static>,
-    source: &'s str,
-) -> arbeto::RecoveryReport<'static, 's> {
+fn recover<'s>(mut g: CompiledGrammar<'static>, source: &'s str) -> SyntaxTree<'static, 's> {
     g.push_layer(parse_grammar_source_full(include_str!("../recover.arbeto")))
         .expect("valid editing layer");
-    arbeto::inspect_region_lossless(&g, "block", source, 0).with_recovery(&g)
+    g.parser().parse_recovering("block", source, 0)
 }
 
 fn run() -> Result<(), String> {
@@ -215,21 +217,23 @@ fn run() -> Result<(), String> {
     let grammar = dialect(tag.as_deref());
     if mode.as_deref() == Some("--recover") {
         let report = recover(grammar, &source);
-        let root = report.root.unwrap();
+        let root = report.root();
         let mut statements: Vec<_> = root
             .walk()
             .filter(|n| n.is_rule("block"))
-            .flat_map(|block| &block.children)
-            .filter(|n| n.is_named() || n.kind == arbeto::RuleNodeKind::RecoveryError)
+            .flat_map(|block| block.children())
+            .filter(|n| {
+                n.name().is_some() || n.element().kind == arbeto::RuleNodeKind::RecoveryError
+            })
             .collect();
-        statements.sort_by_key(|n| n.span.start);
+        statements.sort_by_key(|n| n.span().start);
         for node in statements {
             println!(
                 "{}..{} {} {:?}",
-                node.span.start,
-                node.span.end,
+                node.span().start,
+                node.span().end,
                 node.name().unwrap_or("error"),
-                node.text
+                node.text()
             );
         }
         if !report.errors.is_empty() {
@@ -249,7 +253,12 @@ fn run() -> Result<(), String> {
     let result = match mode.as_deref() {
         None => verb.references(),
         Some("--ast") => verb.dump(),
-        Some("--round-trip") => verb.syntax.leaves().map(|node| node.text).collect(),
+        Some("--round-trip") => verb
+            .syntax
+            .root()
+            .leaves()
+            .map(|node| node.text())
+            .collect(),
         _ => return Err(USAGE.into()),
     };
     print!("{result}");

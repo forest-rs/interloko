@@ -150,7 +150,7 @@ fn main() {
         let syntax = parser.parse_syntax("verb", source, 19);
         assert!(syntax.errors.is_empty(), "{address}");
         check_syntax(syntax.root_at(0).unwrap(), &tree);
-        let ast = ast::Ast::lower(tree.find_rule("verb").unwrap()).unwrap();
+        let ast = ast::Ast::lower(syntax.root_at(0).unwrap().find_rule("verb").unwrap()).unwrap();
         assert_eq!(ast.ids().last(), Some(ast.root()));
         let ours = green(&mut parser, &rules, source);
         assert_eq!(
@@ -203,11 +203,9 @@ fn main() {
     measure("mooR frontend", &lowered, |s| {
         black_box(parse_program_frontend(s, CompileOptions::default()).unwrap());
     });
-    measure("Arbeto indexed", &lowered, |s| {
-        let tree = interpret_region_lossless(&grammar, "verb", s, 0)
-            .unwrap()
-            .root;
-        let ast = ast::Ast::lower(tree.find_rule("verb").unwrap()).unwrap();
+    compare_storage("Arbeto indexed AST", &grammar, &lowered, |parser, s| {
+        let tree = parser.parse_syntax("verb", s, 0).into_result().unwrap();
+        let ast = ast::Ast::lower(tree.root().find_rule("verb").unwrap()).unwrap();
         black_box((tree, ast));
     });
 }

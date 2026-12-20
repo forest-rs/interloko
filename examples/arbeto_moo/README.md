@@ -30,8 +30,10 @@ source order. IDs belong to one verb. Children precede their parent,
 so a forward scan can compute subtree information without recursion.
 The last ID is the root.
 
-The lossless syntax tree keeps the original spelling, delimiters,
-whitespace and block comments. String statements such as `"note";`
+The parser stores lossless syntax in a separate flat buffer. The AST
+builder reads [`SyntaxCursor`](../../crates/arbeto/src/matcher/syntax.rs)
+values and keeps only IDs and spans. The syntax tree retains the original
+spelling, delimiters, whitespace and block comments. String statements such as `"note";`
 remain visible in both representations. `--round-trip` writes the
 syntax leaves in order. The reference report uses the AST to distinguish
 `pass(@args)`, built-ins, system references, and static or computed

@@ -2,7 +2,7 @@ use super::*;
 
 fn parse(source: &str) -> Verb<'_> {
     let v = Verb::parse(&grammar(), source, 0).unwrap();
-    v.ast.check(&v.syntax);
+    v.ast.check(v.syntax.root());
     v
 }
 
@@ -88,9 +88,13 @@ fn operator_folds_preserve_precedence_and_associativity() {
 fn trivia_case_and_non_ascii_text_survive_embedding() {
     let source = " /* π */\r\n\"note\"; return2 = 1; ReTuRn-1;\t";
     let v = Verb::parse(&grammar(), source, 50).unwrap();
-    v.ast.check(&v.syntax);
+    v.ast.check(v.syntax.root());
     assert_eq!(
-        v.syntax.leaves().map(|n| n.text).collect::<String>(),
+        v.syntax
+            .root()
+            .leaves()
+            .map(|n| n.text())
+            .collect::<String>(),
         source
     );
     for (kind, text) in [
@@ -185,7 +189,7 @@ fn dialects_share_maps_and_paired_loops_but_isolate_extensions() {
     assert!(Verb::parse(&classic, shared, 0).is_err());
     for g in [&moor, &toast] {
         let v = Verb::parse(g, shared, 21).unwrap();
-        v.ast.check(&v.syntax);
+        v.ast.check(v.syntax.root());
         assert_eq!(
             v.ast
                 .ids()
@@ -196,12 +200,12 @@ fn dialects_share_maps_and_paired_loops_but_isolate_extensions() {
     }
     let declarations = "let {x, @rest} = args; const y = x; global z; let = 3;";
     let v = Verb::parse(&moor, declarations, 0).unwrap();
-    v.ast.check(&v.syntax);
+    v.ast.check(v.syntax.root());
     assert!(v.ast.ids().any(|id| v.ast[id].kind == Kind::Let));
     assert!(Verb::parse(&toast, declarations, 0).is_err());
     let bits = "return data[^..$] &. ~1 << 2 + 3;";
     let v = Verb::parse(&toast, bits, 0).unwrap();
-    v.ast.check(&v.syntax);
+    v.ast.check(v.syntax.root());
     assert!(v.ast.ids().any(|id| v.text(id) == "~1 << 2 + 3"));
     assert!(Verb::parse(&moor, bits, 0).is_err());
     assert!(Verb::parse(&toast, "return ^;", 0).is_err());
@@ -212,31 +216,35 @@ fn recovery_retains_nested_blocks_and_skips_delimiters_inside_strings() {
     let text = "if (ready) x = \";\" + /* ; */ ; player:tell(1); else y = ; return 2; endif";
     assert!(Verb::parse(&grammar(), text, 0).is_err());
     let report = recover(grammar(), text);
-    let root = report.root.unwrap();
+    let root = report.root();
     assert_eq!(report.errors.len(), 2);
-    assert_eq!(root.find_rule("call").unwrap().text, ":tell(1)");
-    assert_eq!(root.find_rule("return").unwrap().text, "return 2;");
-    assert_eq!(root.leaves().map(|n| n.text).collect::<String>(), text);
+    assert_eq!(root.find_rule("call").unwrap().text(), ":tell(1)");
+    assert_eq!(root.find_rule("return").unwrap().text(), "return 2;");
+    assert_eq!(root.leaves().map(|n| n.text()).collect::<String>(), text);
 }
 
 #[test]
 fn return_has_one_identifier_token_and_only_real_operators_create_branches() {
     let verb = parse("return foo;");
-    let syntax = &verb.syntax;
-    let names =
-        |root: &RuleNode<'static, '_>| root.walk().filter_map(|n| n.name()).collect::<Vec<_>>();
+    let syntax = verb.syntax.root();
+    let names = |root: arbeto::SyntaxCursor<'_, 'static, '_>| {
+        root.walk().filter_map(|n| n.name()).collect::<Vec<_>>()
+    };
     assert_eq!(
         names(syntax),
         ["verb", "block", "return", "kw-return", "identifier"]
     );
-    let leaves: Vec<_> = syntax.leaves().map(|n| n.text).collect();
+    let leaves: Vec<_> = syntax.leaves().map(|n| n.text()).collect();
     assert_eq!(leaves, ["return", " ", "foo", ";"]);
     let id = syntax.find_rule("identifier").unwrap();
-    assert!(matches!(id.kind, arbeto::RuleNodeKind::Token { .. }));
-    assert_eq!(id.span, arbeto::Span::new(7, 10));
+    assert!(matches!(
+        id.element().kind,
+        arbeto::RuleNodeKind::Token { .. }
+    ));
+    assert_eq!(id.span(), arbeto::Span::new(7, 10));
 
     let binary = parse("return foo + bar * baz;");
-    let sum = binary.syntax.find_rule("sum").unwrap();
+    let sum = binary.syntax.root().find_rule("sum").unwrap();
     assert_eq!(
         names(sum),
         [
@@ -249,5 +257,5 @@ fn return_has_one_identifier_token_and_only_real_operators_create_branches() {
             "identifier"
         ]
     );
-    assert_eq!(sum.find_rule("product").unwrap().text, "bar * baz");
+    assert_eq!(sum.find_rule("product").unwrap().text(), "bar * baz");
 }

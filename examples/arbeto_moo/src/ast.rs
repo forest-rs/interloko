@@ -3,9 +3,9 @@
 
 use std::ops::{Index, Range};
 
-use arbeto::{RuleNode, Span};
+use arbeto::{Span, SyntaxCursor};
 
-type Syntax<'s> = RuleNode<'static, 's>;
+type Syntax<'a, 's> = SyntaxCursor<'a, 'static, 's>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct NodeId(usize);
@@ -92,7 +92,7 @@ impl Index<NodeId> for Ast {
 }
 
 impl Ast {
-    pub fn lower(syntax: &Syntax<'_>) -> Result<Self, String> {
+    pub fn lower(syntax: Syntax<'_, '_>) -> Result<Self, String> {
         let mut builder = Builder::default();
         let root = builder.lower(syntax, false)?;
         debug_assert_eq!(root, builder.ast.root());
@@ -130,7 +130,7 @@ impl Ast {
     }
 
     #[cfg(test)]
-    pub fn check(&self, syntax: &Syntax<'_>) {
+    pub fn check(&self, syntax: Syntax<'_, '_>) {
         assert_eq!(self[self.root()].kind, Kind::Verb);
         let mut incoming = vec![0; self.nodes.len()];
         for parent in self.ids() {
@@ -168,19 +168,11 @@ struct Builder {
     pending: Vec<NodeId>,
 }
 
-fn named<'a, 's>(n: &'a Syntax<'s>) -> impl Iterator<Item = &'a Syntax<'s>> {
-    n.children.iter().filter(|child| child.is_named())
-}
-
-fn first<'a, 's>(n: &'a Syntax<'s>) -> &'a Syntax<'s> {
-    named(n).next().expect("required child in verb grammar")
-}
-
 impl Builder {
-    fn lower(&mut self, n: &Syntax<'_>, in_index: bool) -> Result<NodeId, String> {
+    fn lower(&mut self, n: Syntax<'_, '_>, in_index: bool) -> Result<NodeId, String> {
         use Kind::*;
         let name = n.name().expect("named syntax node");
-        let mut children = named(n);
+        let mut children = n.named_children();
         let kind = match name {
             "identifier" | "pass" => Name,
             "error" => Error,
@@ -191,25 +183,26 @@ impl Builder {
             "first" => {
                 return Err(format!(
                     "bare ^ outside a subscript at byte {}",
-                    n.span.start
+                    n.span().start
                 ));
             }
             "last" if in_index => Last,
             "last" => {
                 return Err(format!(
                     "bare $ outside a subscript at byte {}",
-                    n.span.start
+                    n.span().start
                 ));
             }
             "equals" | "prefix" => Operator,
             "empty" => Empty,
-            "unary" if n.alternative_name.is_none() => {
-                let mut receiver = self.lower(first(n), in_index)?;
-                for part in named(n).skip(1) {
+            "unary" if n.element().alternative_name.is_none() => {
+                let mut receiver =
+                    self.lower(children.next().expect("postfix receiver"), in_index)?;
+                for part in children {
                     let kind = match part.name() {
                         Some("property") => Property,
                         Some("call") => Call,
-                        Some("subscript") if named(part).nth(1).is_some() => Slice,
+                        Some("subscript") if part.named_children().nth(1).is_some() => Slice,
                         Some("subscript") => Index,
                         _ => unreachable!("postfix grammar"),
                     };
@@ -231,10 +224,10 @@ impl Builder {
                     if kind == Assign && !self.ast.is_target(left) {
                         return Err(format!(
                             "invalid assignment target at byte {}",
-                            n.span.start
+                            n.span().start
                         ));
                     }
-                    let operator = self.ast.push(Operator, op.span, &[]);
+                    let operator = self.ast.push(Operator, op.span(), &[]);
                     let right = self.lower(children.next().expect("right operand"), in_index)?;
                     let span = self.ast[left].span.cover(self.ast[right].span);
                     left = self.ast.push(kind, span, &[left, operator, right]);
@@ -242,9 +235,9 @@ impl Builder {
                 return Ok(left);
             }
             "system" => {
-                let marker = self
-                    .ast
-                    .push(System, Span::new(n.span.start, n.span.start + 1), &[]);
+                let marker =
+                    self.ast
+                        .push(System, Span::new(n.span().start, n.span().start + 1), &[]);
                 let kind = if children.any(|c| c.is_rule("parens")) {
                     Call
                 } else {
@@ -254,28 +247,28 @@ impl Builder {
             }
             _ => return self.branch(n, branch_kind(n)?, None, in_index),
         };
-        Ok(self.ast.push(kind, n.span, &[]))
+        Ok(self.ast.push(kind, n.span(), &[]))
     }
 
     fn branch(
         &mut self,
-        node: &Syntax<'_>,
+        node: Syntax<'_, '_>,
         kind: Kind,
         receiver: Option<NodeId>,
         in_index: bool,
     ) -> Result<NodeId, String> {
         let start = self.pending.len();
-        let mut span = node.span;
+        let mut span = node.span();
         if let Some(id) = receiver {
             self.pending.push(id);
             span = span.cover(self.ast[id].span);
         }
-        for child in named(node) {
+        for child in node.named_children() {
             if child.name().unwrap().starts_with("kw-") {
                 continue;
             }
             if child.is_rule("arguments") || child.is_rule("binding") {
-                for arg in named(child) {
+                for arg in child.named_children() {
                     let id = self.lower(arg, in_index)?;
                     self.pending.push(id);
                 }
@@ -300,45 +293,47 @@ impl Builder {
     }
 }
 
-fn branch_kind(node: &Syntax<'_>) -> Result<Kind, String> {
+fn branch_kind(node: Syntax<'_, '_>) -> Result<Kind, String> {
     use Kind::*;
-    Ok(match (node.name().unwrap(), node.alternative_name) {
-        ("verb", _) => Verb,
-        ("block", _) => Block,
-        ("expression-statement", _) => Expression,
-        ("return", _) => Return,
-        ("branch", _) => If,
-        ("else-if", _) => ElseIf,
-        ("otherwise", _) => Else,
-        ("loop", Some("for" | "pair")) => For,
-        ("map", _) => Map,
-        ("entry", _) => Entry,
-        ("declaration", Some("let")) => Let,
-        ("declaration", Some("const")) => Const,
-        ("declaration", Some("global")) => Global,
-        ("loop", Some("while")) => While,
-        ("jump", Some("break")) => Break,
-        ("jump", Some("continue")) => Continue,
-        ("fork", _) => Fork,
-        ("attempt", _) => Try,
-        ("handler", _) => Except,
-        ("cleanup", _) => Finally,
-        ("codes", Some("any")) => Any,
-        ("codes", _) => Codes,
-        ("unary", Some("prefix")) => Unary,
-        ("conditional", _) => Conditional,
-        ("target", Some("optional")) => Optional,
-        ("target", Some("required")) => Required,
-        ("target", Some("rest")) => Rest,
-        ("scatter", _) => Scatter,
-        ("group" | "condition", _) => Group,
-        ("list", _) => List,
-        ("range", _) => Range,
-        ("parens", _) => Arguments,
-        ("builtin", Some("pass")) => Pass,
-        ("builtin", _) => Builtin,
-        ("argument", Some("splice")) => Splice,
-        ("catch", _) => Catch,
-        other => return Err(format!("unexpected grammar node {other:?}")),
-    })
+    Ok(
+        match (node.name().unwrap(), node.element().alternative_name) {
+            ("verb", _) => Verb,
+            ("block", _) => Block,
+            ("expression-statement", _) => Expression,
+            ("return", _) => Return,
+            ("branch", _) => If,
+            ("else-if", _) => ElseIf,
+            ("otherwise", _) => Else,
+            ("loop", Some("for" | "pair")) => For,
+            ("map", _) => Map,
+            ("entry", _) => Entry,
+            ("declaration", Some("let")) => Let,
+            ("declaration", Some("const")) => Const,
+            ("declaration", Some("global")) => Global,
+            ("loop", Some("while")) => While,
+            ("jump", Some("break")) => Break,
+            ("jump", Some("continue")) => Continue,
+            ("fork", _) => Fork,
+            ("attempt", _) => Try,
+            ("handler", _) => Except,
+            ("cleanup", _) => Finally,
+            ("codes", Some("any")) => Any,
+            ("codes", _) => Codes,
+            ("unary", Some("prefix")) => Unary,
+            ("conditional", _) => Conditional,
+            ("target", Some("optional")) => Optional,
+            ("target", Some("required")) => Required,
+            ("target", Some("rest")) => Rest,
+            ("scatter", _) => Scatter,
+            ("group" | "condition", _) => Group,
+            ("list", _) => List,
+            ("range", _) => Range,
+            ("parens", _) => Arguments,
+            ("builtin", Some("pass")) => Pass,
+            ("builtin", _) => Builtin,
+            ("argument", Some("splice")) => Splice,
+            ("catch", _) => Catch,
+            other => return Err(format!("unexpected grammar node {other:?}")),
+        },
+    )
 }
