@@ -33,6 +33,10 @@ pub enum RuleNodeRole {
     CharacterClass,
     /// A node produced by an opaque `until(...)` expression.
     OpaqueRegion,
+    /// Complete input of a lossless parse, including outer trivia.
+    Region,
+    /// Skipped source retained by a lossless parse.
+    Trivia,
     /// A synthetic node inserted by recovery to cover source that
     /// the matcher could not parse. Only produced by recovering
     /// entry points such as [`interpret_region_recovering`](crate::interpret_region_recovering); never
@@ -74,6 +78,14 @@ pub enum RuleNodeKind<'g> {
         /// Delimiter that ended the opaque region.
         delimiter: &'g str,
     },
+    /// A lossless region wrapping the requested rule and its outer trivia.
+    Region,
+    /// One skipped match. The node's `alternative_name` holds the grammar
+    /// label, or `whitespace` or `comment` for default trivia.
+    Trivia {
+        /// The grammar's trivia rule, or `None` for the default policy.
+        rule: Option<&'g str>,
+    },
     /// Synthetic node inserted by recovering parse paths to cover a
     /// source region the matcher could not parse. The node's
     /// [`RuleNode::span`] and [`RuleNode::text`] describe the
@@ -91,6 +103,8 @@ impl<'g> RuleNodeKind<'g> {
             Self::Literal { .. } => RuleNodeRole::Literal,
             Self::CharacterClass { .. } => RuleNodeRole::CharacterClass,
             Self::OpaqueRegion { .. } => RuleNodeRole::OpaqueRegion,
+            Self::Region => RuleNodeRole::Region,
+            Self::Trivia { .. } => RuleNodeRole::Trivia,
             Self::RecoveryError => RuleNodeRole::RecoveryError,
         }
     }
@@ -100,10 +114,7 @@ impl<'g> RuleNodeKind<'g> {
     pub const fn name(self) -> Option<&'g str> {
         match self {
             Self::Rule { name, .. } => Some(name),
-            Self::Literal { .. }
-            | Self::CharacterClass { .. }
-            | Self::OpaqueRegion { .. }
-            | Self::RecoveryError => None,
+            _ => None,
         }
     }
 
@@ -112,10 +123,7 @@ impl<'g> RuleNodeKind<'g> {
     pub const fn literal(self) -> Option<&'g str> {
         match self {
             Self::Literal { value } => Some(value),
-            Self::Rule { .. }
-            | Self::CharacterClass { .. }
-            | Self::OpaqueRegion { .. }
-            | Self::RecoveryError => None,
+            _ => None,
         }
     }
 
@@ -124,10 +132,7 @@ impl<'g> RuleNodeKind<'g> {
     pub const fn character_class(self) -> Option<&'g str> {
         match self {
             Self::CharacterClass { value } => Some(value),
-            Self::Rule { .. }
-            | Self::Literal { .. }
-            | Self::OpaqueRegion { .. }
-            | Self::RecoveryError => None,
+            _ => None,
         }
     }
 
@@ -136,10 +141,7 @@ impl<'g> RuleNodeKind<'g> {
     pub const fn opaque_delimiter(self) -> Option<&'g str> {
         match self {
             Self::OpaqueRegion { delimiter } => Some(delimiter),
-            Self::Rule { .. }
-            | Self::Literal { .. }
-            | Self::CharacterClass { .. }
-            | Self::RecoveryError => None,
+            _ => None,
         }
     }
 
@@ -160,6 +162,8 @@ impl fmt::Display for RuleNodeKindLabel<'_> {
             RuleNodeKind::Literal { value } => write!(formatter, "literal:{value}"),
             RuleNodeKind::CharacterClass { value } => write!(formatter, "class:{value}"),
             RuleNodeKind::OpaqueRegion { delimiter } => write!(formatter, "until:{delimiter}"),
+            RuleNodeKind::Region => formatter.write_str("region"),
+            RuleNodeKind::Trivia { .. } => formatter.write_str("trivia"),
             RuleNodeKind::RecoveryError => formatter.write_str("recovery-error"),
         }
     }
@@ -174,6 +178,8 @@ impl RuleNodeRole {
             Self::Literal => "literal",
             Self::CharacterClass => "character-class",
             Self::OpaqueRegion => "opaque-region",
+            Self::Region => "region",
+            Self::Trivia { .. } => "trivia",
             Self::RecoveryError => "recovery-error",
         }
     }
@@ -273,8 +279,8 @@ impl<'g, 's> RuleNode<'g, 's> {
         self.role() == RuleNodeRole::NamedRule
     }
 
-    /// Returns true when this node came from a literal, class, or opaque syntax
-    /// expression rather than a named grammar rule.
+    /// Returns true for nodes other than named grammar rules, including
+    /// trivia and region wrappers.
     #[must_use]
     pub fn is_anonymous(&self) -> bool {
         !self.is_named()
@@ -296,6 +302,20 @@ impl<'g, 's> RuleNode<'g, 's> {
     #[must_use]
     pub fn opaque_delimiter(&self) -> Option<&str> {
         self.kind.opaque_delimiter()
+    }
+
+    /// Resolves a file-relative span within this node's original text.
+    /// Returns `None` outside the node or at invalid UTF-8 boundaries.
+    #[must_use]
+    pub fn text_at(&self, span: Span) -> Option<&'s str> {
+        self.text
+            .get(span.start.checked_sub(self.span.start)?..span.end.checked_sub(self.span.start)?)
+    }
+
+    /// Iterates over terminal nodes in source order. For lossless trees,
+    /// concatenating their text reconstructs the entire region.
+    pub fn leaves(&self) -> impl Iterator<Item = &Self> {
+        self.walk().filter(|node| node.children.is_empty())
     }
 
     /// Returns a preorder iterator over this node and all descendants.
@@ -470,6 +490,14 @@ pub enum OwnedRuleNodeKind {
         /// Delimiter that ended the opaque region.
         delimiter: String,
     },
+    /// A lossless region wrapping the requested rule and its outer trivia.
+    Region,
+    /// One skipped match. The node's `alternative_name` holds the grammar
+    /// label, or `whitespace` or `comment` for default trivia.
+    Trivia {
+        /// The grammar's trivia rule, or `None` for the default policy.
+        rule: Option<String>,
+    },
     /// Synthetic node inserted by recovering parse paths to cover a
     /// region the matcher could not parse. See [`RuleNodeKind::RecoveryError`].
     RecoveryError,
@@ -484,6 +512,8 @@ impl OwnedRuleNodeKind {
             Self::Literal { .. } => RuleNodeRole::Literal,
             Self::CharacterClass { .. } => RuleNodeRole::CharacterClass,
             Self::OpaqueRegion { .. } => RuleNodeRole::OpaqueRegion,
+            Self::Region => RuleNodeRole::Region,
+            Self::Trivia { .. } => RuleNodeRole::Trivia,
             Self::RecoveryError => RuleNodeRole::RecoveryError,
         }
     }
@@ -516,6 +546,10 @@ impl OwnedRuleNode {
                 },
                 RuleNodeKind::OpaqueRegion { delimiter } => OwnedRuleNodeKind::OpaqueRegion {
                     delimiter: delimiter.to_string(),
+                },
+                RuleNodeKind::Region => OwnedRuleNodeKind::Region,
+                RuleNodeKind::Trivia { rule } => OwnedRuleNodeKind::Trivia {
+                    rule: rule.map(ToString::to_string),
                 },
                 RuleNodeKind::RecoveryError => OwnedRuleNodeKind::RecoveryError,
             },
@@ -577,6 +611,20 @@ impl OwnedRuleNode {
     #[must_use]
     pub fn is_named(&self) -> bool {
         self.role() == RuleNodeRole::NamedRule
+    }
+
+    /// Resolves a file-relative span within this node's original text.
+    /// Returns `None` outside the node or at invalid UTF-8 boundaries.
+    #[must_use]
+    pub fn text_at(&self, span: Span) -> Option<&str> {
+        self.text
+            .get(span.start.checked_sub(self.span.start)?..span.end.checked_sub(self.span.start)?)
+    }
+
+    /// Iterates over terminal nodes in source order. For lossless trees,
+    /// concatenating their text reconstructs the entire region.
+    pub fn leaves(&self) -> impl Iterator<Item = &Self> {
+        self.walk().filter(|node| node.children.is_empty())
     }
 
     /// Returns a preorder iterator over this node and all descendants.
@@ -699,7 +747,8 @@ impl<'a, 'g, 's> Iterator for RuleNodeWalk<'a, 'g, 's> {
 /// fails, callers receive [`ParseError`] instead.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Parse<'g, 's> {
-    /// Root parse node.
+    /// Requested rule for ordinary parsing, or the complete region
+    /// for [`crate::interpret_region_lossless`].
     pub root: RuleNode<'g, 's>,
 }
 
@@ -709,7 +758,8 @@ pub struct Parse<'g, 's> {
 /// an incomplete parse successful: [`ParseReport::error`] is populated whenever
 /// complete-region parsing failed. When the root rule matched before trailing
 /// input failed, [`ParseReport::root`] preserves that matched tree so callers
-/// can still inspect it.
+/// can still inspect it. [`crate::inspect_region_lossless`] also retains
+/// unmatched bytes under a region wrapper on failure.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParseReport<'g, 's> {
     /// Matched root node, if the root rule itself matched.

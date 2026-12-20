@@ -322,8 +322,8 @@ explicit [`TriviaPolicy`] on [`CompiledGrammar`] via
 [`CompiledGrammar::with_trivia_policy`] (`TriviaPolicy::Rule("space")` for a
 custom rule name, or `TriviaPolicy::None` to disable automatic skipping).
 
-While skipping trivia, recursive trivia skipping is suspended, trivia nodes are
-discarded from the parse tree, and each step requires forward progress so
+While skipping trivia, recursive trivia skipping is suspended. Ordinary
+parsing omits trivia nodes. Each step requires forward progress so
 nullable or cyclic trivia rules cannot loop infinitely. Child grammars inherit
 their parent's trivia policy unless they declare or override `trivia`.
 
@@ -356,6 +356,38 @@ assert!(parse.root.find_rules("trivia").is_empty());
 // Default `//` comments are no longer treated as trivia.
 assert!(interpret_region_compiled(&compiled, "pair", "// nope\nalpha: beta", 0).is_err());
 ```
+
+### Lossless syntax trees
+
+Use [`interpret_region_lossless`] to keep whitespace and comments. The
+region wrapper contains the original rule and any leading and trailing
+trivia. Interior trivia appears between children. Prefer named captures
+over child indices when switching from ordinary parsing. A skipped match
+has role [`RuleNodeRole::Trivia`] and carries the matched alternative label.
+The default policy uses `whitespace` and `comment`. Custom grammars choose
+their own labels.
+
+```rust
+use arbeto::{CompiledGrammar, RuleNodeRole, interpret_region_lossless, parse_grammar_source};
+
+let rules = parse_grammar_source(
+    r"rule trivia raw = [\s]+ #space | `#` [^\r\n]* #comment
+rule pair = word `+` word
+rule word = [a-z]+",
+);
+let grammar = CompiledGrammar::compile(rules);
+let source = "# π\r\nx + y  ";
+let region = interpret_region_lossless(&grammar, "pair", source, 20).unwrap().root;
+let comment = region.leaves().find(|n| n.alternative_name == Some("comment")).unwrap();
+assert_eq!(comment.role(), RuleNodeRole::Trivia);
+assert_eq!(region.text_at(comment.span), Some("# π"));
+assert_eq!(region.leaves().map(|n| n.text).collect::<String>(), source);
+```
+
+[`RuleNode::text_at`] resolves a semantic object's span even if the region
+starts partway through a file. Owned trees keep the same spans and leaves.
+For incomplete input, [`inspect_region_lossless`] returns the original
+diagnostic and an error leaf covering the unparsed bytes.
 
 ## Grammar composition
 

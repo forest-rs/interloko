@@ -75,8 +75,8 @@ pub enum TriviaPolicy<'g> {
     /// fails or makes zero progress.
     ///
     /// While skipping trivia, recursive trivia skipping and farthest-error
-    /// tracking are suspended, and matched trivia nodes are discarded rather
-    /// than added to the parse tree. A nullable or cyclic trivia rule cannot
+    /// tracking are suspended. Lossless parsing retains a leaf for each
+    /// skipped match. A nullable or cyclic trivia rule cannot
     /// loop infinitely because each step requires forward progress.
     Rule(&'g str),
     /// Disable automatic trivia skipping even for non-`raw` rules.
