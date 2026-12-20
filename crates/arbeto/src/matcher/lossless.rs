@@ -3,7 +3,10 @@
 
 use alloc::vec::Vec;
 
-use super::{MemoKey, ParseContext, RuleMatch, SyntaxElement, inspect_region_with, recovery_node};
+use super::{
+    MemoKey, ParseContext, ParseStorage, RuleMatch, SyntaxElement, inspect_region_with,
+    recovery_node,
+};
 use crate::{
     CompiledGrammar, Parse, ParseError, ParseReport, RuleNode, RuleNodeKind, Span, TriviaPolicy,
 };
@@ -42,7 +45,8 @@ pub fn inspect_region_lossless<'g, 's>(
     source: &'s str,
     source_offset: usize,
 ) -> ParseReport<'g, 's> {
-    let mut context = ParseContext::new(source, source_offset, grammar.lookup());
+    let mut storage = ParseStorage::new();
+    let mut context = storage.start(source, source_offset, grammar.lookup());
     let mut report = inspect_region_with(&mut context, root_rule);
     let mut children = Vec::new();
     if let Some(root) = report.root.take() {
@@ -140,7 +144,9 @@ impl<'g, 's> ParseContext<'_, 'g, 's> {
                         in_trivia: true,
                     };
                     let Some(&RuleMatch::Matched(id)) =
-                        self.memo.get(pos, &key, &mut self.metrics.memo_probes)
+                        self.memo
+                            .rules
+                            .get(pos, &key, &mut self.metrics.memo_probes)
                     else {
                         unreachable!("matched trivia")
                     };

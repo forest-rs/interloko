@@ -116,6 +116,13 @@ impl<'g> MatchArena<'g> {
         }
     }
 
+    fn clear(&mut self) {
+        self.nodes.clear();
+        self.links.clear();
+        self.pending.clear();
+        self.in_token = false;
+    }
+
     /// Records a childless node and pushes it as a pending child.
     fn push_leaf(&mut self, kind: RuleNodeKind<'g>, start: usize, end: usize) {
         if self.in_token {
@@ -260,6 +267,73 @@ struct ParseFailure<'g> {
     committed: bool,
 }
 
+/// Storage shared by independent parses of the same grammar. Only these
+/// buffers survive between calls. Input borrows and work counters live in
+/// a fresh ParseContext for each region.
+struct ParseStorage<'g> {
+    arena: MatchArena<'g>,
+    memo: MemoTables<'g>,
+}
+
+struct MemoTables<'g> {
+    rules: PositionMemo<MemoKey, RuleMatch>,
+    applications: PositionMemo<ApplyMemoKey<'g>, Result<ApplyMatch<'g>, ParseFailure<'g>>>,
+    // Only diagnostic passes retain detailed failures.
+    failures: Vec<ParseFailure<'g>>,
+    /// End of a custom trivia run by byte position, or usize::MAX if uncached.
+    trivia: Vec<usize>,
+}
+
+impl MemoTables<'_> {
+    fn clear(&mut self) {
+        self.rules.clear();
+        self.applications.clear();
+        self.failures.clear();
+        self.trivia.clear();
+    }
+}
+
+impl<'g> ParseStorage<'g> {
+    const fn new() -> Self {
+        Self {
+            arena: MatchArena::new(),
+            memo: MemoTables {
+                rules: PositionMemo::new(),
+                applications: PositionMemo::new(),
+                failures: Vec::new(),
+                trivia: Vec::new(),
+            },
+        }
+    }
+
+    fn start<'a, 's>(
+        &'a mut self,
+        source: &'s str,
+        source_offset: usize,
+        root_lookup: RuleLookup<'a, 'g>,
+    ) -> ParseContext<'a, 'g, 's> {
+        ParseContext {
+            source,
+            source_offset,
+            root_lookup,
+            trivia_first: match root_lookup.trivia_policy() {
+                TriviaPolicy::Rule(name) => root_lookup
+                    .resolve_rule(name)
+                    .map_or(First::ANY, |target| target.first),
+                _ => First::ANY,
+            },
+            arena: &mut self.arena,
+            memo: &mut self.memo,
+            next_frame_id: 0,
+            metrics: ParseMetrics::default(),
+            collect_expected: true,
+            farthest: None,
+            lookahead_depth: 0,
+            trivia_depth: 0,
+        }
+    }
+}
+
 struct ParseContext<'a, 'g, 's> {
     source: &'s str,
     source_offset: usize,
@@ -269,18 +343,14 @@ struct ParseContext<'a, 'g, 's> {
     /// even inside rules inherited from an ancestor grammar.
     root_lookup: RuleLookup<'a, 'g>,
     trivia_first: First,
-    arena: MatchArena<'g>,
-    memo: PositionMemo<MemoKey, RuleMatch>,
-    apply_memo: PositionMemo<ApplyMemoKey<'g>, Result<ApplyMatch<'g>, ParseFailure<'g>>>,
+    arena: &'a mut MatchArena<'g>,
+    memo: &'a mut MemoTables<'g>,
     next_frame_id: usize,
-    // Only diagnostic passes retain detailed failures.
-    failures: Vec<ParseFailure<'g>>,
     metrics: ParseMetrics,
     // Region matching first tests the grammar without allocating expectations.
     // Recovery also defers them until a skipped region needs a diagnostic.
     collect_expected: bool,
-    /// The failure that got farthest into the source, when the parse
-    /// tracks it; see [`Self::tracking_farthest`].
+    /// The farthest failure, tracked only for [`interpret_rule_error`].
     farthest: Option<Option<ParseFailure<'g>>>,
     /// How many lookaheads and raw (token) rules enclose the expression
     /// being matched. A failure inside a lookahead is how it succeeds or
@@ -291,51 +361,21 @@ struct ParseContext<'a, 'g, 's> {
     /// trivia skipping is suppressed so a custom trivia rule (and any helper
     /// rule it calls) runs in raw mode and cannot re-enter trivia skipping.
     trivia_depth: usize,
-    /// Per-position memoization cache for [`TriviaPolicy::Rule`] skips.
-    /// Allocated lazily on first custom-trivia skip; entries hold the end
-    /// byte offset after skipping trivia, or `usize::MAX` when uncached.
-    trivia_memo: Vec<usize>,
+}
+
+// Neither a failed match nor an unwinding visitor should leave a previous
+// region's entries (including owned diagnostic vectors) in reusable storage.
+impl Drop for ParseContext<'_, '_, '_> {
+    fn drop(&mut self) {
+        self.clear_matches();
+    }
 }
 
 impl<'a, 'g, 's> ParseContext<'a, 'g, 's> {
-    fn new(source: &'s str, source_offset: usize, root_lookup: RuleLookup<'a, 'g>) -> Self {
-        Self {
-            source,
-            source_offset,
-            root_lookup,
-            trivia_first: match root_lookup.trivia_policy() {
-                TriviaPolicy::Rule(name) => root_lookup
-                    .resolve_rule(name)
-                    .map_or(First::ANY, |target| target.first),
-                _ => First::ANY,
-            },
-            arena: MatchArena::new(),
-            memo: PositionMemo::new(),
-            apply_memo: PositionMemo::new(),
-            next_frame_id: 0,
-            failures: Vec::new(),
-            metrics: ParseMetrics::default(),
-            collect_expected: true,
-            farthest: None,
-            lookahead_depth: 0,
-            trivia_depth: 0,
-            trivia_memo: Vec::new(),
-        }
-    }
-
-    /// A context that also tracks the farthest failure, at the cost of
-    /// recording every failure: what an error report needs, since the
-    /// failure a rule returns is often where a repetition or option gave
-    /// up rather than where the source went wrong.
-    fn tracking_farthest(
-        source: &'s str,
-        source_offset: usize,
-        root_lookup: RuleLookup<'a, 'g>,
-    ) -> Self {
-        Self {
-            farthest: Some(None),
-            ..Self::new(source, source_offset, root_lookup)
-        }
+    fn clear_matches(&mut self) {
+        self.arena.clear();
+        self.memo.clear();
+        self.next_frame_id = 0;
     }
 
     const fn in_trivia(&self) -> bool {
@@ -366,7 +406,7 @@ impl<'a, 'g, 's> ParseContext<'a, 'g, 's> {
         {
             return position;
         }
-        if let Some(&cached) = self.trivia_memo.get(position)
+        if let Some(&cached) = self.memo.trivia.get(position)
             && cached != usize::MAX
         {
             return cached;
@@ -396,10 +436,10 @@ impl<'a, 'g, 's> ParseContext<'a, 'g, 's> {
         self.arena.pending.truncate(pending_from);
         self.lookahead_depth -= 1;
         self.trivia_depth -= 1;
-        if position >= self.trivia_memo.len() {
-            self.trivia_memo.resize(position + 1, usize::MAX);
+        if position >= self.memo.trivia.len() {
+            self.memo.trivia.resize(position + 1, usize::MAX);
         }
-        self.trivia_memo[position] = current;
+        self.memo.trivia[position] = current;
         current
     }
 
@@ -485,7 +525,11 @@ impl<'a, 'g, 's> ParseContext<'a, 'g, 's> {
 
     fn finish_metrics(&self) -> ParseMetrics {
         ParseMetrics {
-            memo_entries: self.memo.len().saturating_add(self.apply_memo.len()),
+            memo_entries: self
+                .memo
+                .rules
+                .len()
+                .saturating_add(self.memo.applications.len()),
             nodes_recorded: self
                 .metrics
                 .nodes_recorded
@@ -526,6 +570,11 @@ impl<K: PartialEq, V> PositionMemo<K, V> {
             heads: Vec::new(),
             entries: Vec::new(),
         }
+    }
+
+    fn clear(&mut self) {
+        self.heads.clear();
+        self.entries.clear();
     }
 
     fn len(&self) -> usize {
@@ -640,7 +689,7 @@ pub fn inspect_region<'g, 's>(
     source_offset: usize,
 ) -> ParseReport<'g, 's> {
     inspect_region_with(
-        &mut ParseContext::new(source, source_offset, RuleLookup::from_slice(rules)),
+        &mut ParseStorage::new().start(source, source_offset, RuleLookup::from_slice(rules)),
         root_rule,
     )
 }
@@ -654,7 +703,7 @@ pub fn inspect_region_compiled<'g, 's>(
     source_offset: usize,
 ) -> ParseReport<'g, 's> {
     inspect_region_with(
-        &mut ParseContext::new(source, source_offset, grammar.lookup()),
+        &mut ParseStorage::new().start(source, source_offset, grammar.lookup()),
         root_rule,
     )
 }
@@ -726,7 +775,8 @@ pub fn interpret_region_recovering<'g, 's>(
     let item_raw = lookup
         .rule(item)
         .is_some_and(|rule| matches!(rule.trivia, TriviaMode::Raw));
-    let mut context = ParseContext::new(source, source_offset, entry);
+    let mut storage = ParseStorage::new();
+    let mut context = storage.start(source, source_offset, entry);
     let mut children = Vec::new();
     let mut errors = Vec::new();
     let mut position = if raw { 0 } else { context.skip_trivia(0) };
@@ -869,9 +919,8 @@ fn match_region<'g>(
     let root = match result {
         Ok(id) => id,
         Err(_) => {
-            let metrics = context.finish_metrics();
-            *context = ParseContext::new(context.source, context.source_offset, lookup);
-            context.metrics = metrics;
+            context.metrics = context.finish_metrics();
+            context.clear_matches();
             let error = interpret_rule(context, lookup, root_rule, 0, RuleUse::Root)
                 .expect_err("diagnostics preserve matching")
                 .into_error(context.source_offset);
@@ -948,7 +997,9 @@ fn interpret_rule_error_with<'g>(
         .rule(rule_name)
         .is_some_and(|rule| matches!(rule.trivia, TriviaMode::Raw));
     let position = source.floor_char_boundary(position);
-    let mut context = ParseContext::tracking_farthest(source, source_offset, entry);
+    let mut storage = ParseStorage::new();
+    let mut context = storage.start(source, source_offset, entry);
+    context.farthest = Some(None);
     let Err(failure) = interpret_rule(&mut context, lookup, rule_name, position, RuleUse::Root)
     else {
         return context
@@ -1021,6 +1072,7 @@ fn interpret_resolved_rule<'g>(
     let key = MemoKey { id, in_trivia };
     if let Some(&cached) = context
         .memo
+        .rules
         .get(position, &key, &mut context.metrics.memo_probes)
     {
         let result = match cached {
@@ -1032,14 +1084,14 @@ fn interpret_resolved_rule<'g>(
                 ));
             }
             RuleMatch::Matched(node) => Ok(node),
-            RuleMatch::Diagnostic(index) => Err(context.failures[index].clone()),
+            RuleMatch::Diagnostic(index) => Err(context.memo.failures[index].clone()),
             RuleMatch::Rejected => Err(ParseFailure::rejected(position)),
         };
         context.metrics.memo_hits = context.metrics.memo_hits.saturating_add(1);
         return result;
     }
     context.metrics.memo_misses = context.metrics.memo_misses.saturating_add(1);
-    let slot = context.memo.insert(position, key, RuleMatch::Active);
+    let slot = context.memo.rules.insert(position, key, RuleMatch::Active);
     // Only raw controls diagnostics. A token independently controls syntax.
     let raw = matches!(rule.trivia, TriviaMode::Raw);
     context.lookahead_depth += usize::from(raw);
@@ -1052,12 +1104,12 @@ fn interpret_resolved_rule<'g>(
     let result = interpret_rule_definition(context, target, position, shape);
     context.arena.in_token = outer_token;
     context.lookahead_depth -= usize::from(raw);
-    context.memo.entries[slot].value = match &result {
+    context.memo.rules.entries[slot].value = match &result {
         Ok(node) => RuleMatch::Matched(*node),
         Err(_) if !context.collect_expected => RuleMatch::Rejected,
         Err(failure) => {
-            let index = context.failures.len();
-            context.failures.push(failure.clone());
+            let index = context.memo.failures.len();
+            context.memo.failures.push(failure.clone());
             RuleMatch::Diagnostic(index)
         }
     };
@@ -1868,9 +1920,11 @@ fn interpret_application<'g>(
         caller_frame: params.map(|frame| frame.id),
         in_trivia: context.in_trivia(),
     };
-    if let Some(result) = context
-        .apply_memo
-        .get(position, &key, &mut context.metrics.memo_probes)
+    if let Some(result) =
+        context
+            .memo
+            .applications
+            .get(position, &key, &mut context.metrics.memo_probes)
     {
         context.metrics.memo_hits = context.metrics.memo_hits.saturating_add(1);
         let applied = result.as_ref().map_err(Clone::clone)?;
@@ -1938,7 +1992,7 @@ fn interpret_application<'g>(
         }),
         Err(failure) => Err(failure.clone()),
     };
-    context.apply_memo.insert(position, key, memoized);
+    context.memo.applications.insert(position, key, memoized);
     result
 }
 
@@ -2083,4 +2137,51 @@ fn literal_boundary_ok(source: &str, end: usize, literal: &str) -> bool {
         .as_bytes()
         .get(end)
         .is_none_or(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'_' | b'-' | b'?'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse_grammar_source;
+
+    #[test]
+    fn only_capacity_survives_between_regions() {
+        let g = CompiledGrammar::compile(parse_grammar_source(
+            "rule trivia raw = [_]+
+             rule root = pair<digit>+ `!`
+             rule pair<x> = x x
+             rule digit token = [0-9]",
+        ));
+        let mut storage = ParseStorage::new();
+        let large = "_12".repeat(512) + "!";
+        let cases = [
+            (large.as_str(), 0, true),
+            ("_12?", 90, false), // replay with detailed expectations
+            ("34!", 7, true),
+            ("34!?", 0, false), // successful prefix with trailing input
+            ("_56!", 1, true),
+        ];
+        let mut capacity = None;
+        for (source, offset, valid) in cases {
+            let report =
+                inspect_region_with(&mut storage.start(source, offset, g.lookup()), "root");
+            assert_eq!(report.is_success(), valid);
+            // Includes work counters, diagnostic expectations and absolute spans.
+            assert_eq!(report, inspect_region_compiled(&g, "root", source, offset));
+
+            assert!(storage.arena.nodes.is_empty());
+            assert!(storage.memo.rules.entries.is_empty());
+            assert!(storage.memo.applications.entries.is_empty());
+            assert!(storage.memo.trivia.is_empty());
+            assert!(storage.memo.failures.is_empty());
+            let current = [
+                storage.arena.nodes.capacity(),
+                storage.memo.rules.entries.capacity(),
+                storage.memo.applications.entries.capacity(),
+                storage.memo.trivia.capacity(),
+            ];
+            assert!(current.iter().all(|&n| n > 0));
+            assert_eq!(current, *capacity.get_or_insert(current));
+        }
+    }
 }
