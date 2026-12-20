@@ -53,24 +53,30 @@ pub(super) fn inspect<'g, 's>(
 ) -> ParseReport<'g, 's> {
     let (root, error) = match_region(context, root_rule);
     let mut open = Vec::<RuleNode>::new();
-    events::emit_region(context, root, error.as_ref(), |event, capacity| {
-        let node = match event {
-            SyntaxEvent::Start(element) | SyntaxEvent::Token(element) => RuleNode {
-                kind: element.kind,
-                span: element.span,
-                text: element.text,
-                alternative_name: element.alternative_name,
-                binding_name: element.binding_name,
-                children: Vec::with_capacity(capacity),
-            },
-            SyntaxEvent::Finish => open.pop().expect("balanced region"),
-        };
-        if matches!(event, SyntaxEvent::Start(_)) || open.is_empty() {
-            open.push(node);
-        } else {
-            open.last_mut().unwrap().children.push(node);
-        }
-    });
+    events::emit_region(
+        context,
+        root,
+        error.as_ref(),
+        |_| false,
+        |event, capacity| {
+            let node = match event {
+                SyntaxEvent::Start(element) | SyntaxEvent::Token(element) => RuleNode {
+                    kind: element.kind,
+                    span: element.span,
+                    text: element.text,
+                    alternative_name: element.alternative_name,
+                    binding_name: element.binding_name,
+                    children: Vec::with_capacity(capacity),
+                },
+                SyntaxEvent::Finish => open.pop().expect("balanced region"),
+            };
+            if matches!(event, SyntaxEvent::Start(_)) || open.is_empty() {
+                open.push(node);
+            } else {
+                open.last_mut().unwrap().children.push(node);
+            }
+        },
+    );
     debug_assert_eq!(open.len(), 1);
     ParseReport {
         root: open.pop(),

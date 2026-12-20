@@ -148,7 +148,7 @@ fn main() {
             .root;
         assert_eq!(tree.leaves().map(|n| n.text).collect::<String>(), source);
         let syntax = parser.parse_syntax("verb", source, 19);
-        assert!(syntax.error.is_none(), "{address}");
+        assert!(syntax.errors.is_empty(), "{address}");
         check_syntax(syntax.root_at(0).unwrap(), &tree);
         let ast = ast::Ast::lower(tree.find_rule("verb").unwrap()).unwrap();
         assert_eq!(ast.ids().last(), Some(ast.root()));

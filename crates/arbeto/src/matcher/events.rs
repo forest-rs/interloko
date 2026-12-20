@@ -64,17 +64,19 @@ pub(super) fn visit<'g, 's>(
     if let Some(error) = error {
         return Err(error);
     }
-    emit_region(context, root, None, |event, _| emit(event));
+    emit_region(context, root, None, |_| false, |event, _| emit(event));
     Ok(context.finish_metrics())
 }
 
 /// The stream API emits only complete regions. Tree builders also retain
 /// failed regions, with a single leaf for any unparsed suffix. The second
 /// callback argument hints at the child count before trivia is restored.
+/// A winning recovery rule replaces its entire subtree with one error leaf.
 pub(super) fn emit_region<'g, 's>(
     context: &mut ParseContext<'_, 'g, 's>,
     root: Option<NodeId>,
     error: Option<&ParseError<'g>>,
+    mut recover: impl FnMut(SyntaxElement<'g, 's>) -> bool,
     mut emit: impl FnMut(SyntaxEvent<'g, 's>, usize),
 ) {
     let source = context.source;
@@ -99,6 +101,7 @@ pub(super) fn emit_region<'g, 's>(
                 binding: None,
             },
             start,
+            &mut recover,
             &mut emit,
         );
     }
@@ -131,6 +134,7 @@ impl<'g, 's> ParseContext<'_, 'g, 's> {
         &mut self,
         link: ChildLink<'g>,
         cursor: usize,
+        recover: &mut impl FnMut(SyntaxElement<'g, 's>) -> bool,
         emit: &mut impl FnMut(SyntaxEvent<'g, 's>, usize),
     ) -> usize {
         let node = &self.arena.nodes[link.node];
@@ -148,11 +152,19 @@ impl<'g, 's> ParseContext<'_, 'g, 's> {
             binding_name: link.binding,
         };
         self.trivia_between(cursor, span.start, |t| emit(SyntaxEvent::Token(t), 0));
-        if matches!(element.kind, RuleNodeKind::Rule { .. }) {
+        if element.kind.name().is_some() && recover(element) {
+            emit(
+                SyntaxEvent::Token(SyntaxElement {
+                    kind: RuleNodeKind::RecoveryError,
+                    ..element
+                }),
+                0,
+            );
+        } else if matches!(element.kind, RuleNodeKind::Rule { .. }) {
             emit(SyntaxEvent::Start(element), children.len());
             let mut next = span.start;
             for i in children {
-                next = self.visit_child(self.arena.links[i], next, emit);
+                next = self.visit_child(self.arena.links[i], next, recover, emit);
             }
             self.trivia_between(next, span.end, |t| emit(SyntaxEvent::Token(t), 0));
             emit(SyntaxEvent::Finish, 0);

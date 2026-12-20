@@ -553,15 +553,22 @@ diagnostic and an error leaf covering the unparsed bytes.
 
 ### Recovering within a rule
 
-An editor can add a fallback after valid alternatives, then call
-[`ParseReport::with_recovery`] with the inspection grammar. Only this
-explicit step interprets `@recover`. Existing validation callers can keep
-the strict grammar. A fallback names the rule to retry for diagnostics
+Use [`Parser::parse_recovering`] with an editing grammar to retain
+fallbacks as error leaves in indexed syntax. Add each fallback after the
+valid alternatives. The matching declaration determines whether `@recover`
+applies, even when another layer adds branches to the same rule.
+
+When migrating from `parse_syntax`'s single `error` field, check
+`tree.errors.is_empty()` or use `tree.into_result()?` for strict parsing.
+Use `tree.root()` to inspect partial or recovered syntax. Moving the cursor
+with `root_at` leaves diagnostics at the original offset.
+
+A fallback names the rule to retry for diagnostics
 and consumes a bounded piece of input. Here a closing brace belongs to
 the enclosing block, so a damaged item cannot swallow it.
 
 ```rust
-use arbeto::{CompiledGrammar, inspect_region_lossless, parse_grammar_source_full};
+use arbeto::{CompiledGrammar, parse_grammar_source_full};
 
 let base = parse_grammar_source_full(r"
     grammar records
@@ -582,13 +589,12 @@ let editing = parse_grammar_source_full(r"
 
 let grammar = CompiledGrammar::compose(base, [editing]).unwrap();
 let source = "{1; x; 3;}";
-let report = inspect_region_lossless(&grammar, "block", source, 0)
-    .with_recovery(&grammar);
-let tree = report.root.unwrap();
+let tree = grammar.parser().parse_recovering("block", source, 0);
+let block = tree.root().children().next().unwrap();
 
-assert_eq!(report.errors.len(), 1);
-assert_eq!(tree.find_rules("item").len(), 2);
-assert_eq!(tree.leaves().map(|n| n.text).collect::<String>(), source);
+assert_eq!(tree.errors.len(), 1);
+assert_eq!(block.children().filter(|n| n.element().kind.name() == Some("item")).count(), 2);
+assert_eq!(block.children().map(|n| n.element().text).collect::<String>(), source);
 ```
 
 ## Grammar composition

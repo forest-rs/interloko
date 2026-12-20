@@ -88,7 +88,7 @@ impl<'a, 'g> Parser<'a, 'g> {
     ///
     /// To migrate a reader from [`Self::parse_lossless`], use `tree.root()`
     /// for the region, `cursor.children()` for its children and
-    /// `cursor.element()` for text, spans and metadata. Check `tree.error`
+    /// `cursor.element()` for text, spans and metadata. Check `tree.errors`
     /// before relying on a complete match. Both APIs preserve damaged input.
     ///
     /// ```
@@ -98,7 +98,7 @@ impl<'a, 'g> Parser<'a, 'g> {
     ///     "rule name token = [a-z]+",
     /// ));
     /// let tree = grammar.parser().parse_syntax("name", "oak ", 5);
-    /// assert!(tree.error.is_none());
+    /// assert!(tree.errors.is_empty());
     /// let name = tree.root().children().next().unwrap().element();
     /// assert_eq!(name.text, "oak");
     /// assert_eq!(name.span, Span::new(5, 8));
@@ -112,7 +112,29 @@ impl<'a, 'g> Parser<'a, 'g> {
         source: &'s str,
         source_offset: usize,
     ) -> super::SyntaxTree<'g, 's> {
-        super::syntax::parse(&mut self.start(source, source_offset), root_rule)
+        super::syntax::parse(&mut self.start(source, source_offset), root_rule, None)
+    }
+
+    /// Parse with a grammar that explicitly marks fallback rules with
+    /// `@recover=target`. Each winning fallback becomes one error leaf with
+    /// its exact spelling and origin. Nested failures in that leaf are hidden.
+    ///
+    /// Diagnostics for the target rule precede any final region error.
+    /// Unmarked rules behave as in [`Self::parse_syntax`]. Use a separate
+    /// grammar without fallback rules for strict validation.
+    #[must_use]
+    pub fn parse_recovering<'s>(
+        &mut self,
+        root_rule: &'g str,
+        source: &'s str,
+        source_offset: usize,
+    ) -> super::SyntaxTree<'g, 's> {
+        let grammar = self.grammar;
+        super::syntax::parse(
+            &mut self.start(source, source_offset),
+            root_rule,
+            Some(grammar),
+        )
     }
 
     /// Visits a successful region without materializing a tree. No events
