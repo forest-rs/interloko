@@ -43,6 +43,27 @@ Lowering also checks assignment targets, scatter rest targets and bare
 `$` in subscripts. This example does no name resolution, loop scope
 checking, type checking or execution.
 
+## From a grammar match to syntax
+
+For `return foo;` the lossless tree contains four leaves. The outer
+region also retains any leading and trailing trivia.
+
+```text
+Region
+  verb
+    block
+      return
+        kw-return "return"
+        trivia " "
+        identifier "foo"
+        literal ";"
+```
+
+The grammar marks `statement` and `atom` as `inline`. The precedence
+rules use `collapse`, so `return foo + bar * baz;` adds a `sum` containing
+a `product`. The `identifier` rule is a `token`, so each name keeps one
+span even though the grammar recognizes its characters individually.
+
 ## Values and objects in a textdump
 
 [Numeric tokens](numbers.arbeto) are shared by the verb grammar and
@@ -76,7 +97,7 @@ the dot line and uses the same verb for stored programs and queued tasks.
 ```text
 rule program = header verb terminator
 rule task-program = verb terminator
-rule end-of-verb := &terminator
+rule end-of-verb inline := &terminator
 rule terminator raw = [.] newline
 ```
 
