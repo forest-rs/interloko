@@ -6,6 +6,7 @@
 //! [`CompiledGrammar`], and the internal [`RuleLookup`] adapter used by the
 //! matcher to resolve rules across single-slice and inherited grammars.
 
+mod analysis;
 mod composition;
 mod first;
 pub(crate) use first::First;
@@ -15,6 +16,7 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
+pub use analysis::{GrammarAnalysis, RuleCall};
 use composition::Edit;
 pub(crate) use composition::Origin;
 pub use composition::{AlternativeChange, AlternativeChangeKind, AlternativeExplanation};

@@ -22,9 +22,9 @@ pub use expr::{
 };
 pub use grammar::{
     AlternativeChange, AlternativeChangeKind, AlternativeExplanation, AlternativeId,
-    CompiledGrammar, DeclarationId, EffectiveRule, EffectiveRuleResolution, NamedAlternative,
-    OverriddenRule, RuleAnnotation, RuleDefinitionKind, RuleId, RuleShape, SourceAuthoredRule,
-    TRIVIA_RULE_NAME, TriviaMode, TriviaPolicy,
+    CompiledGrammar, DeclarationId, EffectiveRule, EffectiveRuleResolution, GrammarAnalysis,
+    NamedAlternative, OverriddenRule, RuleAnnotation, RuleCall, RuleDefinitionKind, RuleId,
+    RuleShape, SourceAuthoredRule, TRIVIA_RULE_NAME, TriviaMode, TriviaPolicy,
 };
 pub use matcher::{
     Parser, SyntaxElement, SyntaxEvent, inspect_region, inspect_region_compiled,
