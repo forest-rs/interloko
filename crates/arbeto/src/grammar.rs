@@ -325,7 +325,7 @@ impl<'g> SourceAuthoredRule<'g> {
     ///
     /// Useful for callers that already hold parsed [`RuleExpression`] values
     /// (such as compiler-projected grammars) and want to assemble a
-    /// [`CompiledGrammar`] without re-serializing to `.grammar` source.
+    /// [`CompiledGrammar`] without re-serializing to `.arbeto` source.
     #[must_use]
     pub fn new(name: &'g str, expression: RuleExpression<'g>) -> Self {
         Self {

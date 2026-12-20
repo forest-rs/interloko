@@ -91,7 +91,7 @@ effective-grammar-rule:base-loko/function-definition
 Each direct rule identifies its owner, stable id, expression, structured
 source data, grammar resource and declaration span. For example,
 `grammar-rule:base-loko/call-expression` points into
-`grammars/base_loko.grammar`. Each effective rule records which declaration
+`grammars/base_loko.arbeto`. Each effective rule records which declaration
 won and which previous declaration it replaced.
 
 ### Migration for inspection clients
@@ -183,7 +183,7 @@ grammar:records                   RecordsRegionGrammar extends BaseLokoGrammar
 ```
 
 `CalculatorRegionGrammar` is grammar-driven. Its direct rules are loaded from
-`crates/interloko_compiler/grammars/calculator.grammar`:
+`crates/interloko_compiler/grammars/calculator.arbeto`:
 
 ```text
 grammar calculator
@@ -232,7 +232,7 @@ calculator-specific validation, but it is no longer a duplicate recognizer, a
 hidden token parser, or a bespoke expression-tree walker.
 
 `RecordsRegionGrammar` is also grammar-driven. Its direct rules are loaded from
-`crates/interloko_compiler/grammars/records.grammar`:
+`crates/interloko_compiler/grammars/records.arbeto`:
 
 ```text
 grammar records

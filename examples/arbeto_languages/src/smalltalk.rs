@@ -11,7 +11,7 @@ use ast::Method;
 
 pub const SAMPLE: &str = include_str!("../select.st");
 pub const DAMAGED: &str = include_str!("../recover.st");
-const GRAMMAR: &str = include_str!("../smalltalk.grammar");
+const GRAMMAR: &str = include_str!("../smalltalk.arbeto");
 
 fn method<'s>(grammar: &CompiledGrammar<'static>, source: &'s str) -> Result<Method<'s>, String> {
     let parse = interpret_region_lossless(grammar, "method", source, 0).map_err(|error| {
@@ -239,7 +239,7 @@ fn rename_requires_a_valid_matching_selector_with_the_same_shape() {
 }
 
 pub fn recover(source: &str) -> arbeto::RecoveryReport<'static, '_> {
-    let g = super::compile(GRAMMAR, &[include_str!("../smalltalk-recover.grammar")]);
+    let g = super::compile(GRAMMAR, &[include_str!("../smalltalk-recover.arbeto")]);
     arbeto::inspect_region_lossless(&g, "method", source, 0).with_recovery(&g)
 }
 

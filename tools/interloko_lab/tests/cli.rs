@@ -727,7 +727,7 @@ fn report_generates_staged_records_html() {
     assert!(html.contains("RecordsRegionGrammar"));
     assert!(html.contains("Grammar package, rules, and actions"));
     assert!(html.contains("grammar-package:records"));
-    assert!(html.contains("grammar-resource:records/grammars/records.grammar"));
+    assert!(html.contains("grammar-resource:records/grammars/records.arbeto"));
     assert!(html.contains("grammar-rule:records/record-definition"));
     assert!(html.contains("effective-grammar-rule:records/record-definition"));
     assert!(html.contains("grammar-action:records/record-definition"));
@@ -1136,7 +1136,7 @@ fn invoke_affordance_runs_read_only_views() {
     assert!(grammar_rule.contains("grammar rule grammar-rule:base-loko/function-definition"));
     assert!(grammar_rule.contains("origin source-authored"));
     assert!(
-        grammar_rule.contains("location resource:grammars/base_loko.grammar/function-definition")
+        grammar_rule.contains("location resource:grammars/base_loko.arbeto/function-definition")
     );
 
     let expression = run_lab(&[

@@ -21,8 +21,8 @@ use super::{
     source_span_data, staged_action_error_diagnostic, staged_expected_diagnostic,
 };
 
-const RECORDS_GRAMMAR_RESOURCE: &str = "grammars/records.grammar";
-const RECORDS_GRAMMAR_SOURCE: &str = include_str!("../../grammars/records.grammar");
+const RECORDS_GRAMMAR_RESOURCE: &str = "grammars/records.arbeto";
+const RECORDS_GRAMMAR_SOURCE: &str = include_str!("../../grammars/records.arbeto");
 
 pub(super) fn parse_region(body: &str, source_offset: usize) -> StagedRegionEmission {
     let grammar = parse_source_authored_grammar(RECORDS_GRAMMAR_SOURCE);

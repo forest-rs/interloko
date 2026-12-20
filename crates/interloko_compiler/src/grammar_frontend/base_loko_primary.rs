@@ -81,7 +81,7 @@ fn recover_bindings(grammar: &CompiledGrammar, report: &mut arbeto::RecoveryRepo
     let mut editing = grammar.clone();
     if editing
         .push_layer(arbeto::parse_grammar_source_full(include_str!(
-            "../../grammars/recover_loko.grammar"
+            "../../grammars/recover_loko.arbeto"
         )))
         .is_err()
     {

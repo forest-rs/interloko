@@ -12,9 +12,9 @@ use crate::source_data::{self, SourceData};
 
 use super::{StagedRuleApplication, StagedRuleCount, source_span_data};
 
-pub(super) const BASE_LOKO_GRAMMAR_SOURCE: &str = include_str!("../../grammars/base_loko.grammar");
+pub(super) const BASE_LOKO_GRAMMAR_SOURCE: &str = include_str!("../../grammars/base_loko.arbeto");
 pub(super) const DERIVED_HOST_GRAMMAR_SOURCE: &str =
-    include_str!("../../grammars/derived_host.grammar");
+    include_str!("../../grammars/derived_host.arbeto");
 
 const LOKO_RESERVED_WORDS: &[&str] = &[
     "define",
@@ -89,8 +89,8 @@ pub(super) fn compile_base_loko_grammar() -> CompiledGrammar {
     parse_source_authored_grammar(BASE_LOKO_GRAMMAR_SOURCE)
 }
 
-pub(super) const MATCH_FORM_SOURCE: &str = include_str!("../../grammars/match_form.grammar");
-pub(super) const BRACE_CALL_SOURCE: &str = include_str!("../../grammars/brace_call.grammar");
+pub(super) const MATCH_FORM_SOURCE: &str = include_str!("../../grammars/match_form.arbeto");
+pub(super) const BRACE_CALL_SOURCE: &str = include_str!("../../grammars/brace_call.arbeto");
 
 /// The host picks priority subject to each layer's declared dependencies.
 /// The environment contributes its own named entry layer last.

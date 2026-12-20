@@ -305,7 +305,7 @@ impl<'s> Reader<'s> {
 }
 
 pub(super) fn parse_value(file: &str) -> Result<Catalog<'_>, String> {
-    let mut input = Reader::new(file, compose([include_str!("../values.grammar")]));
+    let mut input = Reader::new(file, compose([include_str!("../values.arbeto")]));
     input.value()?;
     input.finish()?;
     Ok(input.catalog)
@@ -318,9 +318,9 @@ pub(super) fn visit<'s>(
     let mut input = Reader::new(
         file,
         compose([
-            include_str!("../verb.grammar"),
-            include_str!("../values.grammar"),
-            include_str!("../textdump.grammar"),
+            include_str!("../verb.arbeto"),
+            include_str!("../values.arbeto"),
+            include_str!("../textdump.arbeto"),
         ]),
     );
     for _ in 0..input.objects()? {
