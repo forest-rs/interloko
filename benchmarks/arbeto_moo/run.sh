@@ -15,6 +15,7 @@ fi
 moor=$(cd "${MOOR:-$root/../../custodian/moor}" && pwd)
 git -C "$moor" rev-parse HEAD
 cat > "$work/Cargo.toml" <<EOF
+[workspace]
 [package]
 name = "moo-compare"
 edition = "2024"

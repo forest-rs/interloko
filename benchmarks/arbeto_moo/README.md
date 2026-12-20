@@ -14,10 +14,14 @@ uses only verbs accepted by both frontends. Both paths include construction
 and destruction. Grammar compilation, disk reads, record framing and checking
 the output are outside measurement.
 
-The most comparable rows are the lossless syntax trees. The grammars and
-tree shapes differ. The two lowering rows also do different work. mooR
-resolves names and scopes and drops its syntax tree. The example retains
-both trees and checks selected structural constraints.
+The most comparable rows are the lossless syntax trees. Before timing, the
+runner counts branches and tokens in both Rowan trees and reports the
+maximum branch depth, counting the root as depth one. Arbeto includes an
+outer region around each verb. Both trees count trivia as tokens.
+
+The two lowering rows also do different work. mooR resolves names and
+scopes and drops its syntax tree. The example retains both trees and
+checks selected structural constraints.
 
 A separate instrumented release build reports allocation and reallocation
 calls and cumulative bytes requested (including growth, excluding shrinkage).
@@ -27,9 +31,10 @@ of seven full-corpus passes. Compare runs on the same machine.
 
 The events row consumes every element without retaining a tree. The Arbeto
 Rowan adapter instead feeds the same events to a green tree builder. It gives
-each rule a distinct kind and groups terminals by category. It validates
-every tree against its input. The adapter omits action and capture metadata,
-which a semantic consumer could store separately.
+each retained rule and named token a distinct kind and groups anonymous
+terminals by category. It validates every tree against its input. The
+adapter omits action and capture metadata, which a semantic consumer
+could store separately.
 
 ## Profiling the lossless parser
 

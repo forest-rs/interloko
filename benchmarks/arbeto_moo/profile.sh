@@ -6,6 +6,7 @@ root=$2
 work=$3
 db=$4
 cat > "$work/Cargo.toml" <<EOF
+[workspace]
 [package]
 name = "profile-arbeto"
 edition = "2024"
