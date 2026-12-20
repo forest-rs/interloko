@@ -4553,3 +4553,17 @@ fn first_sets_allow_nullable_unicode_and_trivia_switches() {
         );
     }
 }
+
+#[test]
+fn name_index_collisions_keep_the_first_declaration() {
+    // These names share the same low hash bits, including the missing name.
+    let g = CompiledGrammar::compile(
+        [("a", "first"), ("i", "second"), ("a", "ignored")]
+            .into_iter()
+            .map(|(name, text)| SourceAuthoredRule::new(name, RuleExpression::Literal(text)))
+            .collect(),
+    );
+    assert!(interpret_region_compiled(&g, "a", "first", 0).is_ok());
+    assert!(interpret_region_compiled(&g, "i", "second", 0).is_ok());
+    assert!(g.rule("q").is_none());
+}
