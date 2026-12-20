@@ -203,14 +203,15 @@ fn packrat_memo_distinguishes_overrides_at_the_same_declaration_index() {
     let child = CompiledGrammar::compile_with_parent(
         parse_grammar_source(
             "grammar child extends base
-             rule item := [b]
+             rule item := [a] [b]
              rule root = item | super.item
              end",
         ),
         &base,
     );
 
-    // The rejected override must not mask the parent's match at byte zero.
+    // Both rules pass the first-character check. The override fails on
+    // the second character and must not mask the parent at byte zero.
     let report = inspect_region_compiled(&child, "root", "a", 0);
     assert!(report.is_success());
     assert_eq!(report.metrics.memo_entries, 3);
@@ -4478,4 +4479,77 @@ fn token_applications_preserve_grammar_arguments_and_diagnostics() {
             .start,
         12
     );
+}
+
+#[test]
+fn first_sets_skip_misses_but_preserve_diagnostic_replay() {
+    let rules = parse_grammar_source(
+        "rule root = bad [x] | word
+         rule bad = digit | punctuation
+         rule digit = [0-9]
+         rule punctuation = [!] #bang | [?] #question
+         rule word = ![q] [a-z]+",
+    );
+    let g = CompiledGrammar::compile(rules.clone());
+    let parsed = inspect_region_compiled(&g, "root", "abc", 0);
+    assert!(parsed.is_success());
+    assert_eq!(parsed.metrics.memo_entries, 2);
+    for text in ["", "q", "!", "5", " // note\n#", "λ"] {
+        assert_eq!(
+            interpret_region_compiled(&g, "root", text, 12),
+            interpret_region(&rules, "root", text, 12),
+        );
+    }
+}
+
+#[test]
+fn first_sets_respect_super_dynamic_dispatch_and_local_bindings() {
+    let grammar = CompiledGrammar::compose(
+        parse_grammar_source_full(
+            "grammar base
+             rule root = wrapper | helper
+             rule wrapper = word
+             rule helper local = [l]
+             rule word = [a]
+             end",
+        ),
+        [parse_grammar_source_full(
+            "grammar child extends base
+             rule word := [b]
+             rule helper := [c]
+             rule original = super.wrapper
+             end",
+        )],
+    )
+    .unwrap();
+    // Both inherited and explicit super calls dispatch word in the child.
+    for rule in ["root", "original", "wrapper"] {
+        assert!(interpret_region_compiled(&grammar, rule, "b", 0).is_ok());
+    }
+    assert!(interpret_region_compiled(&grammar, "root", "l", 0).is_ok());
+    assert!(interpret_region_compiled(&grammar, "root", "c", 0).is_err());
+}
+
+#[test]
+fn first_sets_allow_nullable_unicode_and_trivia_switches() {
+    let rules = parse_grammar_source(
+        "rule root raw = word tail?
+         rule word = &[A-Za-z] i`abc` | [é] | [0-9]?
+         rule tail raw = [!]
+         rule trivia raw = [_]+ #spaces",
+    );
+    let g = CompiledGrammar::compile(rules.clone());
+    for text in ["__AbC!", "__é", "_4", "", "!", "___"] {
+        let tree = interpret_region_lossless(&g, "root", text, 7).unwrap().root;
+        assert_eq!(
+            tree.leaves()
+                .map(|leaf| leaf.text)
+                .collect::<alloc::string::String>(),
+            text
+        );
+        assert_eq!(
+            interpret_region_compiled(&g, "root", text, 7),
+            interpret_region(&rules, "root", text, 7)
+        );
+    }
 }

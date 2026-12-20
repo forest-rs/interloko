@@ -7,6 +7,8 @@
 //! matcher to resolve rules across single-slice and inherited grammars.
 
 mod composition;
+mod first;
+pub(crate) use first::First;
 
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
@@ -474,7 +476,7 @@ struct RuleSlot<'g> {
     index: usize,
     // Computed on the effective choice once, including additions and removals.
     left_recursive: bool,
-    first: Option<u8>,
+    first: First,
 }
 
 impl<'g> RuleSlot<'g> {
@@ -502,20 +504,8 @@ impl<'g> RuleSlot<'g> {
             depth: 0,
             index,
             left_recursive: crate::matcher::has_direct_left_recursion(rule),
-            first: first_literal_byte(&rule.expression),
+            first: First::ANY,
         }
-    }
-}
-
-// A mismatch is conclusive only for a mandatory leading literal.
-// Ignore ASCII case even for exact literals. The matcher verifies candidates.
-fn first_literal_byte(expr: &RuleExpression<'_>) -> Option<u8> {
-    match expr {
-        RuleExpression::Literal(text) | RuleExpression::AsciiCaselessLiteral(text) => {
-            text.as_bytes().first().copied()
-        }
-        RuleExpression::Sequence(items) => first_literal_byte(items.first()?),
-        _ => None,
     }
 }
 
@@ -618,7 +608,7 @@ impl<'g> CompiledGrammar<'g> {
             edits,
             trivia_policy,
         };
-        grammar.link_choices();
+        grammar.link_rules();
         grammar
     }
 
@@ -721,10 +711,11 @@ impl<'g> CompiledGrammar<'g> {
         };
         let previous = core::mem::replace(self, child);
         self.parent = Some(Box::new(previous));
-        self.link_choices();
+        self.link_rules();
     }
 
-    fn link_choices(&mut self) {
+    fn link_rules(&mut self) {
+        self.compute_first_sets();
         self.choices = self
             .direct
             .iter()
@@ -1355,6 +1346,7 @@ pub(crate) struct RuleId(usize);
 
 pub(crate) struct ResolvedRule<'a, 'g> {
     pub id: RuleId,
+    pub first: First,
     pub rule: &'a SourceAuthoredRule<'g>,
     pub owner: RuleLookup<'a, 'g>,
     pub left_recursive: Option<bool>,
@@ -1446,6 +1438,7 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
             return (rule.definition_kind != RuleDefinitionKind::Subtract).then_some(
                 ResolvedRule {
                     id: RuleId(index),
+                    first: First::ANY,
                     rule,
                     owner: self,
                     left_recursive: None,
@@ -1462,16 +1455,13 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
     ) -> Option<ResolvedRule<'a, 'g>> {
         let grammar = self.grammar?;
         let slot = grammar.slots[index];
-        if let (Some(first), Some(input)) = (slot.first, lookahead)
-            && !input
-                .first()
-                .is_some_and(|byte| first.eq_ignore_ascii_case(byte))
-        {
+        if lookahead.is_some_and(|input| !slot.first.allows(input)) {
             return None;
         }
         let (rule, owner) = grammar.resolve_slot(slot);
         Some(ResolvedRule {
             id: RuleId(owner.first_id + slot.index),
+            first: slot.first,
             rule,
             owner: owner.lookup(),
             left_recursive: Some(slot.left_recursive),
