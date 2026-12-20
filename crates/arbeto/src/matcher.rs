@@ -19,8 +19,8 @@ use crate::class::character_class_contains;
 use crate::error::{ExpectedFragment, ParseError};
 use crate::expr::RuleExpression;
 use crate::grammar::{
-    CompiledGrammar, Origin, ResolvedRule, RuleId, RuleLookup, RuleShape, SourceAuthoredRule,
-    TriviaMode, TriviaPolicy,
+    CompiledGrammar, First, Origin, ResolvedRule, RuleId, RuleLookup, RuleShape,
+    SourceAuthoredRule, TriviaMode, TriviaPolicy,
 };
 use crate::tree::{Parse, ParseMetrics, ParseReport, RecoveryReport, RuleNode, RuleNodeKind};
 
@@ -268,6 +268,7 @@ struct ParseContext<'a, 'g, 's> {
     /// `trivia` (or sets an explicit [`TriviaPolicy`]) governs trivia skipping
     /// even inside rules inherited from an ancestor grammar.
     root_lookup: RuleLookup<'a, 'g>,
+    trivia_first: First,
     arena: MatchArena<'g>,
     memo: PositionMemo<MemoKey, RuleMatch>,
     apply_memo: PositionMemo<ApplyMemoKey<'g>, Result<ApplyMatch<'g>, ParseFailure<'g>>>,
@@ -302,6 +303,12 @@ impl<'a, 'g, 's> ParseContext<'a, 'g, 's> {
             source,
             source_offset,
             root_lookup,
+            trivia_first: match root_lookup.trivia_policy() {
+                TriviaPolicy::Rule(name) => root_lookup
+                    .resolve_rule(name)
+                    .map_or(First::ANY, |target| target.first),
+                _ => First::ANY,
+            },
             arena: MatchArena::new(),
             memo: PositionMemo::new(),
             apply_memo: PositionMemo::new(),
@@ -352,6 +359,13 @@ impl<'a, 'g, 's> ParseContext<'a, 'g, 's> {
         if position >= self.source.len() {
             return position;
         }
+        if !self.collect_expected
+            && !self
+                .trivia_first
+                .allows(&self.source.as_bytes()[position..])
+        {
+            return position;
+        }
         if let Some(&cached) = self.trivia_memo.get(position)
             && cached != usize::MAX
         {
@@ -363,7 +377,8 @@ impl<'a, 'g, 's> ParseContext<'a, 'g, 's> {
         let mut current = position;
         while current < self.source.len() {
             let step_pending = self.arena.pending.len();
-            let matched = interpret_rule(self, self.root_lookup, rule_name, current, RuleUse::Root);
+            let matched =
+                interpret_rule(self, self.root_lookup, rule_name, current, RuleUse::Trivia);
             self.arena.pending.truncate(step_pending);
             match matched {
                 Ok(node) => {
@@ -955,6 +970,7 @@ fn interpret_rule_error_with<'g>(
 // Only a call inside another rule can splice children into a parent.
 #[derive(Clone, Copy)]
 enum RuleUse {
+    Trivia,
     Root,
     Child,
 }
@@ -971,6 +987,21 @@ fn interpret_rule<'g>(
         let in_trivia = context.in_trivia();
         return Err(context.expected_at_source(position, ExpectedFragment::Rule(name), in_trivia));
     };
+    // Only the entry table has predictions for this composition. A
+    // local or super call can still dispatch back into the entry grammar.
+    if !context.collect_expected
+        && target.first != First::ANY
+        && lookup.memo_scope() == context.root_lookup.memo_scope()
+    {
+        let start = if target.rule.trivia == TriviaMode::Raw {
+            position
+        } else {
+            context.skip_trivia(position)
+        };
+        if !target.first.allows(&context.source.as_bytes()[start..]) {
+            return Err(ParseFailure::rejected(start));
+        }
+    }
     interpret_resolved_rule(context, target, position, usage)
 }
 
@@ -1012,9 +1043,13 @@ fn interpret_resolved_rule<'g>(
     // Only raw controls diagnostics. A token independently controls syntax.
     let raw = matches!(rule.trivia, TriviaMode::Raw);
     context.lookahead_depth += usize::from(raw);
-    let outer_token =
-        core::mem::replace(&mut context.arena.in_token, rule.shape == RuleShape::Token);
-    let result = interpret_rule_definition(context, target, position, usage);
+    let shape = match usage {
+        RuleUse::Trivia => RuleShape::Token,
+        RuleUse::Root if rule.shape != RuleShape::Token => RuleShape::Node,
+        _ => rule.shape,
+    };
+    let outer_token = core::mem::replace(&mut context.arena.in_token, shape == RuleShape::Token);
+    let result = interpret_rule_definition(context, target, position, shape);
     context.arena.in_token = outer_token;
     context.lookahead_depth -= usize::from(raw);
     context.memo.entries[slot].value = match &result {
@@ -1037,14 +1072,9 @@ fn interpret_rule_definition<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     target: ResolvedRule<'_, 'g>,
     position: usize,
-    usage: RuleUse,
+    shape: RuleShape,
 ) -> Result<NodeId, ParseFailure<'g>> {
     let calls = target.linked_choice();
-    let shape = if matches!(usage, RuleUse::Root) && target.rule.shape != RuleShape::Token {
-        RuleShape::Node
-    } else {
-        target.rule.shape
-    };
     let ResolvedRule {
         owner: lookup,
         rule,
