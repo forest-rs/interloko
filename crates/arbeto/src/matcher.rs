@@ -139,14 +139,18 @@ impl<'g> MatchArena<'g> {
         self.push_bound_child(node, None);
     }
 
+    fn bind_children(&mut self, from: usize, name: &'g str) {
+        for child in &mut self.pending[from..] {
+            child.binding = Some(name);
+        }
+    }
+
     fn push_bound_child(&mut self, node: NodeId, binding: Option<&'g str>) {
         if self.nodes[node].inline {
             let from = self.pending.len();
             self.push_stored_links(self.nodes[node].children.clone());
-            if binding.is_some() {
-                for link in &mut self.pending[from..] {
-                    link.binding = binding;
-                }
+            if let Some(name) = binding {
+                self.bind_children(from, name);
             }
         } else {
             self.pending.push(ChildLink { node, binding });
@@ -1168,11 +1172,11 @@ fn interpret_rule_definition<'g>(
     let children_from = context.arena.pending.len();
     // Diagnostic passes visit the original expressions for full expectations.
     let matched = if let Some((program, body)) = program.filter(|_| !context.collect_expected) {
-        let end = execute_body(context, lookup, program, body, start, raw)
+        let matched = execute_body(context, lookup, program, body, start, raw)
             .ok_or_else(|| ParseFailure::rejected(start))?;
         ExpressionMatch {
             action_layer: lookup.action_layer(rule),
-            ..ExpressionMatch::at(end)
+            ..matched
         }
     } else {
         interpret_body(context, lookup, None, rule, start, raw)?
@@ -1207,7 +1211,8 @@ fn execute_body<'g>(
     body: &Body,
     start: usize,
     raw: bool,
-) -> Option<usize> {
+) -> Option<ExpressionMatch<'g>> {
+    let mut alternative_name = None;
     let depth = context.checkpoints.len();
     let from = context.arena.pending.len();
     let mut pos = start;
@@ -1223,6 +1228,15 @@ fn execute_body<'g>(
                     .map(|m| m.end)
             }
             Op::Call(call) => execute_call(context, owner, call, pos),
+            Op::Label(name) => {
+                alternative_name = Some(name);
+                continue;
+            }
+            Op::Bind(name) => {
+                let mark = context.checkpoints.pop().unwrap();
+                context.arena.bind_children(mark.children, name);
+                continue;
+            }
             Op::Try(on_failure) => {
                 context.checkpoints.push(Checkpoint {
                     position: pos,
@@ -1281,7 +1295,10 @@ fn execute_body<'g>(
         }
     }
     debug_assert_eq!(depth, context.checkpoints.len());
-    Some(pos)
+    Some(ExpressionMatch {
+        alternative_name,
+        ..ExpressionMatch::at(pos)
+    })
 }
 
 fn execute_call<'g>(
@@ -1930,9 +1947,7 @@ fn interpret_modifier<'g>(
         }
         RuleExpression::Named { name, inner } => {
             let matched = interpret_expression(context, lookup, params, inner, position, raw)?;
-            for child in &mut context.arena.pending[children_from..] {
-                child.binding = Some(name);
-            }
+            context.arena.bind_children(children_from, name);
             Ok(matched)
         }
         _ => unreachable!("expression dispatched to the matching interpreter"),

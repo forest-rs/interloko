@@ -10,7 +10,7 @@ use super::{CompiledGrammar, RuleExpression, RuleId, RuleLookup};
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Program<'g> {
     bodies: Vec<Option<Body>>,
-    code: Vec<Op>,
+    code: Vec<Op<'g>>,
     terminals: Vec<(Terminal<'g>, Option<u128>)>,
 }
 
@@ -18,7 +18,11 @@ pub(crate) struct Program<'g> {
 pub(crate) type Body = Range<usize>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Op {
+pub(crate) enum Op<'g> {
+    /// Publish the label of a successful branch to the enclosing rule.
+    Label(&'g str),
+    /// Bind children emitted since the matching checkpoint.
+    Bind(&'g str),
     Match(usize),
     Call(Call),
     /// Save input and pending children. On failure restore both and
@@ -87,7 +91,7 @@ impl<'g> Program<'g> {
                 && !grammar.edits.contains_key(rule.name)
                 && !crate::matcher::has_direct_left_recursion(rule)
                 && program
-                    .lower(grammar, &rule.expression, &mut pool)
+                    .lower(grammar, &rule.expression, &mut pool, true)
                     .is_some()
             {
                 Some(start..program.code.len())
@@ -108,7 +112,7 @@ impl<'g> Program<'g> {
         self.bodies[index].as_ref()
     }
 
-    pub(crate) fn op(&self, index: usize) -> Op {
+    pub(crate) fn op(&self, index: usize) -> Op<'g> {
         self.code[index]
     }
 
@@ -121,13 +125,14 @@ impl<'g> Program<'g> {
         grammar: &CompiledGrammar<'g>,
         expr: &RuleExpression<'g>,
         pool: &mut BTreeMap<Terminal<'g>, usize>,
+        forward_label: bool,
     ) -> Option<()> {
         use RuleExpression::*;
         match expr {
             Rule(_) | Super(_) => self.code.push(Op::Call(Call::bind(grammar, expr)?)),
             Sequence(items) => {
                 for item in items {
-                    self.lower(grammar, item, pool)?;
+                    self.lower(grammar, item, pool, false)?;
                 }
             }
             Choice(items) => {
@@ -139,12 +144,12 @@ impl<'g> Program<'g> {
                 for item in prefix {
                     let start = self.code.len();
                     self.code.push(Op::Try(None));
-                    self.lower(grammar, item, pool)?;
+                    self.lower(grammar, item, pool, forward_label)?;
                     exits.push(self.code.len());
                     self.code.push(Op::Commit(0));
                     self.code[start] = Op::Try(Some(self.code.len()));
                 }
-                self.lower(grammar, last, pool)?;
+                self.lower(grammar, last, pool, forward_label)?;
                 let end = self.code.len();
                 for exit in exits {
                     self.code[exit] = Op::Commit(end);
@@ -153,7 +158,12 @@ impl<'g> Program<'g> {
             Optional(inner) | ZeroOrMore(inner) | OneOrMore(inner) | And(inner) | Not(inner) => {
                 let start = self.code.len();
                 self.code.push(Op::Try(None));
-                self.lower(grammar, inner, pool)?;
+                self.lower(
+                    grammar,
+                    inner,
+                    pool,
+                    forward_label && matches!(expr, Optional(_)),
+                )?;
                 let end = self.code.len() + 1;
                 self.code.push(match expr {
                     Optional(_) => Op::Commit(end),
@@ -167,7 +177,21 @@ impl<'g> Program<'g> {
                     self.code[start] = Op::Try(Some(end));
                 }
             }
-            Transform { input, .. } => self.lower(grammar, input, pool)?,
+            // Only a label that reaches the rule result is observable.
+            // Sequences, predicates and loops discard inner labels. Once
+            // emitted, a label has no remaining fallible siblings.
+            Alternative { name, inner } => {
+                self.lower(grammar, inner, pool, false)?;
+                if forward_label {
+                    self.code.push(Op::Label(name));
+                }
+            }
+            Named { name, inner } => {
+                self.code.push(Op::Try(None));
+                self.lower(grammar, inner, pool, forward_label)?;
+                self.code.push(Op::Bind(name));
+            }
+            Transform { input, .. } => self.lower(grammar, input, pool, forward_label)?,
             _ => {
                 let terminal = Terminal::from_expression(expr)?;
                 let index = pool.entry(terminal).or_insert_with(|| {
@@ -264,10 +288,66 @@ mod tests {
         assert_eq!(classes.len(), 2);
         assert_eq!(classes[0], classes[1]);
         assert!(p.body(2).is_some());
-        assert!(p.body(3).is_none());
+        assert!(p.body(3).is_some());
         compare(&g, "root", &["Abλ?", "aBx!", " Abλ  ?", "abλ.", "ab", ""]);
         compare(&g, "opaque", &["( π )", "()", "(x", "(a)b"]);
         compare(&g, "mixed", &["?", "Ab12", "Abλ"]);
+    }
+
+    #[test]
+    fn labels_only_reach_the_rule_through_transparent_wrappers() {
+        use crate::{RuleExpression as E, SourceAuthoredRule, interpret_region_compiled};
+        use alloc::vec;
+
+        let branch = || E::alternative("inner", E::character_class("a"));
+        let grammar = CompiledGrammar::compile(vec![
+            SourceAuthoredRule::new("optional", E::optional(E::named("part", branch()))),
+            SourceAuthoredRule::new("outer", E::alternative("outer", branch())),
+            SourceAuthoredRule::new("loop", E::one_or_more(branch())),
+            SourceAuthoredRule::new("sequence", E::sequence(vec![branch(), E::literal("!")])),
+            SourceAuthoredRule::new("probe", E::choice(vec![E::not(branch()), E::literal("a")])),
+        ]);
+        assert!(grammar.program.bodies.iter().all(Option::is_some));
+        for (name, input, label) in [
+            ("optional", "a", Some("inner")),
+            ("optional", "", None),
+            ("outer", "a", Some("outer")),
+            ("loop", "aa", None),
+            ("sequence", "a!", None),
+            ("probe", "a", None),
+        ] {
+            compare(&grammar, name, &[input]);
+            let node = interpret_region_compiled(&grammar, name, input, 0)
+                .unwrap()
+                .root;
+            assert_eq!(node.alternative_name, label);
+        }
+    }
+
+    #[test]
+    fn captures_belong_to_the_winning_path_even_after_a_memo_hit() {
+        let grammar = CompiledGrammar::compose(
+            source(
+                "grammar pairs
+                 rule root = lost:pair [!] #first | kept:pair [x] #second => emit()
+                 rule pair inline = inner:part part
+                 rule part token = [ab]
+                 end",
+            ),
+            [],
+        )
+        .unwrap();
+        assert!(grammar.program.bodies.iter().all(Option::is_some));
+        compare(&grammar, "root", &["abx", "ab!", "ab", "a", ""]);
+        let report = crate::inspect_region_compiled(&grammar, "root", "abx", 0);
+        assert!(report.metrics.memo_hits > 0);
+        let node = report.into_result().unwrap().root;
+        assert_eq!(node.alternative_name, Some("second"));
+        assert_eq!(node.action(&grammar).unwrap().name, "emit");
+        assert_eq!(node.children.len(), 3);
+        assert_eq!(node.children[0].binding_name, Some("kept"));
+        assert_eq!(node.children[1].binding_name, Some("kept"));
+        assert_eq!(node.children[2].binding_name, None);
     }
 
     #[test]
@@ -324,7 +404,7 @@ mod tests {
         let g = CompiledGrammar::compose(
             source(
                 "grammar fallback
-                 rule captured = [a] value:[b]
+                 rule broken = [a] ^[b]
                  rule word raw token = [a-z]+
                  rule root = [c] | [a]
                  end",
