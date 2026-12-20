@@ -2,7 +2,7 @@
 //! handles counted repetitions and frames each program before parsing it.
 
 use super::{CompiledGrammar, Verb, compose};
-use arbeto::{RuleNode, Span, interpret_region_compiled};
+use arbeto::{Parser, RuleNode, Span};
 
 #[derive(Debug, PartialEq)]
 enum Value<'s> {
@@ -40,17 +40,17 @@ impl Catalog<'_> {
     }
 }
 
-struct Reader<'s> {
-    grammar: CompiledGrammar<'static>,
+struct Reader<'g, 's> {
+    parser: Parser<'g, 'static>,
     file: &'s str,
     pos: usize,
     catalog: Catalog<'s>,
 }
 
-impl<'s> Reader<'s> {
-    fn new(file: &'s str, grammar: CompiledGrammar<'static>) -> Self {
+impl<'g, 's> Reader<'g, 's> {
+    fn new(file: &'s str, grammar: &'g CompiledGrammar<'static>) -> Self {
         Self {
-            grammar,
+            parser: grammar.parser(),
             file,
             pos: 0,
             catalog: Catalog::default(),
@@ -97,8 +97,10 @@ impl<'s> Reader<'s> {
         Ok(n)
     }
 
-    fn parse(&self, rule: &'static str, start: usize) -> Result<RuleNode<'static, 's>, String> {
-        interpret_region_compiled(&self.grammar, rule, &self.file[start..self.pos], start)
+    fn parse(&mut self, rule: &'static str, start: usize) -> Result<RuleNode<'static, 's>, String> {
+        self.parser
+            .parse(rule, &self.file[start..self.pos], start)
+            .into_result()
             .map(|p| p.root)
             .map_err(|e| format!("invalid {rule} at byte {}", e.span.start))
     }
@@ -241,7 +243,7 @@ impl<'s> Reader<'s> {
             self.line()?;
         }
         while self.line()? != "." {}
-        let v = Verb::parse_region(&self.grammar, rule, &self.file[start..self.pos], start)
+        let v = Verb::parse_region(&mut self.parser, rule, &self.file[start..self.pos], start)
             .map_err(|err| format!("{rule} at byte {start}: {err}"))?;
         self.push(start, rule, Value::Record);
         Ok(v)
@@ -305,7 +307,8 @@ impl<'s> Reader<'s> {
 }
 
 pub(super) fn parse_value(file: &str) -> Result<Catalog<'_>, String> {
-    let mut input = Reader::new(file, compose([include_str!("../values.arbeto")]));
+    let grammar = compose([include_str!("../values.arbeto")]);
+    let mut input = Reader::new(file, &grammar);
     input.value()?;
     input.finish()?;
     Ok(input.catalog)
@@ -315,14 +318,12 @@ pub(super) fn visit<'s>(
     file: &'s str,
     mut visit_program: impl FnMut(&'s str, &Verb<'s>),
 ) -> Result<Catalog<'s>, String> {
-    let mut input = Reader::new(
-        file,
-        compose([
-            include_str!("../verb.arbeto"),
-            include_str!("../values.arbeto"),
-            include_str!("../textdump.arbeto"),
-        ]),
-    );
+    let grammar = compose([
+        include_str!("../verb.arbeto"),
+        include_str!("../values.arbeto"),
+        include_str!("../textdump.arbeto"),
+    ]);
+    let mut input = Reader::new(file, &grammar);
     for _ in 0..input.objects()? {
         let program = input.program("program")?;
         let address = program.syntax.find_rule("address").expect("program header");

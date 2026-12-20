@@ -11,8 +11,8 @@ use std::io::{self, Read};
 use std::{env, fs, process::ExitCode};
 
 use arbeto::{
-    CompiledGrammar, RuleNode, interpret_region_lossless, interpret_rule_error_compiled,
-    line_column_at_byte_offset, parse_grammar_source_full,
+    CompiledGrammar, Parser, RuleNode, interpret_rule_error_compiled, line_column_at_byte_offset,
+    parse_grammar_source_full,
 };
 use ast::{Ast, Kind, NodeId};
 
@@ -59,18 +59,21 @@ impl<'s> Verb<'s> {
         source: &'s str,
         offset: usize,
     ) -> Result<Self, String> {
-        Self::parse_region(grammar, "verb", source, offset)
+        Self::parse_region(&mut grammar.parser(), "verb", source, offset)
     }
 
     fn parse_region(
-        grammar: &CompiledGrammar<'static>,
+        parser: &mut Parser<'_, 'static>,
         rule: &'static str,
         source: &'s str,
         offset: usize,
     ) -> Result<Self, String> {
-        let syntax = interpret_region_lossless(grammar, rule, source, offset)
+        let syntax = parser
+            .parse_lossless(rule, source, offset)
+            .into_result()
             .map_err(|error| {
-                let detail = interpret_rule_error_compiled(grammar, rule, source, 0, offset);
+                let detail =
+                    interpret_rule_error_compiled(parser.grammar(), rule, source, 0, offset);
                 let error = if detail.span.start > error.span.start {
                     detail
                 } else {
