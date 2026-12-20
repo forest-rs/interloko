@@ -4,15 +4,33 @@ mod ast;
 #[cfg(test)]
 mod pharo;
 
-use arbeto::CompiledGrammar;
+use arbeto::{
+    CompiledGrammar, ExpectedFragment, interpret_region_lossless, interpret_rule_error_compiled,
+};
 use ast::Method;
 
 pub const SAMPLE: &str = include_str!("../select.st");
 const GRAMMAR: &str = include_str!("../smalltalk.grammar");
 
 fn method<'s>(grammar: &CompiledGrammar<'static>, source: &'s str) -> Result<Method<'s>, String> {
-    let tree = super::recognize(grammar, "method", source)?;
-    Method::lower(grammar, tree)
+    let parse = interpret_region_lossless(grammar, "method", source, 0).map_err(|error| {
+        // Only pay for farthest-failure tracking after an unsuccessful parse.
+        let detail = interpret_rule_error_compiled(grammar, "method", source, 0, 0);
+        let error = if detail.span.start > error.span.start {
+            detail
+        } else {
+            error
+        };
+        let label = if error.expected.contains(&ExpectedFragment::Rule("primary")) {
+            Some("an expression")
+        } else if error.expected == [ExpectedFragment::NegativeLookahead] {
+            Some("end of method")
+        } else {
+            None
+        };
+        super::diagnostic(source, &error, label)
+    })?;
+    Method::lower(grammar, parse.root)
 }
 
 pub fn round_trip(source: &str) -> Result<String, String> {
@@ -113,9 +131,22 @@ fn parses_methods_and_assembles_selectors() {
     assert!(parse("values <primitive: 42> ^ { #(a 2 (b c)). #at:put:. 16rFF. #[1 2] }").is_ok());
     assert!(parse("try: x <primitive: 123 error: code> ^ self failed: code").is_ok());
     assert!(parse("fast | tmp | <primitive: 1> tmp := 0. ^ tmp").is_ok());
-    assert!(parse("bad ^ [ :x | x + ]").is_err());
-    assert!(parse("bad ^ self foo:").is_err());
-    assert!(parse("bad ^ 1. ^ 2").is_err());
+}
+
+#[test]
+fn diagnostics_point_to_missing_operands_inside_optional_statements() {
+    assert_eq!(
+        parse("bad ^ [ :x | x + ]").unwrap_err(),
+        "1:18: expected an expression"
+    );
+    assert_eq!(
+        parse("bad\r\n  ^ self foo:").unwrap_err(),
+        "2:14: expected an expression"
+    );
+    assert_eq!(
+        parse("bad ^ 1. ^ 2").unwrap_err(),
+        "1:10: expected end of method"
+    );
 }
 
 #[test]
