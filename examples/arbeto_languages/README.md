@@ -33,6 +33,19 @@ and returns. It also accepts pragmas and dynamic arrays. It uses ASCII
 identifiers and leaves name resolution, numeric range checks and execution to
 a language implementation.
 
+### Check the Pharo corpus
+
+The [opt-in test](src/smalltalk/pharo.rs) uses `curl` to read six class
+files at a [pinned Pharo 15 revision](https://github.com/pharo-project/pharo/tree/ca6890ad99ddd74af1bedb47d648ac645a0188e5/src).
+It adds a grammar layer for the method brackets and parses 806 methods
+in place. The test checks selectors against the headers, checks borrowed
+and owned spans against the original files, and compares the AST's
+messages and arguments with the matched actions. It does not run Pharo.
+
+```sh
+cargo test -p arbeto_languages pharo_methods -- --ignored --nocapture
+```
+
 ## RDF Turtle
 
 [The Turtle grammar](turtle.grammar) recognizes a subset of

@@ -1,6 +1,8 @@
 //! Read one Smalltalk method and report its declaration and message sends.
 
 mod ast;
+#[cfg(test)]
+mod pharo;
 
 use arbeto::Span;
 use ast::Method;
