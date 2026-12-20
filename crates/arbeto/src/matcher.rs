@@ -212,6 +212,9 @@ struct ParseContext<'a, 'g, 's> {
     next_frame_id: usize,
     active_rules: Vec<(usize, MemoKey<'g>)>,
     metrics: ParseMetrics,
+    // Region matching first tests the grammar without allocating expectations.
+    // Diagnostic and recovery calls always collect them.
+    collect_expected: bool,
     /// The failure that got farthest into the source, when the parse
     /// tracks it; see [`Self::tracking_farthest`].
     farthest: Option<Option<ParseFailure<'g>>>,
@@ -242,6 +245,7 @@ impl<'a, 'g, 's> ParseContext<'a, 'g, 's> {
             next_frame_id: 0,
             active_rules: Vec::new(),
             metrics: ParseMetrics::default(),
+            collect_expected: true,
             farthest: None,
             lookahead_depth: 0,
             trivia_depth: 0,
@@ -327,6 +331,13 @@ impl<'a, 'g, 's> ParseContext<'a, 'g, 's> {
         expected: ExpectedFragment<'g>,
         raw: bool,
     ) -> ParseFailure<'g> {
+        if !self.collect_expected {
+            return ParseFailure {
+                span: Span::new(position, position),
+                expected: Vec::new(),
+                committed: false,
+            };
+        }
         let span = self.unexpected_fragment_span(position, raw);
         ParseFailure {
             span,
@@ -401,7 +412,10 @@ impl<'a, 'g, 's> ParseContext<'a, 'g, 's> {
     fn finish_metrics(&self) -> ParseMetrics {
         ParseMetrics {
             memo_entries: self.memo.len().saturating_add(self.apply_memo.len()),
-            nodes_recorded: self.arena.nodes.len(),
+            nodes_recorded: self
+                .metrics
+                .nodes_recorded
+                .saturating_add(self.arena.nodes.len()),
             ..self.metrics
         }
     }
@@ -727,46 +741,53 @@ fn inspect_region_with<'g, 's>(
     context: &mut ParseContext<'_, 'g, 's>,
     root_rule: &'g str,
 ) -> ParseReport<'g, 's> {
+    let (root, error) = match_region(context, root_rule);
+    ParseReport {
+        root: root.map(|id| context.rule_node(id)),
+        error,
+        metrics: context.finish_metrics(),
+    }
+}
+
+// An unsuccessful alternative is normal, including the final iteration
+// of every repetition. Only replay when the root itself failed. Keep the
+// first pass metrics for the work done, with memo_entries describing the
+// final live table.
+fn match_region<'g>(
+    context: &mut ParseContext<'_, 'g, '_>,
+    root_rule: &'g str,
+) -> (Option<NodeId>, Option<ParseError<'g>>) {
     let lookup = context.root_lookup;
-    let source_offset = context.source_offset;
     let root_raw = lookup
         .rule(root_rule)
         .is_some_and(|rule| matches!(rule.trivia, TriviaMode::Raw));
-    let root = match interpret_rule(context, lookup, root_rule, 0) {
-        Ok(root) => root,
-        Err(failure) => {
-            return ParseReport {
-                root: None,
-                error: Some(failure.into_error(source_offset)),
-                metrics: context.finish_metrics(),
-            };
+    context.collect_expected = false;
+    let result = interpret_rule(context, lookup, root_rule, 0);
+    context.collect_expected = true;
+    let root = match result {
+        Ok(id) => id,
+        Err(_) => {
+            let metrics = context.finish_metrics();
+            *context = ParseContext::new(context.source, context.source_offset, lookup);
+            context.metrics = metrics;
+            let error = interpret_rule(context, lookup, root_rule, 0)
+                .expect_err("diagnostics preserve matching")
+                .into_error(context.source_offset);
+            return (None, Some(error));
         }
     };
-    let region_end = context.node_end(root);
-    let root = context.rule_node(root);
-    // Raw root rules keep trailing trivia as unconsumed input; default
-    // rules skip trailing trivia according to the grammar's TriviaPolicy.
+    let end = context.node_end(root);
     let trailing = if root_raw {
-        region_end
+        end
     } else {
-        context.skip_trivia(region_end)
+        context.skip_trivia(end)
     };
-    if trailing == context.source.len() {
-        ParseReport {
-            root: Some(root),
-            error: None,
-            metrics: context.finish_metrics(),
-        }
-    } else {
-        let error = context
+    let error = (trailing != context.source.len()).then(|| {
+        context
             .expected_at_source(trailing, ExpectedFragment::EndOfRegion, root_raw)
-            .into_error(source_offset);
-        ParseReport {
-            root: Some(root),
-            error: Some(error),
-            metrics: context.finish_metrics(),
-        }
-    }
+            .into_error(context.source_offset)
+    });
+    (Some(root), error)
 }
 
 /// Interprets one rule and returns the failure that rule would produce.

@@ -829,6 +829,11 @@ impl<'g, 's> RecoveryReport<'g, 's> {
 
 /// Parser work counters for one interpreted parse.
 ///
+/// Region parsers defer expected fragments until the root fails. Work
+/// counters include that diagnostic replay. `memo_entries` counts entries
+/// retained by the final pass. Successful parses and trailing input errors
+/// require only one pass.
+///
 /// Reports return this value so callers can inspect whether packrat
 /// memoization is doing useful work without changing parse semantics.
 /// The counters are per parse only; the kernel does not keep a

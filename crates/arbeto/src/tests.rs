@@ -167,8 +167,9 @@ fn packrat_memo_reuses_failed_rule_application() {
     let report = inspect_region(&rules, "root", "by", 0);
 
     assert!(!report.is_success());
-    assert_eq!(report.metrics.memo_hits, 1);
-    assert_eq!(report.metrics.memo_misses, 2);
+    // The recognition and diagnostic passes each hit the failed item once.
+    assert_eq!(report.metrics.memo_hits, 2);
+    assert_eq!(report.metrics.memo_misses, 4);
     assert_eq!(report.metrics.memo_entries, 2);
 }
 
@@ -4069,4 +4070,19 @@ fn ascii_caseless_literals_preserve_spelling_and_use_explicit_boundaries() {
         assert!(interpret_region_compiled(&g, "raw", text, 0).is_err());
     }
     assert!(interpret_region_compiled(&g, "exact", "IF", 0).is_err());
+}
+
+#[test]
+fn region_replay_preserves_ordered_expectations_and_offsets() {
+    let rules = parse_grammar_source("rule value = `a` `b` | `a` `c` | `x`");
+    let g = CompiledGrammar::compile(rules);
+    let error = interpret_region_lossless(&g, "value", "a d", 90).unwrap_err();
+    assert_eq!(error.span, Span::new(92, 93));
+    assert_eq!(
+        error.expected,
+        [
+            ExpectedFragment::Literal("b"),
+            ExpectedFragment::Literal("c")
+        ]
+    );
 }
