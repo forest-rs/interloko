@@ -1,7 +1,10 @@
 grammar smalltalk
 // One method in the browser, before any file-out encoding.
 rule trivia raw = [\s]+ #whitespace | `"` [^"]* `"` #comment
-rule method = pattern body
+// Require the method to finish so diagnostic matching can look inside
+// incomplete statements even when the optional body stops early.
+rule method = pattern body end-of-method
+rule end-of-method = ![\s\S]
 rule body = pragma* (temporaries pragma*)? statements?
 rule pattern = keyword-pattern | binary-pattern | unary-pattern
 rule unary-pattern = selector:identifier => method(selector: selector)

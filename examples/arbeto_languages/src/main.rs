@@ -79,11 +79,20 @@ fn recognize<'s>(
 ) -> Result<RuleNode<'static, 's>, String> {
     interpret_region_lossless(grammar, root, source, 0)
         .map(|parse| parse.root)
-        .map_err(|error| {
-            let before = &source[..error.span.start];
-            let line =
-                before.lines().count() + usize::from(before.is_empty() || before.ends_with('\n'));
-            let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
-            format!("{line}:{column}: expected {:?}", error.expected)
-        })
+        .map_err(|error| diagnostic(source, &error, None))
+}
+
+fn diagnostic(source: &str, error: &arbeto::ParseError<'_>, label: Option<&str>) -> String {
+    let before = &source[..error.span.start];
+    let line = before.bytes().filter(|&b| b == b'\n').count() + 1;
+    let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+    let expected = label.map(str::to_owned).unwrap_or_else(|| {
+        error
+            .expected
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(" or ")
+    });
+    format!("{line}:{column}: expected {expected}")
 }
