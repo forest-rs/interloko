@@ -39,9 +39,8 @@ pub use source::{
     parse_grammar_source_with_diagnostics, parse_rule_expression,
 };
 pub use tree::{
-    OwnedRuleNode, OwnedRuleNodeKind, OwnedRuleNodeWalk, Parse, ParseMetrics, ParseReport,
-    RecoveryReport, RuleCount, RuleNode, RuleNodeKind, RuleNodeKindLabel, RuleNodeRole,
-    RuleNodeWalk, named_rule_counts, rule_counts,
+    Parse, ParseMetrics, ParseReport, RecoveryReport, RuleCount, RuleNode, RuleNodeKind,
+    RuleNodeKindLabel, RuleNodeRole, RuleNodeWalk, named_rule_counts, rule_counts,
 };
 
 /// A byte span in parsed source.

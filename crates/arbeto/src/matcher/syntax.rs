@@ -221,6 +221,35 @@ impl<'a, 'g, 's> SyntaxCursor<'a, 'g, 's> {
         )
     }
 
+    /// The innermost named rule or token containing this byte.
+    /// On punctuation and trivia this returns the enclosing rule, if any.
+    #[must_use]
+    pub fn rule_at_offset(self, offset: usize) -> Option<Self> {
+        self.path_to_offset(offset)
+            .filter(|node| node.name().is_some())
+            .last()
+    }
+
+    /// The narrowest subtree covering a selection, including trivia.
+    /// For a nonempty selection only the path through its first byte
+    /// needs inspection. An empty selection may touch both siblings or
+    /// zero-width matches, so inspect all candidates in source order.
+    #[must_use]
+    pub fn smallest_covering_span(self, span: Span) -> Option<Self> {
+        if span.start > span.end || !self.span().contains_span(span) {
+            return None;
+        }
+        if span.is_empty() {
+            return self
+                .walk()
+                .filter(|node| node.span().contains_span(span))
+                .min_by_key(|node| (node.text.len(), node.entries.len()));
+        }
+        self.path_to_offset(span.start)
+            .take_while(|node| node.span().end >= span.end)
+            .last()
+    }
+
     /// Visit childless elements in source order, including zero-width ones.
     pub fn leaves(self) -> impl Iterator<Item = Self> {
         self.walk().filter(|node| node.entries.len() == 1)

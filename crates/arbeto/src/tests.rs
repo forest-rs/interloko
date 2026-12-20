@@ -479,78 +479,79 @@ fn packrat_memo_hit_shares_the_recorded_subtree() {
 }
 
 #[test]
-fn owned_rule_node_round_trips_from_borrowed_tree() {
-    // Build a borrowed parse tree, convert to the owned form,
-    // and confirm the structure and texts survive intact.
-    let grammar = "grammar tiny\nrule pair = name `:` type-name\nrule name = [A-Za-z]+ \nrule type-name = `<` name `>`\nend\n";
-    let rules = parse_grammar_source(grammar);
-    let parse =
-        interpret_region(&rules, "pair", "radius: <integer>", 0).expect("pair should parse");
-    let owned = parse.root.to_owned_tree();
-
-    assert_eq!(owned.name(), Some("pair"));
-    assert_eq!(owned.span, Span::new(0, 17));
-    assert_eq!(owned.text, "radius: <integer>");
-    assert!(owned.walk().any(|node| node.is_rule("type-name")));
-}
-
-#[test]
-fn owned_rule_node_rule_at_offset_returns_deepest_named_rule() {
-    // `radius: <integer>` — at the `r` (offset 0) the deepest
-    // named rule is `name`. At the `i` inside `<integer>`
-    // (offset 9) the deepest named rule is the inner `name`
-    // child of `type-name`. At the `:` (offset 6) no named
-    // rule contains the offset; the only thing covering it is
-    // a literal child, so rule_at_offset returns the enclosing
-    // `pair` rule.
-    let grammar = "grammar tiny\nrule pair = name `:` type-name\nrule name = [A-Za-z]+ \nrule type-name = `<` name `>`\nend\n";
-    let rules = parse_grammar_source(grammar);
-    let parse =
-        interpret_region(&rules, "pair", "radius: <integer>", 0).expect("pair should parse");
-    let owned = parse.root.to_owned_tree();
-
-    let at_radius = owned.rule_at_offset(0).expect("rule at radius");
-    assert_eq!(at_radius.name(), Some("name"));
-    assert_eq!(at_radius.text, "radius");
-
-    let at_integer = owned.rule_at_offset(9).expect("rule at integer");
-    // The inner `name` inside `type-name` is the deepest named
-    // rule at this offset.
-    assert_eq!(at_integer.name(), Some("name"));
-    assert_eq!(at_integer.text, "integer");
-
-    let at_colon = owned.rule_at_offset(6).expect("pair encloses colon");
-    assert_eq!(at_colon.name(), Some("pair"));
-}
-
-#[test]
-fn owned_rule_node_path_and_enclosing_span_helpers_match_borrowed() {
-    // Sanity-check that the owned-form path_to_offset and
-    // smallest_covering_span agree with the borrowed-form
-    // versions on the same source. Mirrors the borrowed tests
-    // so future changes to either side stay in lockstep.
-    let grammar = "grammar tiny\nrule pair = name `:` type-name\nrule name = [A-Za-z]+ \nrule type-name = `<` name `>`\nend\n";
-    let rules = parse_grammar_source(grammar);
-    let parse =
-        interpret_region(&rules, "pair", "radius: <integer>", 0).expect("pair should parse");
-    let owned = parse.root.to_owned_tree();
-
-    let borrowed_path = parse.root.path_to_offset(9);
-    let owned_path = owned.path_to_offset(9);
-    assert_eq!(borrowed_path.len(), owned_path.len());
-    for (borrowed_node, owned_node) in borrowed_path.iter().zip(owned_path.iter()) {
-        assert_eq!(borrowed_node.name(), owned_node.name());
-        assert_eq!(borrowed_node.span, owned_node.span);
+fn snapshot_queries_agree_with_plain_rules_and_retain_trivia() {
+    let g = CompiledGrammar::compile(parse_grammar_source(
+        "rule pair = name `:` type-name
+         rule name = [A-Za-z]+
+         rule type-name = `<` name `>`",
+    ));
+    let input = "radius: <integer>";
+    let mut parser = g.parser();
+    let plain = parser.parse("pair", input, 100).into_result().unwrap();
+    let snapshot = parser
+        .parse_syntax("pair", input, 100)
+        .into_result()
+        .unwrap()
+        .into_snapshot();
+    let pair = snapshot.root().find_rule("pair").unwrap();
+    assert_eq!(pair.span(), plain.root.span);
+    assert_eq!(pair.text(), input);
+    for offset in 99..=118 {
+        assert_eq!(
+            pair.rule_at_offset(offset).map(|n| n.name()),
+            plain.root.rule_at_offset(offset).map(|n| n.name())
+        );
+        assert!(
+            pair.path_to_offset(offset)
+                .filter(|n| n.element().kind.role() != RuleNodeRole::Trivia)
+                .map(|n| (n.name(), n.span()))
+                .eq(plain
+                    .root
+                    .path_to_offset(offset)
+                    .iter()
+                    .map(|n| (n.name(), n.span)))
+        );
     }
+    assert_eq!(pair.rule_at_offset(109).unwrap().text(), "integer");
+    assert_eq!(pair.rule_at_offset(106).unwrap().name(), Some("pair"));
+    assert_eq!(
+        pair.smallest_covering_span(Span::new(109, 116))
+            .unwrap()
+            .text(),
+        "integer"
+    );
+    assert_eq!(
+        pair.smallest_covering_span(Span::new(107, 108))
+            .unwrap()
+            .element()
+            .kind
+            .role(),
+        RuleNodeRole::Trivia
+    );
+    assert!(
+        pair.smallest_covering_span(Span::new(105, 110))
+            .unwrap()
+            .is_rule("pair")
+    );
+    assert!(pair.smallest_covering_span(Span::new(118, 118)).is_none());
+}
 
-    let span = Span::new(9, 16);
-    let borrowed_cover = parse
-        .root
-        .smallest_covering_span(span)
-        .expect("borrowed covers");
-    let owned_cover = owned.smallest_covering_span(span).expect("owned covers");
-    assert_eq!(borrowed_cover.name(), owned_cover.name());
-    assert_eq!(borrowed_cover.span, owned_cover.span);
+#[test]
+fn empty_selection_and_byte_lookup_distinguish_zero_width_matches() {
+    let g = CompiledGrammar::compile(parse_grammar_source(
+        "rule pair = empty word
+         rule empty = [!]?
+         rule word = [a-z]+",
+    ));
+    let tree = g.parser().parse_syntax("pair", "abc", 10).into_snapshot();
+    let region = tree.root();
+    assert!(
+        region
+            .smallest_covering_span(Span::new(10, 10))
+            .unwrap()
+            .is_rule("empty")
+    );
+    assert!(region.rule_at_offset(10).unwrap().is_rule("word"));
 }
 
 #[test]
@@ -3187,14 +3188,23 @@ fn alternative_labels_parse_and_round_trip_without_creating_captures() {
     assert_eq!(tree.children[0].binding_name, Some("lhs"));
     assert!(tree.find_by_binding("sum").is_none());
     assert_eq!(tree.alternative_name, Some("sum"));
-    assert_eq!(
-        tree.to_owned_tree().alternative_name.as_deref(),
-        Some("sum")
-    );
     let single = interpret_region(&rules, "expr", "2", 0).unwrap().root;
     assert_eq!(single.children.len(), 1);
     assert_eq!(single.children[0].binding_name, None);
     assert_eq!(single.alternative_name, Some("atom"));
+    let snapshot = CompiledGrammar::compile(rules)
+        .parser()
+        .parse_syntax("expr", "2+3", 0)
+        .into_snapshot();
+    assert_eq!(
+        snapshot
+            .root()
+            .find_rule("expr")
+            .unwrap()
+            .element()
+            .alternative_name,
+        Some("sum")
+    );
     assert_eq!(expression.alternatives().len(), 2);
 }
 
@@ -4150,7 +4160,11 @@ fn matched_actions_follow_the_winning_declaration_including_super() {
         let parse = interpret_region_compiled(&g, rule, text, 0).unwrap();
         let node = parse.root.walk().find(|n| n.is_rule("term")).unwrap();
         assert_eq!(node.action(&g).unwrap().name, expected);
-        assert_eq!(node.to_owned_tree().action(&g), node.action(&g));
+        let snapshot = g.parser().parse_syntax(rule, text, 0).into_snapshot();
+        assert_eq!(
+            snapshot.root().find_rule("term").unwrap().action(&g),
+            node.action(&g)
+        );
         assert!(node.children[0].action(&g).is_none());
     }
     assert!(interpret_region_compiled(&g, "term", "c", 0).is_err());
@@ -4201,7 +4215,11 @@ fn named_arguments_select_first_or_all_direct_children_by_binding_or_rule() {
         let action = node.action(&grammar).unwrap();
         assert!(node.captures(action, "missing").is_none());
         assert!(node.captures(action, "flag").is_none());
-        let owned = node.to_owned_tree();
+        let snapshot = grammar
+            .parser()
+            .parse_syntax("row", text, 0)
+            .into_snapshot();
+        let row = snapshot.root().find_rule("row").unwrap();
         for (name, values) in [
             ("rest", expected),
             ("first", &expected[..expected.len().min(1)]),
@@ -4214,10 +4232,9 @@ fn named_arguments_select_first_or_all_direct_children_by_binding_or_rule() {
                     .eq(values.iter().copied())
             );
             assert!(
-                owned
-                    .captures(action, name)
+                row.captures(action, name)
                     .unwrap()
-                    .map(|n| n.text.as_str())
+                    .map(|n| n.text())
                     .eq(values.iter().copied())
             );
         }
@@ -4515,15 +4532,9 @@ fn named_tokens_keep_spans_actions_bindings_and_surrounding_trivia() {
     assert_eq!(word.span(), Span::new(12, 15));
     assert_eq!(word.action(&g).unwrap().name, "read");
     assert!(word.is_rule("word") && word.children().next().is_none());
-    let owned = g
-        .parser()
-        .parse("root", text, 10)
-        .into_result()
-        .unwrap()
-        .root
-        .to_owned_tree();
-    let copy = owned.walk().find(|n| n.is_rule("word")).unwrap();
-    assert!(matches!(copy.kind, OwnedRuleNodeKind::Token { .. }));
+    let plain = g.parser().parse("root", text, 10).into_result().unwrap();
+    let copy = plain.root.walk().find(|n| n.is_rule("word")).unwrap();
+    assert!(matches!(copy.kind, RuleNodeKind::Token { .. }));
     assert_eq!(copy.action(&g), word.action(&g));
     let mut leaves = Vec::new();
     let metrics = visit_region_lossless(&g, "root", text, 10, |event| {

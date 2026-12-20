@@ -86,13 +86,8 @@ fn pharo_methods_keep_file_coordinates() {
 
             // Keep the recursive reader as an independent reference only in
             // this test. Semantic lowering above consumes indexed syntax.
-            let owned = parser
-                .parse("in-file", input, start)
-                .into_result()
-                .unwrap()
-                .root
-                .to_owned_tree();
-            let mut retained = owned.walk();
+            let plain = parser.parse("in-file", input, start).into_result().unwrap();
+            let mut reference = plain.root.walk();
             for node in tree.walk() {
                 nodes += 1;
                 if matches!(
@@ -101,17 +96,14 @@ fn pharo_methods_keep_file_coordinates() {
                 ) {
                     continue;
                 }
-                let copy = retained.next().unwrap();
+                let expected = reference.next().unwrap();
                 assert_eq!(&file[node.span().start..node.span().end], node.text());
-                assert_eq!(copy.span, node.span());
-                assert_eq!(copy.text, node.text());
-                assert_eq!(copy.name(), node.name());
-                assert_eq!(copy.binding_name.as_deref(), node.element().binding_name);
-                assert_eq!(
-                    copy.alternative_name.as_deref(),
-                    node.element().alternative_name
-                );
-                assert_eq!(copy.action(&grammar), node.action(&grammar));
+                assert_eq!(expected.span, node.span());
+                assert_eq!(expected.text, node.text());
+                assert_eq!(expected.name(), node.name());
+                assert_eq!(expected.binding_name, node.element().binding_name);
+                assert_eq!(expected.alternative_name, node.element().alternative_name);
+                assert_eq!(expected.action(&grammar), node.action(&grammar));
                 let mut next = node.span().start;
                 for child in node.children() {
                     assert_eq!(next, child.span().start);
@@ -121,7 +113,7 @@ fn pharo_methods_keep_file_coordinates() {
                     assert_eq!(next, node.span().end);
                 }
             }
-            assert!(retained.next().is_none());
+            assert!(reference.next().is_none());
             let mut actions = tree
                 .walk()
                 .filter_map(|node| node.action(&grammar).map(|a| (node, a)));

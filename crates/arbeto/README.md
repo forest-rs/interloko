@@ -333,9 +333,8 @@ for (text, expected) in [("12", "integer"), ("hello", "word")] {
 }
 ```
 
-For a retained tree, [`OwnedRuleNode::action`] takes the same grammar.
-Both forms store the declaring layer alongside the rule name. Keep the
-original stack available when interpreting actions.
+For retained syntax, pass the same grammar stack to [`SyntaxCursor::action`].
+The cursor resolves the declaration that contributed the winning branch.
 
 ## Parse Tree Inspection
 
@@ -563,6 +562,40 @@ assert_eq!(region.leaves().map(|n| n.text()).collect::<String>(), source);
 [`SyntaxCursor::text_at`] resolves a semantic object's span even if the region
 starts partway through a file. [`SyntaxCursor::path_to_offset`] finds
 the chain of enclosing nodes at a byte position without allocating.
+
+### Retaining syntax after parsing
+
+To migrate from `RuleNode::to_owned_tree` and `OwnedRuleNode`, call
+[`SyntaxTree::into_snapshot`] on an indexed parse. Take any diagnostics
+and counters you need first. The snapshot keeps a single copy of the input
+and borrows grammar names, so the grammar source must still live long enough.
+Use [`Parser::parse_repetition`] for a file that should resume after bad items.
+
+```rust
+use arbeto::{CompiledGrammar, Span, parse_grammar_source};
+
+let grammar = CompiledGrammar::compile(parse_grammar_source(
+    "rule file = word*
+     rule word token = [a-z]+",
+));
+let snapshot = {
+    let input = String::from("one ? two");
+    let tree = grammar.parser().parse_repetition("file", &input, 0);
+    assert_eq!(tree.errors.len(), 1);
+    tree.into_snapshot()
+};
+let region = snapshot.root();
+let file = region.named_children().next().unwrap();
+let word = file.rule_at_offset(7).unwrap();
+assert_eq!(word.text(), "two");
+assert_eq!(word.span(), Span::new(6, 9));
+```
+
+Read names and labels through `cursor.element()` and match on [`RuleNodeKind`].
+[`SyntaxCursor::walk`] includes trivia. For the former `descendants_in_span`
+query, filter the walk with `span.contains_span(node.span())`.
+Byte queries skip empty matches. For a zero-width selection, use
+[`SyntaxCursor::smallest_covering_span`] to include them.
 
 ### Recovering within a rule
 
@@ -804,7 +837,7 @@ Calling `digit` directly in the dialect selects its new definition.
 - After `+=` or `-=`, the effective rule's [`SourceAuthoredRule::action`] is
   `None`. Use `node.action(&grammar)` to get the winning action even on an
   unlabeled branch. When migrating pattern matches, write
-  `RuleNodeKind::Rule { name, .. }` and `OwnedRuleNodeKind::Rule { name, .. }`
+  `RuleNodeKind::Rule { name, .. }`
   to allow for the new `action_layer` field.
 - `name*` now follows the same binding precedence as `name`. Rename a
   colliding binding if you meant to collect every child of a rule.
