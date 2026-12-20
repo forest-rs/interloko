@@ -1,8 +1,18 @@
-grammar textdump extends lambdamoo
+grammar textdump extends values
+rule slot raw = object-token ([ ] `recycled`)? newline
+rule object-info raw = name:string-line handles:string-line flags:int-line owner:ref-line location:ref-line contents:ref-line next:ref-line parent:ref-line child:ref-line sibling:ref-line
+rule verb-info raw = names:string-line owner:ref-line permissions:int-line preposition:int-line
+rule property-info raw = owner:ref-line permissions:int-line
+rule ref-line raw = integer newline
+rule int-line raw = integer newline
+
 rule program = header verb terminator
 rule header raw = address newline
 rule address raw = [#] digits [:] digits
-rule newline raw = [\r]? [\n]
 rule end-of-verb := &terminator
 rule terminator raw = [.] newline
+rule task-program = verb terminator
+rule task-info raw = integer [ ] digits [ ] integer [ ] integer newline
+rule activation raw = integer ([ ] integer)* newline
+rule connection raw = integer [ ] integer newline
 end

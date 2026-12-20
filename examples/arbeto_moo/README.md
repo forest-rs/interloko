@@ -43,33 +43,49 @@ Lowering also checks assignment targets, scatter rest targets and bare
 `$` in subscripts. This example does no name resolution, loop scope
 checking, type checking or execution.
 
-## Verbs embedded in a textdump
+## Values and objects in a textdump
 
-[The textdump layer](textdump.grammar) gives the inherited `verb` rule a
-new context. A standalone verb ends at EOF. A stored verb ends just
-before a line containing a single dot.
+[Numeric tokens](numbers.grammar) are shared by the verb grammar and
+[stored values](values.grammar). Either can be used independently. A
+[format-4 database](textdump.grammar) combines both with object metadata
+and program records. Try a stored list containing an object and a string.
 
-```text
-grammar textdump extends lambdamoo
-rule program = header verb terminator
-rule header raw = address newline
-rule address raw = [#] digits [:] digits
-rule newline raw = [\r]? [\n]
-rule end-of-verb := &terminator
-rule terminator raw = [.] newline
-end
+```sh
+printf '4\n2\n1\n42\n2\nhello\n' | cargo run -q -p arbeto_moo -- --value -
 ```
 
-[The Rust reader](src/textdump.rs) follows the counts in a format-4
-LambdaMOO database to skip users, objects and property values. That keeps
-a property containing `#0:1` from looking like a program. It bounds each
-record before parsing, so even an unfinished comment stops at the record
-boundary. The syntax tree covers the header, verb and terminator. The AST
-covers the verb, using byte offsets into the full file.
+The first column is the range of field IDs in the subtree. The second
+is the byte range of the original record, including the tag and line endings.
 
-`--textdump` prints references grouped by program address. The example
-reads UTF-8 input (including ASCII) and ignores the task and connection
-sections. It does no Latin-1 conversion or database import.
+```text
+0..3 0..17 value List(2)
+1..2 4..9 value Object(42)
+2..3 9..17 value String("hello")
+```
+
+`--catalog` prints this index for the entire file. The [reader](src/textdump.rs)
+follows counts for users, object slots, verb definitions, property names,
+values, queued task variables and connections. Nested lists are read with
+an explicit stack. Object metadata and properties retain their field
+labels, including separate owner and permissions fields.
+
+`--textdump` reports references by program address. A standalone verb ends
+at EOF. The textdump layer replaces that boundary with a lookahead for
+the dot line and uses the same verb for stored programs and queued tasks.
+
+```text
+rule program = header verb terminator
+rule task-program = verb terminator
+rule end-of-verb := &terminator
+rule terminator raw = [.] newline
+```
+
+The reader bounds each record before parsing, so even an unfinished
+comment stops at the record boundary. Spans use full-file byte offsets.
+The supported format is the UTF-8-compatible subset of classic version 4
+used by this fixture. Legacy clock entries, suspended VM frames and other
+database versions are rejected. There is no Latin-1 conversion, reference
+resolution or database import.
 
 To reproduce the corpus check with the
 [17 May 2004 LambdaCore snapshot](https://lambda.moo.mud.org/pub/MOO/LambdaCore-17May04.db.gz),
@@ -84,7 +100,7 @@ LAMBDACORE_DB="$db/core.db" cargo test -p arbeto_moo lambda_core -- --ignored --
 cargo run -q -p arbeto_moo -- --textdump "$db/core.db" > "$db/references.txt"
 ```
 
-The test checks all 1,727 program records for byte-exact round trips.
+The test checks field ranges through EOF, counted lists and all 1,727 program records for byte-exact round trips.
 It also checks node ordering, parent counts, span containment and the
 original source slice for every AST node.
 

@@ -1,4 +1,4 @@
-grammar lambdamoo
+grammar lambdamoo extends numbers
 rule trivia raw = [ \t\r\n]+ #whitespace | `/*` until(`*/`) `*/` #comment
 rule verb = block end-of-verb
 rule end-of-verb = ![\s\S]
@@ -55,10 +55,7 @@ rule catch = [`] expr `!` codes (`=>` expr)? `'`
 rule codes = kw-any #any | arguments
 
 rule object = object-token
-rule object-token raw = `#` `-`? digits
 rule number = numeric
-rule numeric raw = (digits (`.` ![.] [0-9]*)? | `.` digits) ([eE] [+-]? digits)?
-rule digits raw = [0-9]+
 rule string = quoted
 rule quoted raw = `"` ([\\] [^\r\n] | [^"\\\r\n])* `"`
 rule error = error-token

@@ -1,0 +1,5 @@
+grammar numbers
+rule object-token raw = `#` `-`? digits
+rule numeric raw = (digits (`.` ![.] [0-9]*)? | `.` digits) ([eE] [+-]? digits)?
+rule digits raw = [0-9]+
+end
