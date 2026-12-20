@@ -4,7 +4,7 @@ mod ast;
 #[cfg(test)]
 mod pharo;
 
-use arbeto::{CompiledGrammar, Span};
+use arbeto::CompiledGrammar;
 use ast::Method;
 
 pub const SAMPLE: &str = include_str!("../select.st");
@@ -12,7 +12,12 @@ const GRAMMAR: &str = include_str!("../smalltalk.grammar");
 
 fn method<'s>(grammar: &CompiledGrammar<'static>, source: &'s str) -> Result<Method<'s>, String> {
     let tree = super::recognize(grammar, "method", source)?;
-    Method::lower(grammar, source, Span::new(0, source.len()), &tree)
+    Method::lower(grammar, tree)
+}
+
+pub fn round_trip(source: &str) -> Result<String, String> {
+    let method = method(&super::compile(GRAMMAR, &[]), source)?;
+    Ok(method.syntax.leaves().map(|n| n.text).collect())
 }
 
 pub fn parse(source: &str) -> Result<String, String> {
@@ -117,10 +122,23 @@ fn parses_methods_and_assembles_selectors() {
 fn comments_and_selector_parts_refer_to_the_original_bytes() {
     let source = "\"π\"\r\nat: i \"middle\" put: v\r\n  ^ { '\"'. $\". v }\r\n\"end\"  ";
     let m = method(&super::compile(GRAMMAR, &[]), source).unwrap();
-    assert_eq!(m.text(m.span), source);
-    let text = |spans: &[Span]| spans.iter().map(|s| m.text(*s)).collect::<Vec<_>>();
-    assert_eq!(text(&m.comments), ["\"π\"", "\"middle\"", "\"end\""]);
-    assert_eq!(text(&m.header.selector), ["at:", "put:"]);
+    assert_eq!(
+        m.syntax.leaves().map(|n| n.text).collect::<String>(),
+        source
+    );
+    let comments = m
+        .syntax
+        .leaves()
+        .filter(|n| n.alternative_name == Some("comment"))
+        .map(|n| n.text);
+    assert!(comments.eq(["\"π\"", "\"middle\"", "\"end\""]));
+    assert!(
+        m.header
+            .selector
+            .iter()
+            .map(|s| m.text(*s))
+            .eq(["at:", "put:"])
+    );
     assert_eq!(
         m.header
             .arguments

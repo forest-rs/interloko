@@ -3,23 +3,30 @@
 use std::io::{self, Read};
 use std::{env, fs, process::ExitCode};
 
-use arbeto::{CompiledGrammar, RuleNode, interpret_region_compiled, parse_grammar_source_full};
+use arbeto::{CompiledGrammar, RuleNode, interpret_region_lossless, parse_grammar_source_full};
 
 mod smalltalk;
 mod turtle;
 
-const USAGE: &str = "usage: arbeto_languages smalltalk [--rename OLD NEW] [file|-]\n       arbeto_languages turtle [file|-]";
+const USAGE: &str = "usage: arbeto_languages smalltalk [--rename OLD NEW|--round-trip] [file|-]\n       arbeto_languages turtle [--round-trip] [file|-]";
+
+type Parser = fn(&str) -> Result<String, String>;
 
 fn run() -> Result<(), String> {
-    let mut args = env::args().skip(1);
+    let mut args = env::args().skip(1).peekable();
     let language = args.next().ok_or(USAGE)?;
-    let sample = match language.as_str() {
-        "turtle" => turtle::SAMPLE,
-        "smalltalk" => smalltalk::SAMPLE,
+    let round_trip = args.next_if(|s| s == "--round-trip").is_some();
+    let (sample, parse): (&str, Parser) = match (language.as_str(), round_trip) {
+        ("smalltalk", false) => (smalltalk::SAMPLE, smalltalk::parse),
+        ("smalltalk", true) => (smalltalk::SAMPLE, smalltalk::round_trip),
+        ("turtle", false) => (turtle::SAMPLE, turtle::parse),
+        ("turtle", true) => (turtle::SAMPLE, turtle::round_trip),
         _ => return Err(USAGE.into()),
     };
-    let mut args = args.peekable();
-    let rename = if language == "smalltalk" && args.next_if(|s| s == "--rename").is_some() {
+    let rename = if args.next_if(|s| s == "--rename").is_some() {
+        if language != "smalltalk" || round_trip {
+            return Err(USAGE.into());
+        }
         Some((args.next().ok_or(USAGE)?, args.next().ok_or(USAGE)?))
     } else {
         None
@@ -41,8 +48,7 @@ fn run() -> Result<(), String> {
     };
     let output = match rename {
         Some((old, new)) => smalltalk::rename(&input, &old, &new)?,
-        None if language == "smalltalk" => smalltalk::parse(&input)?,
-        None => turtle::parse(&input)?,
+        None => parse(&input)?,
     };
     print!("{output}");
     Ok(())
@@ -71,7 +77,7 @@ fn recognize<'s>(
     root: &'static str,
     source: &'s str,
 ) -> Result<RuleNode<'static, 's>, String> {
-    interpret_region_compiled(grammar, root, source, 0)
+    interpret_region_lossless(grammar, root, source, 0)
         .map(|parse| parse.root)
         .map_err(|error| {
             let before = &source[..error.span.start];

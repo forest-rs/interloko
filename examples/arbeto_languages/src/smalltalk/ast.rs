@@ -7,11 +7,9 @@ type Node<'s> = RuleNode<'static, 's>;
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Method<'s> {
-    pub source: &'s str,
-    pub span: Span,
+    pub syntax: Node<'s>,
     pub header: Message,
     pub body: Vec<Expr>,
-    pub comments: Vec<Span>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -57,28 +55,22 @@ pub(super) enum Kind {
 }
 
 impl<'s> Method<'s> {
-    pub fn lower(
-        grammar: &CompiledGrammar<'static>,
-        source: &'s str,
-        span: Span,
-        root: &Node<'_>,
-    ) -> Result<Self, String> {
+    pub fn lower(grammar: &CompiledGrammar<'static>, syntax: Node<'s>) -> Result<Self, String> {
         let builder = Builder(grammar);
-        let mut children = named(root);
-        let pattern = children.next().ok_or("missing method pattern")?;
+        let pattern = syntax
+            .find_rule("pattern")
+            .ok_or("missing method pattern")?;
         let header = builder.message(named(pattern).next().ok_or("missing method selector")?)?;
-        let body = builder.body(children.next().ok_or("missing method body")?)?;
+        let body = builder.body(syntax.find_rule("body").ok_or("missing method body")?)?;
         Ok(Self {
-            source,
-            span,
+            syntax,
             header,
             body,
-            comments: comments(source, span, root),
         })
     }
 
     pub fn text(&self, span: Span) -> &'s str {
-        &self.source[span.start..span.end]
+        self.syntax.text_at(span).expect("span within this method")
     }
 
     /// Visit the declaration, then sends in source order of their first part.
@@ -123,26 +115,6 @@ impl Message {
             argument.visit(visit);
         }
     }
-}
-
-// Only skipped gaps can contain comments. Quotes in strings, symbols and
-// character literals are already covered by terminal spans.
-fn comments(source: &str, span: Span, root: &Node<'_>) -> Vec<Span> {
-    let mut comments = Vec::new();
-    let mut start = span.start;
-    for end in root
-        .walk()
-        .filter(|n| n.is_anonymous())
-        .map(|n| n.span)
-        .chain([Span::new(span.end, span.end)])
-    {
-        let mut quotes = source[start..end.start].match_indices('"');
-        while let (Some((open, _)), Some((close, _))) = (quotes.next(), quotes.next()) {
-            comments.push(Span::new(start + open, start + close + 1));
-        }
-        start = end.end;
-    }
-    comments
 }
 
 fn named<'a, 's>(node: &'a Node<'s>) -> impl DoubleEndedIterator<Item = &'a Node<'s>> {

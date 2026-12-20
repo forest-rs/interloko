@@ -1,5 +1,5 @@
 grammar turtle
-rule trivia raw = [ \t\r\n]+ | `#` [^\r\n]*
+rule trivia raw = [ \t\r\n]+ #whitespace | `#` [^\r\n]* #comment
 rule document = (directive | triples `.`)*
 rule directive = (`@prefix` prefix iri-ref | `@base` iri-ref) `.` => directive(prefix: prefix)
 rule triples = subject:subject properties | subject:property-list properties? => statement(subject: subject, properties: properties)

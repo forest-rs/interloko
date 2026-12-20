@@ -10,6 +10,16 @@ cargo run -q -p arbeto_languages -- turtle
 printf 'twice: x ^ x + x' | cargo run -q -p arbeto_languages -- smalltalk -
 ```
 
+Both hosts keep a lossless syntax tree with grammar-labeled comment and
+whitespace leaves. Pass `--round-trip` to rebuild the input from those
+leaves after constructing the semantic objects. From the workspace root,
+these comparisons should produce no output.
+
+```sh
+cargo run -q -p arbeto_languages -- smalltalk --round-trip | cmp - examples/arbeto_languages/select.st
+cargo run -q -p arbeto_languages -- turtle --round-trip | cmp - examples/arbeto_languages/garden.ttl
+```
+
 ## Smalltalk
 
 [The grammar](smalltalk.grammar) reads one browser-style method, starting
@@ -70,8 +80,9 @@ cargo test -p arbeto_languages pharo_methods -- --ignored --nocapture
 directives using `+=`. The [host](src/turtle.rs) reads the action selected
 by each match, including the original directive action after composition.
 
-The example expands top-level comma and semicolon shorthand while retaining
-source spellings. Anonymous subjects stay together to preserve blank node
+Each expanded triple keeps byte spans for the original statement, subject,
+predicate and object. For comma and semicolon shorthand, several triples
+can refer to the same source terms. Anonymous subjects stay together to preserve blank node
 identity. Try [garden.ttl](garden.ttl) for language tags, a collection and a
 blank node property list.
 
