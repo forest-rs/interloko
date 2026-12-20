@@ -17,9 +17,9 @@ use arbeto::{
 use ast::{Ast, Kind, NodeId};
 
 const SAMPLE: &str = include_str!("../sample.moo");
-const USAGE: &str =
-    "usage: arbeto_moo [--moor|--toaststunt] [--ast|--round-trip|--textdump] [file|-]";
+const USAGE: &str = "usage: arbeto_moo [--moor|--toaststunt] [--ast|--round-trip|--textdump|--catalog|--value] [file|-]";
 
+#[cfg(test)]
 fn grammar() -> CompiledGrammar<'static> {
     dialect(None)
 }
@@ -37,11 +37,15 @@ fn dialect(name: Option<&str>) -> CompiledGrammar<'static> {
         None => &[],
         _ => unreachable!(),
     };
+    compose(std::iter::once(include_str!("../verb.grammar")).chain(layers.iter().copied()))
+}
+
+fn compose(layers: impl IntoIterator<Item = &'static str>) -> CompiledGrammar<'static> {
     CompiledGrammar::compose(
-        parse_grammar_source_full(include_str!("../verb.grammar")),
-        layers.iter().map(|s| parse_grammar_source_full(s)),
+        parse_grammar_source_full(include_str!("../numbers.grammar")),
+        layers.into_iter().map(parse_grammar_source_full),
     )
-    .expect("valid verb grammar")
+    .expect("valid MOO grammar layers")
 }
 
 struct Verb<'s> {
@@ -161,7 +165,13 @@ fn run() -> Result<(), String> {
     let tag = args.next_if(|a| matches!(a.as_str(), "--moor" | "--toaststunt"));
     let mode = args.next_if(|arg| arg.starts_with("--"));
     let path = args.next();
-    if args.next().is_some() || (tag.is_some() && mode.as_deref() == Some("--textdump")) {
+    if args.next().is_some()
+        || (tag.is_some()
+            && matches!(
+                mode.as_deref(),
+                Some("--textdump" | "--catalog" | "--value")
+            ))
+    {
         return Err(USAGE.into());
     }
     let source = match path.as_deref() {
@@ -175,11 +185,20 @@ fn run() -> Result<(), String> {
         }
         Some(p) => fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?,
     };
+    if mode.as_deref() == Some("--value") {
+        textdump::parse_value(&source)?.print();
+        return Ok(());
+    }
+    if mode.as_deref() == Some("--catalog") {
+        textdump::visit(&source, |_, _| {})?.print();
+        return Ok(());
+    }
     if mode.as_deref() == Some("--textdump") {
-        return textdump::visit(&source, |address, verb| {
+        textdump::visit(&source, |address, verb| {
             println!("{address}");
             print!("{}", verb.references());
-        });
+        })?;
+        return Ok(());
     }
     let verb = Verb::parse(&dialect(tag.as_deref()), &source, 0)?;
     let result = match mode.as_deref() {
