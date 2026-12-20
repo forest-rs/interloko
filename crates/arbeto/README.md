@@ -590,11 +590,11 @@ let editing = parse_grammar_source_full(r"
 let grammar = CompiledGrammar::compose(base, [editing]).unwrap();
 let source = "{1; x; 3;}";
 let tree = grammar.parser().parse_recovering("block", source, 0);
-let block = tree.root().children().next().unwrap();
+let block = tree.root().find_rule("block").unwrap();
 
 assert_eq!(tree.errors.len(), 1);
-assert_eq!(block.children().filter(|n| n.element().kind.name() == Some("item")).count(), 2);
-assert_eq!(block.children().map(|n| n.element().text).collect::<String>(), source);
+assert_eq!(block.named_children().filter(|n| n.is_rule("item")).count(), 2);
+assert_eq!(block.leaves().map(|n| n.text()).collect::<String>(), source);
 ```
 
 ## Grammar composition

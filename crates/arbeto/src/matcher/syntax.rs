@@ -70,7 +70,7 @@ impl<'g, 's> SyntaxTree<'g, 's> {
 }
 
 /// A borrowed subtree of a [`SyntaxTree`]. Copying a cursor copies no nodes.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct SyntaxCursor<'a, 'g, 's> {
     entries: &'a [Entry<'g>],
     text: &'s str,
@@ -86,10 +86,76 @@ impl<'a, 'g, 's> SyntaxCursor<'a, 'g, 's> {
             kind: entry.kind,
             origin: entry.origin,
             text: self.text,
-            span: Span::new(self.offset, self.offset + self.text.len()),
+            span: self.span(),
             alternative_name: entry.alternative_name,
             binding_name: entry.binding_name,
         }
+    }
+
+    /// The rule or token name. Anonymous terminals, trivia and errors have none.
+    #[must_use]
+    pub fn name(self) -> Option<&'g str> {
+        self.entries[0].kind.name()
+    }
+
+    /// Whether this subtree is a rule or token with the given name.
+    #[must_use]
+    pub fn is_rule(self, name: &str) -> bool {
+        self.name() == Some(name)
+    }
+
+    /// Exact spelling including all interior trivia.
+    #[must_use]
+    pub fn text(self) -> &'s str {
+        self.text
+    }
+
+    /// Half-open byte range at this cursor's current base offset.
+    #[must_use]
+    pub fn span(self) -> Span {
+        Span::new(self.offset, self.offset + self.text.len())
+    }
+
+    /// Read an absolute span within this subtree at UTF-8 boundaries.
+    #[must_use]
+    pub fn text_at(self, span: Span) -> Option<&'s str> {
+        self.text
+            .get(span.start.checked_sub(self.offset)?..span.end.checked_sub(self.offset)?)
+    }
+
+    /// Visit this subtree in preorder without allocating a traversal stack.
+    /// Only leaves advance the source position. The next entry after a
+    /// nonempty branch is its first child, starting at the same byte.
+    pub fn walk(self) -> impl Iterator<Item = Self> {
+        let mut pos = 0;
+        self.entries.iter().enumerate().map(move |(i, entry)| {
+            let cursor = Self {
+                entries: &self.entries[i..i + entry.subtree_len],
+                text: &self.text[pos..pos + entry.width],
+                offset: self.offset + pos,
+            };
+            if entry.subtree_len == 1 {
+                pos += entry.width;
+            }
+            cursor
+        })
+    }
+
+    /// Visit childless elements in source order, including zero-width ones.
+    pub fn leaves(self) -> impl Iterator<Item = Self> {
+        self.walk().filter(|node| node.entries.len() == 1)
+    }
+
+    /// First named rule or token in this subtree, including the cursor itself.
+    #[must_use]
+    pub fn find_rule(self, name: &str) -> Option<Self> {
+        self.walk().find(|node| node.is_rule(name))
+    }
+
+    /// Immediate rules and named tokens, excluding punctuation and trivia
+    /// unless explicitly matched by a named rule.
+    pub fn named_children(self) -> impl Iterator<Item = Self> {
+        self.children().filter(|child| child.name().is_some())
     }
 
     /// Iterates immediate children in source order, including trivia and
@@ -218,7 +284,28 @@ mod tests {
             compare(tree.root(), original.root.as_ref().unwrap());
             let moved = parser.parse_lossless("pair", text, 71);
             parser.release_storage();
-            compare(tree.root_at(71).unwrap(), moved.root.as_ref().unwrap());
+            let cursor = tree.root_at(71).unwrap();
+            let reference = moved.root.as_ref().unwrap();
+            compare(cursor, reference);
+            assert!(
+                cursor
+                    .walk()
+                    .map(|n| (n.name(), n.span(), n.text()))
+                    .eq(reference.walk().map(|n| (n.name(), n.span, n.text)))
+            );
+            assert!(
+                cursor
+                    .leaves()
+                    .map(|n| n.text())
+                    .eq(reference.leaves().map(|n| n.text))
+            );
+            for n in cursor.walk() {
+                assert_eq!(cursor.text_at(n.span()), Some(n.text()));
+            }
+            assert_eq!(cursor.text_at(Span::new(70, 71)), None);
+            if text.starts_with(" λ") {
+                assert_eq!(cursor.text_at(Span::new(72, 73)), None);
+            }
             assert_eq!(tree.root().element().span.start, 13);
             assert_eq!(tree.root_at(usize::MAX).is_some(), text.is_empty());
         }
