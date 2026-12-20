@@ -29,9 +29,8 @@ pub use grammar::{
 };
 pub use matcher::{
     Parser, SyntaxCursor, SyntaxElement, SyntaxEvent, SyntaxSnapshot, SyntaxTree, inspect_region,
-    inspect_region_compiled, interpret_region, interpret_region_compiled,
-    interpret_region_recovering, interpret_rule_error, interpret_rule_error_compiled,
-    visit_region_lossless,
+    inspect_region_compiled, interpret_region, interpret_region_compiled, interpret_rule_error,
+    interpret_rule_error_compiled, visit_region_lossless,
 };
 pub use source::{
     GrammarSourceHeader, ParsedGrammarSource, parse_grammar_action,
@@ -39,8 +38,8 @@ pub use source::{
     parse_grammar_source_with_diagnostics, parse_rule_expression,
 };
 pub use tree::{
-    Parse, ParseMetrics, ParseReport, RecoveryReport, RuleCount, RuleNode, RuleNodeKind,
-    RuleNodeKindLabel, RuleNodeRole, RuleNodeWalk, named_rule_counts, rule_counts,
+    Parse, ParseMetrics, ParseReport, RuleCount, RuleNode, RuleNodeKind, RuleNodeKindLabel,
+    RuleNodeRole, RuleNodeWalk, named_rule_counts, rule_counts,
 };
 
 /// A byte span in parsed source.

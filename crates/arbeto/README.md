@@ -569,7 +569,12 @@ To migrate from `RuleNode::to_owned_tree` and `OwnedRuleNode`, call
 [`SyntaxTree::into_snapshot`] on an indexed parse. Take any diagnostics
 and counters you need first. The snapshot keeps a single copy of the input
 and borrows grammar names, so the grammar source must still live long enough.
-Use [`Parser::parse_repetition`] for a file that should resume after bad items.
+Replace `interpret_region_recovering` and `RecoveryReport` with
+[`Parser::parse_repetition`] and [`SyntaxTree::errors`] to resume after
+bad items. Replace `ParseReport::with_recovery` with [`Parser::parse_recovering`]
+to diagnose explicit fallbacks using the winning declaration. To combine
+both strategies, [`Parser::parse_repetition_with`] retries skipped runs with
+an editing layer and preserves the original diagnostic on partial repairs.
 
 ```rust
 use arbeto::{CompiledGrammar, Span, parse_grammar_source};

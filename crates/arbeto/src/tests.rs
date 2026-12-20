@@ -8,130 +8,59 @@ use crate::class::character_class_contains;
 use crate::*;
 
 #[test]
-fn recovering_parse_skips_broken_middle_and_resumes() {
-    // source-file = definition*; definition starts with `define`.
-    // The middle "BAD STUFF" can't match definition; recovery
-    // skips it, emits one RecoveryError node, and matches the
-    // trailing definition.
-    let grammar = CompiledGrammar::compile(parse_grammar_source(
-        "grammar tiny\n\
-         rule source-file = definition*\n\
-         rule definition = `define` name\n\
-         rule name = [A-Za-z]+\n\
-         end\n",
+fn recovering_parse_skips_one_run_and_resumes_when_possible() {
+    let g = CompiledGrammar::compile(parse_grammar_source(
+        "rule source-file = definition*
+         rule definition = `define` name
+         rule name = [A-Za-z]+",
     ));
-    let source = "define alpha\nBAD STUFF\ndefine beta";
-    let report = interpret_region_recovering(&grammar, "source-file", source, 0);
-
-    let root = report
-        .root
-        .as_ref()
-        .expect("recovery always returns a root");
-    let definitions: Vec<_> = root
-        .children
-        .iter()
-        .filter(|child| child.is_rule("definition"))
-        .collect();
-    assert_eq!(definitions.len(), 2, "two definitions matched");
-    assert!(definitions[0].text.starts_with("define alpha"));
-    assert!(definitions[1].text.starts_with("define beta"));
-
-    let recoveries: Vec<_> = root
-        .children
-        .iter()
-        .filter(|child| child.role() == RuleNodeRole::RecoveryError)
-        .collect();
-    assert_eq!(recoveries.len(), 1, "one skipped region in between");
-    let recovery = recoveries[0];
-    assert!(
-        recovery.text.contains("BAD STUFF"),
-        "recovery node covers the skipped text: {:?}",
-        recovery.text,
-    );
-
-    assert!(!report.errors.is_empty(), "recovery records the failure");
-}
-
-#[test]
-fn recovering_parse_emits_trailing_error_when_no_resync() {
-    // source-file = definition*; the trailing junk does not
-    // begin another definition, so recovery scans to EOF and
-    // emits one trailing RecoveryError node.
-    let grammar = CompiledGrammar::compile(parse_grammar_source(
-        "grammar tiny\n\
-         rule source-file = definition*\n\
-         rule definition = `define` name\n\
-         rule name = [A-Za-z]+\n\
-         end\n",
-    ));
-    let source = "define alpha\nGARBAGE GARBAGE";
-    let report = interpret_region_recovering(&grammar, "source-file", source, 0);
-
-    let root = report
-        .root
-        .as_ref()
-        .expect("recovery always returns a root");
-    let definitions: Vec<_> = root
-        .children
-        .iter()
-        .filter(|child| child.is_rule("definition"))
-        .collect();
-    assert_eq!(definitions.len(), 1);
-
-    let recoveries: Vec<_> = root
-        .children
-        .iter()
-        .filter(|child| child.role() == RuleNodeRole::RecoveryError)
-        .collect();
-    assert_eq!(recoveries.len(), 1);
-    assert!(recoveries[0].text.contains("GARBAGE"));
+    let mut parser = g.parser();
+    for (source, definitions, skipped) in [
+        (
+            "define alpha\nBAD STUFF\ndefine beta",
+            &["define alpha", "define beta"][..],
+            Some("BAD STUFF\n"),
+        ),
+        (
+            "define alpha\nGARBAGE GARBAGE",
+            &["define alpha"][..],
+            Some("GARBAGE GARBAGE"),
+        ),
+        (
+            "define alpha\ndefine beta\ndefine gamma",
+            &["define alpha", "define beta", "define gamma"][..],
+            None,
+        ),
+    ] {
+        let report = parser.parse_repetition("source-file", source, 0);
+        let root = report.root().find_rule("source-file").unwrap();
+        assert!(
+            root.named_children()
+                .filter(|n| n.is_rule("definition"))
+                .map(|n| n.text())
+                .eq(definitions.iter().copied())
+        );
+        assert!(
+            root.children()
+                .filter(|n| n.element().kind == RuleNodeKind::RecoveryError)
+                .map(|n| n.text())
+                .eq(skipped)
+        );
+        assert_eq!(report.errors.len(), usize::from(skipped.is_some()));
+        assert_round_trip(report.root(), source, 0);
+    }
 }
 
 #[test]
 fn recovering_parse_falls_back_for_non_repetition_root() {
-    // Root rule is a single literal — not a repetition. Recovery
-    // falls back to inspect-style parsing. Successful input
-    // produces a root with no errors.
-    let grammar = CompiledGrammar::compile(parse_grammar_source(
-        "grammar tiny\nrule greeting = `hello`\nend\n",
-    ));
-    let report = interpret_region_recovering(&grammar, "greeting", "hello", 0);
-    assert!(report.errors.is_empty());
-    let root = report.root.expect("greeting matched");
-    assert_eq!(root.text, "hello");
-}
-
-#[test]
-fn recovering_parse_round_trips_clean_input() {
-    // No recovery needed; recovery report should match ordinary
-    // parse output for the well-formed prefix.
-    let grammar = CompiledGrammar::compile(parse_grammar_source(
-        "grammar tiny\n\
-         rule source-file = definition*\n\
-         rule definition = `define` name\n\
-         rule name = [A-Za-z]+\n\
-         end\n",
-    ));
-    let report = interpret_region_recovering(
-        &grammar,
-        "source-file",
-        "define alpha\ndefine beta\ndefine gamma",
-        0,
-    );
-    assert!(report.errors.is_empty());
-    let root = report.root.expect("clean input parses");
-    let definition_count = root
-        .children
-        .iter()
-        .filter(|child| child.is_rule("definition"))
-        .count();
-    assert_eq!(definition_count, 3);
-    assert!(
-        root.children
-            .iter()
-            .all(|child| child.role() != RuleNodeRole::RecoveryError),
-        "no recovery nodes on clean input",
-    );
+    let g = CompiledGrammar::compile(parse_grammar_source("rule greeting = `hello`"));
+    let mut parser = g.parser();
+    for input in ["hello", "hello!", "?"] {
+        assert_eq!(
+            parser.parse_repetition("greeting", input, 0),
+            parser.parse_syntax("greeting", input, 0)
+        );
+    }
 }
 
 #[test]
@@ -2452,12 +2381,12 @@ end
 ";
     let compiled = CompiledGrammar::compile(parse_grammar_source(grammar));
     let source = "# lead\nitem one;\n???\n# mid\nitem two;\n# tail";
-    let report = interpret_region_recovering(&compiled, "items", source, 0);
-    let root = report.root.expect("recovering root");
-    let matched: Vec<&str> = root
-        .find_rules("name")
-        .into_iter()
-        .map(|node| node.text)
+    let report = compiled.parser().parse_repetition("items", source, 0);
+    let matched: Vec<&str> = report
+        .root()
+        .walk()
+        .filter(|node| node.is_rule("name"))
+        .map(|node| node.text())
         .collect();
     assert_eq!(matched, vec!["one", "two"]);
     assert_eq!(report.errors.len(), 1);
@@ -2904,13 +2833,22 @@ fn recovery_requires_the_first_item_for_plus_even_at_eof() {
         "rule many = item*\nrule some = item+\nrule item = [a-z]\n",
     ));
     for source in ["", "  // empty"] {
-        let report = interpret_region_recovering(&grammar, "some", source, 17);
+        let report = grammar.parser().parse_repetition("some", source, 17);
         let end = 17 + source.len();
         assert_eq!(report.errors.len(), 1);
         assert_eq!(report.errors[0].span, Span::new(end, end));
-        assert!(report.root.unwrap().children.is_empty());
         assert!(
-            interpret_region_recovering(&grammar, "many", source, 17)
+            report
+                .root()
+                .find_rule("some")
+                .unwrap()
+                .children()
+                .all(|n| n.element().kind.role() == RuleNodeRole::Trivia)
+        );
+        assert!(
+            grammar
+                .parser()
+                .parse_repetition("many", source, 17)
                 .errors
                 .is_empty()
         );
@@ -2922,14 +2860,23 @@ fn recovery_preserves_skipped_unicode_and_ignores_zero_width_resyncs() {
     let grammar = CompiledGrammar::compile(parse_grammar_source(
         "rule root = item*\nrule item = [0-9]?\n",
     ));
-    let report = interpret_region_recovering(&grammar, "root", "  é🐾2", 10);
-    let children = report.root.unwrap().children;
+    let report = grammar.parser().parse_repetition("root", "  é🐾2", 10);
+    let children: Vec<_> = report
+        .root()
+        .find_rule("root")
+        .unwrap()
+        .children()
+        .filter(|child| child.element().kind.role() != RuleNodeRole::Trivia)
+        .collect();
     assert_eq!(report.errors.len(), 1);
     assert_eq!(children.len(), 2);
-    assert_eq!(children[0].role(), RuleNodeRole::RecoveryError);
-    assert_eq!(children[0].text, "é🐾");
-    assert_eq!(children[0].span, Span::new(12, 18));
-    assert_eq!(children[1].text, "2");
+    assert_eq!(
+        children[0].element().kind.role(),
+        RuleNodeRole::RecoveryError
+    );
+    assert_eq!(children[0].text(), "é🐾");
+    assert_eq!(children[0].span(), Span::new(12, 18));
+    assert_eq!(children[1].text(), "2");
 }
 
 #[test]
@@ -2941,7 +2888,7 @@ fn recovery_uses_local_helpers_and_entry_grammars_trivia() {
         parse_grammar_source("rule item := [b]\nrule trivia raw = [#]\n"),
         &parent,
     );
-    let report = interpret_region_recovering(&grammar, "root", "#a!#a;#a!", 30);
+    let report = grammar.parser().parse_repetition("root", "#a!#a;#a!", 30);
     assert_eq!(report.errors.len(), 1);
     assert_eq!(report.errors[0].span, Span::new(35, 36));
     assert!(
@@ -2949,10 +2896,16 @@ fn recovery_uses_local_helpers_and_entry_grammars_trivia() {
             .expected
             .contains(&ExpectedFragment::Literal("!"))
     );
-    let children = report.root.unwrap().children;
+    let children: Vec<_> = report
+        .root()
+        .find_rule("root")
+        .unwrap()
+        .children()
+        .filter(|child| child.element().kind.role() != RuleNodeRole::Trivia)
+        .collect();
     assert_eq!(children.len(), 3);
-    assert_eq!(children[0].text, "a!");
-    assert_eq!(children[2].text, "a!");
+    assert_eq!(children[0].text(), "a!");
+    assert_eq!(children[2].text(), "a!");
 }
 
 #[test]
@@ -2977,10 +2930,14 @@ fn recovery_preserves_raw_item_boundaries_and_nullable_first_matches() {
         "rule root = item+\nrule item raw = [a ]?\n",
     ));
     for input in ["", "a a "] {
-        let strict = interpret_region_compiled(&grammar, "root", input, 4).unwrap();
-        let recovered = interpret_region_recovering(&grammar, "root", input, 4);
+        let strict = grammar
+            .parser()
+            .parse_syntax("root", input, 4)
+            .into_result()
+            .unwrap();
+        let recovered = grammar.parser().parse_repetition("root", input, 4);
         assert!(recovered.errors.is_empty());
-        assert_eq!(recovered.root.unwrap().children, strict.root.children);
+        assert_eq!(recovered.root(), strict.root());
     }
 }
 
@@ -3129,9 +3086,10 @@ fn composed_rule_dispatches_from_inherited_entry_and_recovery() {
     let text = "yes 0xff 7";
     let parsed = interpret_region_compiled(&g, "program", text, 12).unwrap();
     assert_eq!(parsed.root.children.len(), 3);
-    let report = interpret_region_recovering(&g, "program", text, 12);
+    let report = g.parser().parse_repetition("program", text, 12);
     assert!(report.errors.is_empty());
-    assert_eq!(report.root.unwrap(), parsed.root);
+    let strict = g.parser().parse_syntax("program", text, 12);
+    assert_eq!(report.root(), strict.root());
     assert!(interpret_region_compiled(&g, "pair", "yes yes", 0).is_ok());
     assert!(interpret_region_compiled(&g, "program", "no", 0).is_err());
     assert!(interpret_region_compiled(&g, "original", "yes", 0).is_err());
@@ -3276,14 +3234,16 @@ fn named_alternatives_follow_extension_order_and_stop_at_replacement() {
             ("digit", 2, Some("base"))
         ]
     );
-    let report = interpret_region_recovering(&grammar, "root", "!%a7", 0);
+    let report = grammar.parser().parse_repetition("root", "!%a7", 0);
     assert_eq!(report.errors.len(), 1);
-    let root = report.root.unwrap();
-    assert_eq!(root.alternative_name, Some("items"));
-    assert_eq!(root.children[0].alternative_name, Some("bang"));
-    assert_eq!(root.children[1].alternative_name, None);
-    assert_eq!(root.children[2].alternative_name, Some("letter"));
-    assert_eq!(root.children[3].alternative_name, Some("digit"));
+    let root = report.root().find_rule("root").unwrap();
+    assert_eq!(root.element().alternative_name, Some("items"));
+    assert!(root.children().map(|n| n.element().alternative_name).eq([
+        Some("bang"),
+        None,
+        Some("letter"),
+        Some("digit")
+    ]));
 
     let duplicate = parse_grammar_source("rule item += [x] #digit");
     let errors = CompiledGrammar::try_compile_with_parent(duplicate, &grammar).unwrap_err();
@@ -3712,10 +3672,11 @@ fn recovery_falls_back_to_inspection_with_multiple_surviving_branches() {
         CompiledGrammar::try_compile_with_parent(parse_grammar_source("rule root -= help"), &base)
             .unwrap();
     for input in ["a!a", "!", "?"] {
-        let inspected = inspect_region_compiled(&g, "root", input, 0);
-        let recovered = interpret_region_recovering(&g, "root", input, 0);
-        assert_eq!(recovered.root, inspected.root);
-        assert!(recovered.errors.into_iter().eq(inspected.error));
+        let mut parser = g.parser();
+        assert_eq!(
+            parser.parse_repetition("root", input, 0),
+            parser.parse_syntax("root", input, 0)
+        );
     }
 }
 
@@ -3787,11 +3748,11 @@ fn recovery_uses_the_surviving_branch_author() {
         &base,
     )
     .unwrap();
-    let report = interpret_region_recovering(&g, "root", "a!a", 0);
-    let root = report.root.unwrap();
-    assert_eq!(root.alternative_name, Some("items"));
+    let report = g.parser().parse_repetition("root", "a!a", 0);
+    let root = report.root().find_rule("root").unwrap();
+    assert_eq!(root.element().alternative_name, Some("items"));
     assert_eq!(report.errors.len(), 1);
-    assert_eq!(root.children[1].text, "!");
+    assert_eq!(root.children().nth(1).unwrap().text(), "!");
 }
 
 #[test]
@@ -4181,9 +4142,9 @@ fn actions_survive_left_recursion_and_recovery() {
         )],
     )
     .unwrap();
-    let report = interpret_region_recovering(&g, "lines", "1+2 ? 3", 0);
+    let report = g.parser().parse_repetition("lines", "1+2 ? 3", 0);
     assert_eq!(report.errors.len(), 1);
-    let root = report.root.unwrap();
+    let root = report.root();
     let actions: Vec<_> = root
         .walk()
         .filter_map(|n| n.action(&g).map(|a| a.name))
@@ -4660,11 +4621,15 @@ fn edited_shapes_and_token_runs_follow_the_effective_rules() {
     assert_eq!(parsed.root.children.len(), 2);
     assert_eq!(parsed.root.children[0].span, Span::new(5, 8));
     assert!(parsed.root.children[1].is_rule("digit"));
-    let recovered = interpret_region_recovering(&g, "root", "aé?7", 5);
+    let recovered = g.parser().parse_repetition("root", "aé?7", 5);
     assert_eq!(recovered.errors.len(), 1);
-    let root = recovered.root.unwrap();
-    assert_eq!(root.children[0], parsed.root.children[0]);
-    assert!(root.children[2].is_rule("digit"));
+    let mut children = recovered.root().find_rule("root").unwrap().children();
+    let first = children.next().unwrap();
+    assert_eq!(first.element().kind, parsed.root.children[0].kind);
+    assert_eq!(first.span(), parsed.root.children[0].span);
+    assert_eq!(first.text(), parsed.root.children[0].text);
+    assert_eq!(children.next().unwrap().text(), "?");
+    assert!(children.next().unwrap().is_rule("digit"));
 }
 
 #[test]

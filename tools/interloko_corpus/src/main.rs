@@ -959,20 +959,24 @@ fn default_corpus_root() -> PathBuf {
 /// New branches may add expectations at an existing error location.
 #[test]
 fn derived_host_preserves_base_trees_and_recovery() {
-    use arbeto::interpret_region_recovering;
-
     let registry = GrammarFrontendRegistry::builtin();
     let [base, derived] = ["base-loko", "derived-host"]
         .map(|slug| registry.environment_provider(slug).unwrap().prepare().0);
     let mut bytes = 0;
     let mut attempts = [0, 0];
+    let mut parsers = [base.parser(), derived.parser()];
     for case in load_cases(&default_corpus_root()).unwrap() {
         if case.grammar_environment != GrammarEnvironmentSelection::base_loko() {
             continue;
         }
-        let [a, b] = [&base, &derived]
-            .map(|g| interpret_region_recovering(g, "source-file", &case.source, 0));
-        assert!(a.root == b.root, "tree changed in {}", case.display_path);
+        let [a, b] = parsers
+            .each_mut()
+            .map(|parser| parser.parse_repetition("source-file", &case.source, 0));
+        assert!(
+            a.root() == b.root(),
+            "tree changed in {}",
+            case.display_path
+        );
         assert!(
             a.errors
                 .iter()

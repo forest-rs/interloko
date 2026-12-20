@@ -1,7 +1,7 @@
 //! Plain parse trees, parse reports, metrics, and rule counts.
 //!
 //! This module owns [`RuleNode`], its role/kind metadata
-//! and preorder iterators, [`Parse`], [`ParseReport`], [`RecoveryReport`],
+//! and preorder iterators, [`Parse`], [`ParseReport`],
 //! [`ParseMetrics`], and [`RuleCount`] reporting helpers.
 
 use alloc::vec;
@@ -36,10 +36,7 @@ pub enum RuleNodeRole {
     Region,
     /// Skipped source retained by a lossless parse.
     Trivia,
-    /// A synthetic node inserted by recovery to cover source that
-    /// the matcher could not parse. Only produced by recovering
-    /// entry points such as [`interpret_region_recovering`](crate::interpret_region_recovering); never
-    /// produced by ordinary parsing.
+    /// Unparsed source or an explicit fallback in an indexed syntax tree.
     RecoveryError,
 }
 
@@ -92,11 +89,9 @@ pub enum RuleNodeKind<'g> {
         /// The grammar's trivia rule, or `None` for the default policy.
         rule: Option<&'g str>,
     },
-    /// Synthetic node inserted by recovering parse paths to cover a
-    /// source region the matcher could not parse. The node's
-    /// [`RuleNode::span`] and [`RuleNode::text`] describe the
-    /// skipped region. Only produced by recovering entry points
-    /// such as [`interpret_region_recovering`](crate::interpret_region_recovering).
+    /// A skipped region, unparsed suffix or grammar-selected fallback.
+    /// [`crate::SyntaxCursor::span`] and [`crate::SyntaxCursor::text`]
+    /// describe the exact source covered by this leaf.
     RecoveryError,
 }
 
@@ -498,31 +493,6 @@ impl<'g, 's> ParseReport<'g, 's> {
         self.root.is_some() && self.error.is_none()
     }
 
-    /// Diagnose explicit recovery alternatives in the winning parse.
-    ///
-    /// Pass the grammar used for inspection. A named fallback annotated
-    /// `@recover=item` becomes one [`RuleNodeKind::RecoveryError`] leaf.
-    /// Its text is diagnosed against the effective `item` rule, preserving
-    /// source offsets. An outer fallback subsumes nested ones. A trailing
-    /// region error is retained after these errors.
-    ///
-    /// Put fallbacks after valid choices in a separate editing layer.
-    /// Ordinary matching treats annotations as inert. Use the strict grammar
-    /// for validation. Metrics exclude the individual diagnostic queries.
-    #[must_use]
-    pub fn with_recovery(mut self, grammar: &CompiledGrammar<'g>) -> RecoveryReport<'g, 's> {
-        let mut errors = Vec::new();
-        if let Some(root) = &mut self.root {
-            mark_recovery(grammar, root, &mut errors);
-        }
-        errors.extend(self.error);
-        RecoveryReport {
-            root: self.root,
-            errors,
-            metrics: self.metrics,
-        }
-    }
-
     /// Converts this report into the success/failure result shape used
     /// by [`interpret_region`](crate::interpret_region).
     pub fn into_result(self) -> Result<Parse<'g, 's>, ParseError<'g>> {
@@ -533,73 +503,6 @@ impl<'g, 's> ParseReport<'g, 's> {
                 span: Span::default(),
                 expected: Vec::new(),
             }),
-        }
-    }
-}
-
-fn mark_recovery<'g>(
-    grammar: &CompiledGrammar<'g>,
-    node: &mut RuleNode<'g, '_>,
-    errors: &mut Vec<ParseError<'g>>,
-) {
-    if let Some(target) = node
-        .name()
-        .and_then(|name| grammar.rule(name))
-        .and_then(|rule| rule.annotation_value("recover"))
-    {
-        errors.push(crate::interpret_rule_error_compiled(
-            grammar,
-            target,
-            node.text,
-            0,
-            node.span.start,
-        ));
-        node.kind = RuleNodeKind::RecoveryError;
-        node.children = Vec::new();
-        node.alternative_name = None;
-        return;
-    }
-    for child in &mut node.children {
-        mark_recovery(grammar, child, errors);
-    }
-}
-
-/// Result of a recovering parse.
-///
-/// [`ParseReport::with_recovery`] converts grammar-selected fallback matches
-/// to error leaves at arbitrary depth. The top-level repetition API below
-/// instead searches for the next matching item.
-///
-/// Returned by [`interpret_region_recovering`](crate::interpret_region_recovering). The root node always
-/// covers the requested region; unparsable spans are represented as
-/// [`RuleNodeKind::RecoveryError`] children inline in the root's
-/// `children`. The `errors` vector lists every parse failure the
-/// recovery had to skip past, in source order — editor
-/// consumers can use both: the tree drives navigation, the errors
-/// drive diagnostics.
-///
-/// When the root rule is not a recoverable shape (not a top-level
-/// `Rule(...)*` / `Rule(...)+` repetition) the matcher falls back to
-/// [`inspect_region_compiled`](crate::inspect_region_compiled) and surfaces the result through this
-/// shape; in that case [`Self::root`] may be `None`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RecoveryReport<'g, 's> {
-    /// Recovered root node spanning the whole requested region, or
-    /// `None` when the matcher could not begin the root rule at all
-    /// (only possible on the non-repetition fallback path).
-    pub root: Option<RuleNode<'g, 's>>,
-    /// Parse failures the recovery skipped past, in source order.
-    pub errors: Vec<ParseError<'g>>,
-    /// Parser work counters collected while producing this report.
-    pub metrics: ParseMetrics,
-}
-
-impl<'g, 's> RecoveryReport<'g, 's> {
-    pub(crate) fn from_inspect(report: ParseReport<'g, 's>) -> Self {
-        Self {
-            root: report.root,
-            errors: report.error.into_iter().collect(),
-            metrics: report.metrics,
         }
     }
 }

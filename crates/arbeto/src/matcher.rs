@@ -27,7 +27,7 @@ use crate::grammar::{
     AlternativeId, CompiledGrammar, DeclarationId, First, ResolvedRule, RuleLookup, RuleShape,
     SourceAuthoredRule, TriviaMode, TriviaPolicy,
 };
-use crate::tree::{Parse, ParseMetrics, ParseReport, RecoveryReport, RuleNode, RuleNodeKind};
+use crate::tree::{Parse, ParseMetrics, ParseReport, RuleNode, RuleNodeKind};
 
 /// Successful expression match.
 ///
@@ -741,41 +741,6 @@ pub fn inspect_region_compiled<'g, 's>(
     grammar.parser().parse(root_rule, source, source_offset)
 }
 
-/// Recovering parse over a top-level repetition.
-///
-/// Editor-style entry point: when the root rule's body is
-/// `Rule(inner)*` or `Rule(inner)+`, the matcher repeatedly tries
-/// `inner` and skips forward past per-iteration failures, emitting a
-/// [`RuleNodeKind::RecoveryError`] child for each skipped region.
-/// Returns a [`RecoveryReport`] with a root that always spans the
-/// whole input plus a list of every recovered failure, each reported as
-/// [`interpret_rule_error`] reports it: where the source stopped matching.
-///
-/// A required first item is checked even at EOF. Only consuming matches can
-/// resynchronize the parser. For other root shapes, including unapplied
-/// parameterized rules, tokens and rules with whole-text exclusions, this falls back to
-/// [`inspect_region_compiled`] and wraps the result in a
-/// [`RecoveryReport`] — the report's root may be missing if the root
-/// rule itself failed to match at all.
-#[must_use]
-pub fn interpret_region_recovering<'g, 's>(
-    grammar: &CompiledGrammar<'g>,
-    root_rule: &'g str,
-    source: &'s str,
-    source_offset: usize,
-) -> RecoveryReport<'g, 's> {
-    let mut storage = ParseStorage::new();
-    let mut context = storage.start(source, source_offset, grammar.lookup());
-    let Some(matched) = match_repetition(&mut context, root_rule) else {
-        return RecoveryReport::from_inspect(inspect_region_with(&mut context, root_rule));
-    };
-    RecoveryReport {
-        root: Some(context.rule_node(matched.root)),
-        errors: matched.errors,
-        metrics: context.finish_metrics(),
-    }
-}
-
 struct Repetition<'g> {
     root: NodeId,
     item: &'g str,
@@ -783,7 +748,6 @@ struct Repetition<'g> {
 }
 
 // Keep the winning items in the same arena as ordinary rule matches.
-// Both projections see exactly the same boundaries and skipped regions.
 fn match_repetition<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     root_rule: &'g str,

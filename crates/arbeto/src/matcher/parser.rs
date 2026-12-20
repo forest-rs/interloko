@@ -107,9 +107,12 @@ impl<'a, 'g> Parser<'a, 'g> {
     }
 
     /// Parse a top-level `item*` or `item+`, resuming at the next consuming
-    /// item after a failure. Each skipped run becomes a single error leaf.
-    /// Other root shapes use [`Self::parse_syntax`]. See also
-    /// [`crate::interpret_region_recovering`] for the plain tree projection.
+    /// item after a failure. The named root spans the whole input. Each
+    /// skipped run becomes a single error leaf and produces one diagnostic
+    /// where matching stopped. A required first item is checked even at EOF.
+    ///
+    /// Other root shapes, including tokens, unapplied parameterized rules
+    /// and whole-text exclusions, use [`Self::parse_syntax`].
     #[must_use]
     pub fn parse_repetition<'s>(
         &mut self,

@@ -106,8 +106,13 @@ impl<'g, 's> SyntaxTree<'g, 's> {
     }
 }
 
-/// A borrowed subtree of a [`SyntaxTree`]. Copying a cursor copies no nodes.
-#[derive(Clone, Copy, Debug)]
+/// A borrowed subtree of a [`SyntaxTree`] or [`SyntaxSnapshot`].
+///
+/// Copying a cursor copies no nodes. Equality compares the byte offset,
+/// spelling and complete subtree, including trivia and declaration IDs.
+/// IDs are relative to the grammar stack. Comparing subtrees can take
+/// linear time and does not compare parser metrics or diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SyntaxCursor<'a, 'g, 's> {
     entries: &'a [Entry<'g>],
     text: &'s str,
@@ -622,26 +627,19 @@ mod origins {
              rule item = [0-9]",
         ));
         let mut parser = g.parser();
-        for text in ["  1 λ 2 ? ", "  ", "", " 1 2 "] {
+        for (text, failures) in [("  1 λ 2 ? ", 2), ("  ", 1), ("", 1), (" 1 2 ", 0)] {
             let tree = parser.parse_repetition("file", text, 11);
-            let plain = crate::interpret_region_recovering(&g, "file", text, 11);
-            assert_eq!(tree.errors, plain.errors);
+            assert_eq!(tree.errors.len(), failures);
+            assert_eq!(
+                tree.root().find_rule("file").unwrap().span(),
+                crate::Span::new(11, 11 + text.len())
+            );
             assert_eq!(
                 tree.root()
                     .leaves()
                     .map(|n| n.text())
                     .collect::<alloc::string::String>(),
                 text
-            );
-            let root = plain.root.unwrap();
-            assert!(
-                tree.root()
-                    .find_rule("file")
-                    .unwrap()
-                    .walk()
-                    .filter(|n| !matches!(n.element().kind, RuleNodeKind::Trivia { .. }))
-                    .map(|n| (n.element().kind, n.span(), n.text()))
-                    .eq(root.walk().map(|n| (n.kind, n.span, n.text)))
             );
         }
         assert_eq!(
