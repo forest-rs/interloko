@@ -1193,34 +1193,23 @@ pub struct FrontendParseArtifact {
     pub source: FrontendParseSource,
     /// Span of the source parsed by this artifact.
     pub source_span: Span,
-    /// Owned, navigable parse tree produced by the kernel matcher.
+    /// Indexed lossless syntax for the parsed source. A hard failure of
+    /// the root rule leaves this absent. A partial match retains its prefix
+    /// and any skipped text as error leaves.
     ///
-    /// This is the lossless form: spans, raw text, and child
-    /// structure are preserved exactly as the matcher built them.
-    /// Editor consumers and tools that want position-based queries
-    /// (`rule_at_offset`, `smallest_covering_span`, `path_to_offset`)
-    /// should walk this tree.
+    /// # Migration from `OwnedRuleNode`
     ///
-    /// On parse failure this may still be `Some`, holding the
-    /// matched root prefix when the root rule itself completed but
-    /// complete-region parsing later failed — typically trailing or
-    /// unconsumed input after a well-formed prefix. The kernel does
-    /// not preserve in-progress subtrees from a *root rule that did
-    /// not complete*, so a hard failure inside the root leaves this
-    /// `None` and the diagnostic is the only signal. Editors should
-    /// treat the partial tree as authoritative for the spans it
-    /// covers and rely on the parse diagnostic for the failure
-    /// position.
+    /// Call `snapshot.root()` for the region including trivia. Use
+    /// `root.named_children().next()` for the old grammar root, `node.text()`
+    /// and `node.span()` for its spelling and range, and `node.element()` for
+    /// labels and bindings. For the innermost rule containing a byte, use
+    /// `root.path_to_offset(byte).filter(|n| n.name().is_some()).last()`.
+    /// [`Self::parse_tree_source_data`] retains the previous dump format.
     ///
-    /// Spans and `text` on this tree describe the *parsed* source —
-    /// which may differ from the original file when
-    /// [`Self::source`] is [`FrontendParseSource::StagedRegionsBlanked`].
-    /// In that mode the parser consumed a copy of the file with
-    /// staged regions blanked out, so `parse_tree.text` does *not*
-    /// slice the original file across blanked spans. Tools that
-    /// need original-file text should keep the file contents
-    /// alongside and use spans rather than the embedded `text`.
-    pub parse_tree: Option<arbeto::OwnedRuleNode>,
+    /// With [`FrontendParseSource::StagedRegionsBlanked`] the retained text
+    /// has staged regions blanked out. Keep the original file alongside the
+    /// snapshot and slice it by span to retrieve the original spelling.
+    pub parse_tree: Option<arbeto::SyntaxSnapshot<'static>>,
     /// Number of CST nodes produced by projection.
     pub cst_node_count: usize,
     /// Number of parser diagnostics attached to the syntax tree.
@@ -1241,7 +1230,8 @@ impl FrontendParseArtifact {
     pub fn parse_tree_source_data(&self) -> Option<SourceData> {
         self.parse_tree
             .as_ref()
-            .map(interpreter::owned_rule_node_source_data)
+            .and_then(|tree| tree.root().named_children().next())
+            .map(interpreter::syntax_source_data)
     }
 }
 
@@ -3814,7 +3804,7 @@ mod tests {
         let grammar = rule_expression_source_data(&rules[0].expression);
         assert!(source_data::dump(&grammar).contains("named-alternative"));
         let parsed = arbeto::interpret_region(&rules, "expr", "a", 0).unwrap();
-        let tree = interpreter::owned_rule_node_source_data(&parsed.root.to_owned_tree());
+        let tree = interpreter::interpreted_rule_node_source_data(&parsed.root);
         assert!(source_data::dump(&tree).contains("alternative: letter"));
     }
 
@@ -4404,8 +4394,12 @@ mod tests {
             .frontend_parse
             .parse_tree
             .as_ref()
-            .expect("successful parse preserves an owned parse-tree artifact");
-        assert_eq!(parse_tree.name(), Some("source-file"));
+            .expect("successful parse preserves an owned parse-tree artifact")
+            .root();
+        assert_eq!(
+            parse_tree.named_children().next().unwrap().name(),
+            Some("source-file")
+        );
         assert!(
             parse_tree
                 .walk()
@@ -4420,6 +4414,35 @@ mod tests {
         let dump = source_data::dump(&parse_tree_data);
         assert!(dump.contains("rule: source-file"));
         assert!(dump.contains("rule: function-definition"));
+    }
+
+    #[test]
+    fn retained_region_locates_comments_and_errors_after_input_is_dropped() {
+        let report = {
+            let input = String::from("// λ\n💥\ndefine function ok() 1 end;  \n");
+            parse_file(SourceFileId::from_path("edit.loko"), &input)
+        };
+        let root = report.frontend_parse.parse_tree.as_ref().unwrap().root();
+        let source = &report.syntax.source;
+        assert_eq!(root.leaves().map(|n| n.text()).collect::<String>(), *source);
+        for (text, role) in [
+            ("λ", arbeto::RuleNodeRole::Trivia),
+            ("💥", arbeto::RuleNodeRole::RecoveryError),
+        ] {
+            let leaf = root
+                .path_to_offset(source.find(text).unwrap())
+                .last()
+                .unwrap();
+            assert_eq!(leaf.element().kind.role(), role);
+            assert!(leaf.text().contains(text));
+        }
+        assert!(
+            root.path_to_offset(source.find("ok").unwrap())
+                .any(|n| n.is_rule("function-definition"))
+        );
+        let dump = source_data::dump(&report.frontend_parse.parse_tree_source_data().unwrap());
+        assert!(!dump.contains("role: trivia"));
+        assert!(!dump.contains("role: region"));
     }
 
     #[test]
@@ -4441,14 +4464,18 @@ mod tests {
             .frontend_parse
             .parse_tree
             .as_ref()
-            .expect("partial parse tree preserved after failure");
-        assert_eq!(parse_tree.name(), Some("source-file"));
+            .expect("partial parse tree preserved after failure")
+            .root();
+        assert_eq!(
+            parse_tree.named_children().next().unwrap().name(),
+            Some("source-file")
+        );
         let ok_definition = parse_tree
             .walk()
-            .find(|node| node.is_rule("function-definition") && node.text.contains("ok"))
+            .find(|node| node.is_rule("function-definition") && node.text().contains("ok"))
             .expect("the well-formed function-definition is still in the partial tree");
         assert!(
-            ok_definition.span.end <= source.len(),
+            ok_definition.span().end <= source.len(),
             "partial tree spans stay within the parsed source",
         );
     }
@@ -4458,17 +4485,17 @@ mod tests {
         let source = "define function first()\n let x = \";\" + ; let y = ; let z = 3; z end;\n\
                       define function last() 4 end;";
         let report = parse_file(SourceFileId::from_path("recover.loko"), source);
-        let tree = report.frontend_parse.parse_tree.as_ref().unwrap();
+        let tree = report.frontend_parse.parse_tree.as_ref().unwrap().root();
         assert_eq!(report.syntax.root.child_nodes(CstKind::Function).count(), 2);
         let damage = tree
             .walk()
-            .filter(|n| n.role() == arbeto::RuleNodeRole::RecoveryError)
-            .map(|n| n.text.as_str())
+            .filter(|n| n.element().kind.role() == arbeto::RuleNodeRole::RecoveryError)
+            .map(|n| n.text())
             .collect::<Vec<_>>();
         assert_eq!(damage, ["let x = \";\" + ;", "let y = ;"]);
         assert!(
             tree.walk()
-                .any(|n| n.is_rule("let-statement") && n.text == "let z = 3;")
+                .any(|n| n.is_rule("let-statement") && n.text() == "let z = 3;")
         );
         assert_eq!(report.syntax.diagnostics.len(), 2);
         assert_eq!(
@@ -4501,17 +4528,17 @@ mod tests {
             .frontend_parse
             .parse_tree
             .as_ref()
-            .expect("recovering parse returns a parse tree");
+            .expect("recovering parse returns a parse tree")
+            .root();
         let functions = parse_tree
             .walk()
             .filter(|node| node.is_rule("function-definition"))
             .count();
         assert_eq!(functions, 2, "parse tree retains both function definitions");
         assert!(
-            parse_tree
-                .walk()
-                .any(|node| node.role() == arbeto::RuleNodeRole::RecoveryError
-                    && node.text.contains("not a definition")),
+            parse_tree.walk().any(|node| node.element().kind.role()
+                == arbeto::RuleNodeRole::RecoveryError
+                && node.text().contains("not a definition")),
             "parse tree includes a recovery node for skipped text",
         );
 
@@ -4710,7 +4737,10 @@ mod tests {
             report.frontend_parse.source,
             FrontendParseSource::StagedRegionsBlanked
         );
-        assert!(report.frontend_parse.parse_tree.is_some());
+        let region = report.frontend_parse.parse_tree.as_ref().unwrap().root();
+        assert_eq!(region.text(), report.syntax.source);
+        assert_eq!(region.text().len(), source.len());
+        assert!(!region.text().contains("helper = 40"));
         assert_eq!(report.activations.len(), 3);
         assert_eq!(report.staged_regions.len(), 2);
         assert!(

@@ -9,13 +9,13 @@ use crate::identity::SourceFileId;
 use crate::syntax::{self, CstElement, CstKind, CstNode, Span, SyntaxTree, Token, TokenKind};
 
 use super::expected_message;
-use super::interpreter::{
-    CompiledGrammar, InterpretedParseError, InterpretedRuleNode, interpret_rule_error,
-};
+use super::interpreter::{CompiledGrammar, InterpretedParseError, interpret_rule_error};
+
+type Node<'a> = arbeto::SyntaxCursor<'a, 'static, 'a>;
 
 pub(super) struct BaseLokoParseOutput {
     pub(super) syntax: SyntaxTree,
-    pub(super) parse_tree: Option<arbeto::OwnedRuleNode>,
+    pub(super) parse_tree: Option<arbeto::SyntaxSnapshot<'static>>,
     pub(super) metrics: arbeto::ParseMetrics,
 }
 
@@ -24,10 +24,12 @@ pub(super) fn parse_file(
     source_file: SourceFileId,
     source: &str,
 ) -> BaseLokoParseOutput {
-    let mut report = arbeto::interpret_region_recovering(grammar, "source-file", source, 0);
-    if !report.errors.is_empty() {
-        recover_bindings(grammar, &mut report);
-    }
+    let mut report = grammar
+        .parser()
+        .parse_repetition_with("source-file", source, 0, || {
+            arbeto::parse_grammar_source_full(include_str!("../../grammars/recover_loko.arbeto"))
+        });
+    let metrics = report.metrics;
     // On malformed input ask this grammar once which fragments can start
     // a statement. This includes expression alternatives added by the host
     // as well as the body's let and local forms.
@@ -36,26 +38,28 @@ pub(super) fn parse_file(
     } else {
         interpret_rule_error(grammar, "body-statement", "", 0, 0).expected
     };
-    let mut diagnostics = report.errors.into_iter().map(|error| {
-        grammar_parse_diagnostic(base_loko_parse_error(grammar, source, error), &starters)
-    });
-    match report.root {
+    let mut diagnostics = core::mem::take(&mut report.errors)
+        .into_iter()
+        .map(|error| {
+            grammar_parse_diagnostic(base_loko_parse_error(grammar, source, error), &starters)
+        });
+    let root = report.root().named_children().next();
+    match root {
         Some(root) => {
             let tokens = syntax::lex(source);
-            let disagreements = lexer_disagreements(&root, &tokens, source);
+            let disagreements = lexer_disagreements(root, &tokens, source);
             let projector = BaseLokoCstProjector {
                 source_file,
                 source,
                 tokens,
             };
-            let parse_tree = root.to_owned_tree();
-            let mut syntax = projector.project(&root);
+            let mut syntax = projector.project(root);
             syntax.diagnostics.extend(disagreements);
             syntax.diagnostics.extend(diagnostics);
             BaseLokoParseOutput {
-                parse_tree: Some(parse_tree),
+                parse_tree: Some(report.into_snapshot()),
                 syntax,
-                metrics: report.metrics,
+                metrics,
             }
         }
         None => {
@@ -68,50 +72,10 @@ pub(super) fn parse_file(
             BaseLokoParseOutput {
                 syntax: syntax_tree_with_diagnostic(source_file, source, diagnostic),
                 parse_tree: None,
-                metrics: report.metrics,
+                metrics,
             }
         }
     }
-}
-
-// Reparse only rejected definitions. A partial repair must never hide
-// the top-level error or replace a valid definition from the strict pass.
-fn recover_bindings(grammar: &CompiledGrammar, report: &mut arbeto::RecoveryReport<'static, '_>) {
-    let Some(root) = &mut report.root else { return };
-    let mut editing = grammar.clone();
-    if editing
-        .push_layer(arbeto::parse_grammar_source_full(include_str!(
-            "../../grammars/recover_loko.arbeto"
-        )))
-        .is_err()
-    {
-        // A host may replace the body grammar or use these helper names.
-        return;
-    }
-    let mut errors = core::mem::take(&mut report.errors).into_iter();
-    for node in &mut root.children {
-        if node.kind != arbeto::RuleNodeKind::RecoveryError {
-            continue;
-        }
-        let Some(original) = errors.next() else { break };
-        let attempt =
-            arbeto::inspect_region_compiled(&editing, "definition", node.text, node.span.start);
-        report.metrics.rule_attempts += attempt.metrics.rule_attempts;
-        report.metrics.memo_hits += attempt.metrics.memo_hits;
-        report.metrics.memo_misses += attempt.metrics.memo_misses;
-        report.metrics.memo_probes += attempt.metrics.memo_probes;
-        report.metrics.nodes_recorded += attempt.metrics.nodes_recorded;
-        if attempt.is_success() {
-            let nested = attempt.with_recovery(&editing);
-            if !nested.errors.is_empty() {
-                *node = nested.root.expect("complete definition");
-                report.errors.extend(nested.errors);
-                continue;
-            }
-        }
-        report.errors.push(original);
-    }
-    report.errors.extend(errors);
 }
 
 /// Reports every name, type-name word, or number that the lexer split
@@ -123,14 +87,10 @@ fn recover_bindings(grammar: &CompiledGrammar, report: &mut arbeto::RecoveryRepo
 /// matched (historically `x` for the name `x-1`). The lexer shares the
 /// grammar's name and number rules, so this should never fire; when it does,
 /// it is an internal error that blocks compilation instead of a miscompile.
-fn lexer_disagreements(
-    root: &InterpretedRuleNode<'_>,
-    tokens: &[Token],
-    source: &str,
-) -> Vec<Diagnostic> {
+fn lexer_disagreements(root: Node<'_>, tokens: &[Token], source: &str) -> Vec<Diagnostic> {
     root.walk()
         .filter_map(|node| {
-            let span = Span::from(node.span);
+            let span = Span::from(node.span());
             let token = token_at(tokens, span.start);
             let lexed = match node.name()? {
                 "name" | "type-name-word" => token.and_then(Token::name_span),
@@ -338,7 +298,7 @@ struct BaseLokoCstProjector<'source> {
 }
 
 impl BaseLokoCstProjector<'_> {
-    fn project(self, root: &InterpretedRuleNode<'_>) -> SyntaxTree {
+    fn project(self, root: Node<'_>) -> SyntaxTree {
         let root = self.build_root(root);
         SyntaxTree {
             source_file: self.source_file,
@@ -349,20 +309,18 @@ impl BaseLokoCstProjector<'_> {
         }
     }
 
-    fn build_root(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_root(&self, node: Node<'_>) -> CstNode {
         let children = node
-            .children
-            .iter()
+            .named_children()
             .filter(|child| child.is_rule("definition"))
             .filter_map(|definition| self.build_definition(definition))
             .map(CstElement::Node)
             .collect();
-        self.node(CstKind::Root, children, node.span)
+        self.node(CstKind::Root, children, node.span())
     }
 
-    fn build_definition(&self, node: &InterpretedRuleNode<'_>) -> Option<CstNode> {
-        node.children
-            .iter()
+    fn build_definition(&self, node: Node<'_>) -> Option<CstNode> {
+        node.named_children()
             .find_map(|child| match child.name().unwrap_or("") {
                 "class-definition" => Some(self.build_class(child)),
                 "generic-definition" => Some(self.build_generic(child)),
@@ -373,10 +331,9 @@ impl BaseLokoCstProjector<'_> {
             })
     }
 
-    fn build_constant(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_constant(&self, node: Node<'_>) -> CstNode {
         let value = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("expression"))
             .map(|expr| self.build_expr(expr));
         let mut roles = Vec::new();
@@ -390,15 +347,15 @@ impl BaseLokoCstProjector<'_> {
         let excluded = value
             .as_ref()
             .map_or_else(Vec::new, |value| vec![value.span]);
-        let mut children = self.direct_tokens(node.span, &excluded);
+        let mut children = self.direct_tokens(node.span(), &excluded);
         children.extend(roles.into_iter().map(CstElement::Node));
         if let Some(value) = value {
             children.push(CstElement::Node(value));
         }
-        self.node(CstKind::Constant, self.sorted(children), node.span)
+        self.node(CstKind::Constant, self.sorted(children), node.span())
     }
 
-    fn build_class(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_class(&self, node: Node<'_>) -> CstNode {
         let mut roles = Vec::new();
         self.collect_child_roles(
             node,
@@ -407,8 +364,7 @@ impl BaseLokoCstProjector<'_> {
             &mut roles,
         );
         for superclass in node
-            .children
-            .iter()
+            .named_children()
             .filter(|child| child.is_rule("superclass"))
         {
             self.collect_child_roles(
@@ -419,22 +375,20 @@ impl BaseLokoCstProjector<'_> {
             );
         }
         let slots = node
-            .children
-            .iter()
+            .named_children()
             .filter(|child| child.is_rule("slot-declaration"))
             .map(|slot| self.build_slot(slot))
             .collect::<Vec<_>>();
         let excluded = slots.iter().map(|slot| slot.span).collect::<Vec<_>>();
-        let mut children = self.direct_tokens(node.span, &excluded);
+        let mut children = self.direct_tokens(node.span(), &excluded);
         children.extend(roles.into_iter().map(CstElement::Node));
         children.extend(slots.into_iter().map(CstElement::Node));
-        self.node(CstKind::Class, self.sorted(children), node.span)
+        self.node(CstKind::Class, self.sorted(children), node.span())
     }
 
-    fn build_slot(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_slot(&self, node: Node<'_>) -> CstNode {
         let inner = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| {
                 matches!(
                     child.name().unwrap_or(""),
@@ -443,12 +397,10 @@ impl BaseLokoCstProjector<'_> {
             })
             .unwrap_or(node);
         let options = inner
-            .children
-            .iter()
+            .named_children()
             .filter(|child| child.is_rule("slot-option-tail"))
             .filter_map(|tail| {
-                tail.children
-                    .iter()
+                tail.named_children()
                     .find(|child| child.is_rule("slot-option"))
             })
             .map(|option| self.build_slot_option(option))
@@ -456,12 +408,10 @@ impl BaseLokoCstProjector<'_> {
         // `slot x = expr`: the expression is a child of the slot itself,
         // after its `=` token.
         let init = inner
-            .children
-            .iter()
+            .named_children()
             .filter(|child| child.is_rule("slot-init"))
             .filter_map(|init| {
-                init.children
-                    .iter()
+                init.named_children()
                     .find(|child| child.is_rule("expression"))
             })
             .map(|expr| self.build_expr(expr))
@@ -474,17 +424,16 @@ impl BaseLokoCstProjector<'_> {
             .chain(&init)
             .map(|node| node.span)
             .collect::<Vec<_>>();
-        let mut children = self.direct_tokens(inner.span, &excluded);
+        let mut children = self.direct_tokens(inner.span(), &excluded);
         children.extend(roles.into_iter().map(CstElement::Node));
         children.extend(init.into_iter().map(CstElement::Node));
         children.extend(options.into_iter().map(CstElement::Node));
-        self.node(CstKind::SlotDecl, self.sorted(children), inner.span)
+        self.node(CstKind::SlotDecl, self.sorted(children), inner.span())
     }
 
-    fn build_slot_option(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_slot_option(&self, node: Node<'_>) -> CstNode {
         let inner = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| {
                 matches!(
                     child.name().unwrap_or(""),
@@ -497,13 +446,11 @@ impl BaseLokoCstProjector<'_> {
             })
             .unwrap_or(node);
         let expr = inner
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("expression"))
             .map(|expr| self.build_expr(expr));
         let slot_keyword = inner
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("slot-keyword"))
             .map(|keyword| self.leaf(CstKind::SlotKeyword, keyword));
         let mut excluded = Vec::new();
@@ -513,20 +460,19 @@ impl BaseLokoCstProjector<'_> {
         if let Some(slot_keyword) = &slot_keyword {
             excluded.push(slot_keyword.span);
         }
-        let mut children = self.direct_tokens(inner.span, &excluded);
+        let mut children = self.direct_tokens(inner.span(), &excluded);
         if let Some(slot_keyword) = slot_keyword {
             children.push(CstElement::Node(slot_keyword));
         }
         if let Some(expr) = expr {
             children.push(CstElement::Node(expr));
         }
-        self.node(CstKind::SlotOption, self.sorted(children), inner.span)
+        self.node(CstKind::SlotOption, self.sorted(children), inner.span())
     }
 
-    fn build_generic(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_generic(&self, node: Node<'_>) -> CstNode {
         let params = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("parameter-list"))
             .map(|params| self.build_parameter_list(params));
         let mut roles = Vec::new();
@@ -540,23 +486,21 @@ impl BaseLokoCstProjector<'_> {
         let excluded = params
             .as_ref()
             .map_or_else(Vec::new, |params| vec![params.span]);
-        let mut children = self.direct_tokens(node.span, &excluded);
+        let mut children = self.direct_tokens(node.span(), &excluded);
         children.extend(roles.into_iter().map(CstElement::Node));
         if let Some(params) = params {
             children.push(CstElement::Node(params));
         }
-        self.node(CstKind::Generic, self.sorted(children), node.span)
+        self.node(CstKind::Generic, self.sorted(children), node.span())
     }
 
-    fn build_callable(&self, node: &InterpretedRuleNode<'_>, kind: CstKind) -> CstNode {
+    fn build_callable(&self, node: Node<'_>, kind: CstKind) -> CstNode {
         let params = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("parameter-list"))
             .map(|params| self.build_parameter_list(params));
         let body = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("body"))
             .map(|body| self.build_body(body));
         let mut roles = Vec::new();
@@ -574,7 +518,7 @@ impl BaseLokoCstProjector<'_> {
         if let Some(body) = &body {
             excluded.push(body.span);
         }
-        let mut children = self.direct_tokens(node.span, &excluded);
+        let mut children = self.direct_tokens(node.span(), &excluded);
         children.extend(roles.into_iter().map(CstElement::Node));
         if let Some(params) = params {
             children.push(CstElement::Node(params));
@@ -582,36 +526,35 @@ impl BaseLokoCstProjector<'_> {
         if let Some(body) = body {
             children.push(CstElement::Node(body));
         }
-        self.node(kind, self.sorted(children), node.span)
+        self.node(kind, self.sorted(children), node.span())
     }
 
-    fn build_parameter_list(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_parameter_list(&self, node: Node<'_>) -> CstNode {
         let mut roles = Vec::new();
         let mut nested = Vec::new();
-        self.collect_parameters(&node.children, &mut roles, &mut nested);
+        self.collect_parameters(node, &mut roles, &mut nested);
         let excluded = nested.iter().map(|nested| nested.span).collect::<Vec<_>>();
-        let mut children = self.direct_tokens(node.span, &excluded);
+        let mut children = self.direct_tokens(node.span(), &excluded);
         children.extend(roles.into_iter().map(CstElement::Node));
         children.extend(nested.into_iter().map(CstElement::Node));
-        self.node(CstKind::ParameterList, self.sorted(children), node.span)
+        self.node(CstKind::ParameterList, self.sorted(children), node.span())
     }
 
     /// Collects a parameter list's required parameters as name and type
     /// roles, and its `#rest` and `#key` parameters as nodes of their own.
     fn collect_parameters(
         &self,
-        children: &[InterpretedRuleNode<'_>],
+        node: Node<'_>,
         roles: &mut Vec<CstNode>,
         nested: &mut Vec<CstNode>,
     ) {
-        for child in children {
+        for child in node.named_children() {
             if child.is_rule("parameter-tail") {
-                self.collect_parameters(&child.children, roles, nested);
+                self.collect_parameters(child, roles, nested);
             } else if child.is_rule("keyword-parameters") {
                 nested.extend(
                     child
-                        .children
-                        .iter()
+                        .named_children()
                         .filter(|keyword| keyword.is_rule("keyword-parameter"))
                         .map(|keyword| self.build_keyword_parameter(keyword)),
                 );
@@ -639,7 +582,7 @@ impl BaseLokoCstProjector<'_> {
 
     /// Builds `name :: <type> = default` after `#key`: the name and type
     /// roles, then the default expression.
-    fn build_keyword_parameter(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_keyword_parameter(&self, node: Node<'_>) -> CstNode {
         let mut roles = Vec::new();
         self.collect_child_roles(
             node,
@@ -649,13 +592,11 @@ impl BaseLokoCstProjector<'_> {
         );
         self.collect_type_roles_from_rule_children(node, &["type-annotation"], &mut roles);
         let default = node
-            .children
-            .iter()
+            .named_children()
             .filter(|child| child.is_rule("keyword-default"))
             .filter_map(|child| {
                 child
-                    .children
-                    .iter()
+                    .named_children()
                     .find(|expr| expr.is_rule("expression"))
             })
             .map(|expr| self.build_expr(expr))
@@ -663,12 +604,11 @@ impl BaseLokoCstProjector<'_> {
         self.node_with_nested_and_roles(CstKind::KeywordParameter, node, default, roles)
     }
 
-    fn build_body(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_body(&self, node: Node<'_>) -> CstNode {
         let statements = node
-            .children
-            .iter()
+            .named_children()
             .filter(|child| child.is_rule("body-statement"))
-            .filter_map(|statement| statement.children.first())
+            .filter_map(|statement| statement.named_children().next())
             .map(|statement| {
                 if statement.is_rule("let-statement") {
                     self.build_let(statement)
@@ -680,11 +620,10 @@ impl BaseLokoCstProjector<'_> {
             })
             .collect::<Vec<_>>();
         let expr = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| {
                 child.is_rule("expression")
-                    && (!child.span.is_empty() || !child.children.is_empty())
+                    && (!child.span().is_empty() || child.children().next().is_some())
             })
             .map(|expr| self.build_expr(expr));
         let mut children = statements
@@ -694,19 +633,19 @@ impl BaseLokoCstProjector<'_> {
         if let Some(expr) = expr {
             children.push(CstElement::Node(expr));
         }
-        self.node(CstKind::Body, self.sorted(children), node.span)
+        self.node(CstKind::Body, self.sorted(children), node.span())
     }
 
     /// Builds `local method … end, method … end;`: one node per method,
     /// each built as a defined method's is.
-    fn build_local(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_local(&self, node: Node<'_>) -> CstNode {
         let mut methods = Vec::new();
         self.collect_local_methods(node, &mut methods);
         self.node_with_nested(CstKind::LocalStmt, node, methods)
     }
 
-    fn collect_local_methods(&self, node: &InterpretedRuleNode<'_>, out: &mut Vec<CstNode>) {
-        for child in &node.children {
+    fn collect_local_methods(&self, node: Node<'_>, out: &mut Vec<CstNode>) {
+        for child in node.named_children() {
             if child.is_rule("local-method") {
                 out.push(self.build_callable(child, CstKind::LocalMethod));
             } else if !child.is_rule("body") {
@@ -716,42 +655,42 @@ impl BaseLokoCstProjector<'_> {
     }
 
     /// Builds `expression ;`, an expression a body evaluates for effect.
-    fn build_expression_statement(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_expression_statement(&self, node: Node<'_>) -> CstNode {
         let expr = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("expression"))
-            .map_or_else(|| self.error_node(node.span), |expr| self.build_expr(expr));
-        let mut children = self.direct_tokens(node.span, &[expr.span]);
+            .map_or_else(
+                || self.error_node(node.span()),
+                |expr| self.build_expr(expr),
+            );
+        let mut children = self.direct_tokens(node.span(), &[expr.span]);
         children.push(CstElement::Node(expr));
-        self.node(CstKind::ExprStmt, self.sorted(children), node.span)
+        self.node(CstKind::ExprStmt, self.sorted(children), node.span())
     }
 
-    fn build_let(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_let(&self, node: Node<'_>) -> CstNode {
         let expr = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("expression"))
             .map(|expr| self.build_expr(expr));
         let mut roles = Vec::new();
         if let Some(binding) = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("let-binding"))
         {
             self.collect_role_nodes(binding, "let-name", CstKind::LetName, &mut roles);
             self.collect_annotation_type_roles(binding, &mut roles);
         }
         let excluded = expr.as_ref().map_or_else(Vec::new, |expr| vec![expr.span]);
-        let mut children = self.direct_tokens(node.span, &excluded);
+        let mut children = self.direct_tokens(node.span(), &excluded);
         children.extend(roles.into_iter().map(CstElement::Node));
         if let Some(expr) = expr {
             children.push(CstElement::Node(expr));
         }
-        self.node(CstKind::LetStmt, self.sorted(children), node.span)
+        self.node(CstKind::LetStmt, self.sorted(children), node.span())
     }
 
-    fn build_expr(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_expr(&self, node: Node<'_>) -> CstNode {
         match node.name().unwrap_or("") {
             "expression" => self.unwrap_first_expr(node),
             "handle-expression" => self.build_handle(node),
@@ -770,10 +709,10 @@ impl BaseLokoCstProjector<'_> {
             "select-expression" => self.build_select(node),
             "assignment-expression" => self.build_assignment(node),
             "assignment-target" => self.unwrap_first_expr(node),
-            "logical-expression" => self.build_logical(node),
+            "logical-expression" => self.fold_binary(node, "comparison-expression"),
             "comparison-expression" => self.build_comparison(node),
-            "additive-expression" => self.build_additive(node),
-            "multiplicative-expression" => self.build_multiplicative(node),
+            "additive-expression" => self.fold_binary(node, "multiplicative-expression"),
+            "multiplicative-expression" => self.fold_binary(node, "power-expression"),
             "power-expression" => self.build_power(node),
             "unary-expression" => self.unwrap_first_expr(node),
             "negative-expression" => self.build_unary(node, TokenKind::Minus),
@@ -781,10 +720,12 @@ impl BaseLokoCstProjector<'_> {
             "postfix-expression" => self.build_postfix(node),
             "primary-expression" | "statement" => self.unwrap_first_expr(node),
             "parenthesized-expression" => node
-                .children
-                .iter()
+                .named_children()
                 .find(|child| child.is_rule("expression"))
-                .map_or_else(|| self.error_node(node.span), |expr| self.build_expr(expr)),
+                .map_or_else(
+                    || self.error_node(node.span()),
+                    |expr| self.build_expr(expr),
+                ),
             "method-expression" => self.build_callable(node, CstKind::MethodExpr),
             "vector-expression" => self.build_vector(node),
             "list-expression" => self.build_list(node),
@@ -803,21 +744,20 @@ impl BaseLokoCstProjector<'_> {
         }
     }
 
-    fn unwrap_first_expr(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
-        node.children
-            .iter()
+    fn unwrap_first_expr(&self, node: Node<'_>) -> CstNode {
+        node.named_children()
             .find(|child| child.name().is_some_and(|name| self.is_expr_rule(name)))
             .map_or_else(
-                || self.error_node(node.span),
+                || self.error_node(node.span()),
                 |child| self.build_expr(child),
             )
     }
 
-    fn build_keyword_symbol(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_keyword_symbol(&self, node: Node<'_>) -> CstNode {
         self.leaf(CstKind::KeywordExpr, node)
     }
 
-    fn build_type_expr(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_type_expr(&self, node: Node<'_>) -> CstNode {
         let mut roles = Vec::new();
         self.collect_child_roles(
             node,
@@ -825,17 +765,16 @@ impl BaseLokoCstProjector<'_> {
             CstKind::ExpressionTypeName,
             &mut roles,
         );
-        let mut children = self.direct_tokens(node.span, &[]);
+        let mut children = self.direct_tokens(node.span(), &[]);
         children.extend(roles.into_iter().map(CstElement::Node));
-        self.node(CstKind::TypeExpr, self.sorted(children), node.span)
+        self.node(CstKind::TypeExpr, self.sorted(children), node.span())
     }
 
     /// Builds `handle body with restart-clause end`: the body, then the
     /// restart clause.
-    fn build_handle(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_handle(&self, node: Node<'_>) -> CstNode {
         let nested = node
-            .children
-            .iter()
+            .named_children()
             .filter_map(|child| {
                 if child.is_rule("body") {
                     Some(self.build_body(child))
@@ -849,15 +788,14 @@ impl BaseLokoCstProjector<'_> {
         self.node_with_nested(CstKind::HandleExpr, node, nested)
     }
 
-    fn build_block(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_block(&self, node: Node<'_>) -> CstNode {
         let mut nested = Vec::new();
-        for child in &node.children {
+        for child in node.named_children() {
             if child.is_rule("body") {
                 nested.push(self.build_body(child));
             } else if child.is_rule("cleanup-clause") {
                 let body = child
-                    .children
-                    .iter()
+                    .named_children()
                     .find(|body| body.is_rule("body"))
                     .map(|body| vec![self.build_body(body)])
                     .unwrap_or_default();
@@ -878,21 +816,18 @@ impl BaseLokoCstProjector<'_> {
     /// Builds a restart clause, `restart condition guard? body`, or a
     /// block's `exception (condition) body`: the body, the guard, and the
     /// condition's name and type roles.
-    fn build_restart(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_restart(&self, node: Node<'_>) -> CstNode {
         let mut nested = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("body"))
             .map(|body| vec![self.build_body(body)])
             .unwrap_or_default();
         if let Some(guard) = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("restart-guard"))
         {
             let test = guard
-                .children
-                .iter()
+                .named_children()
                 .find(|child| child.is_rule("expression"))
                 .map(|expr| vec![self.build_expr(expr)])
                 .unwrap_or_default();
@@ -900,8 +835,7 @@ impl BaseLokoCstProjector<'_> {
         }
         let mut roles = Vec::new();
         if let Some(condition) = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("restart-condition"))
         {
             self.collect_role_nodes(condition, "restart-name", CstKind::RestartName, &mut roles);
@@ -918,10 +852,9 @@ impl BaseLokoCstProjector<'_> {
 
     /// Builds `while (test) body end` or `until (test) body end`: the test
     /// expression, then the body.
-    fn build_loop(&self, node: &InterpretedRuleNode<'_>, kind: CstKind) -> CstNode {
+    fn build_loop(&self, node: Node<'_>, kind: CstKind) -> CstNode {
         let nested = node
-            .children
-            .iter()
+            .named_children()
             .filter_map(|child| {
                 if child.is_rule("expression") {
                     Some(self.build_expr(child))
@@ -937,12 +870,11 @@ impl BaseLokoCstProjector<'_> {
 
     /// Builds `for (clause, ...) body end`: each clause in order, then the
     /// body.
-    fn build_for(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_for(&self, node: Node<'_>) -> CstNode {
         let mut nested = Vec::new();
         self.collect_for_clauses(node, &mut nested);
         nested.extend(
-            node.children
-                .iter()
+            node.named_children()
                 .filter(|child| child.is_rule("body"))
                 .map(|body| self.build_body(body)),
         );
@@ -951,8 +883,8 @@ impl BaseLokoCstProjector<'_> {
 
     /// Collects the clauses of a `for`, which the clause list nests, without
     /// entering the body or a clause's own expressions.
-    fn collect_for_clauses(&self, node: &InterpretedRuleNode<'_>, out: &mut Vec<CstNode>) {
-        for child in &node.children {
+    fn collect_for_clauses(&self, node: Node<'_>, out: &mut Vec<CstNode>) {
+        for child in node.named_children() {
             if child.is_rule("numeric-for-clause") {
                 out.push(self.build_numeric_for_clause(child));
             } else if child.is_rule("collection-for-clause") {
@@ -965,17 +897,15 @@ impl BaseLokoCstProjector<'_> {
 
     /// Builds `name in collection`: the variable's name and type roles, then
     /// the collection expression.
-    fn build_collection_for_clause(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_collection_for_clause(&self, node: Node<'_>) -> CstNode {
         let nested = node
-            .children
-            .iter()
+            .named_children()
             .filter(|child| child.is_rule("expression"))
             .map(|expr| self.build_expr(expr))
             .collect::<Vec<_>>();
         let mut roles = Vec::new();
         if let Some(binding) = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("let-name-binding"))
         {
             self.collect_role_nodes(binding, "let-name", CstKind::LetName, &mut roles);
@@ -987,16 +917,15 @@ impl BaseLokoCstProjector<'_> {
     /// Builds `name from start (to|below|above bound)? (by step)?`: the
     /// variable's name and type roles, and each expression after the word
     /// that introduces it, which stays a direct token.
-    fn build_numeric_for_clause(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_numeric_for_clause(&self, node: Node<'_>) -> CstNode {
         let mut nested = Vec::new();
-        for child in &node.children {
+        for child in node.named_children() {
             if child.is_rule("expression") {
                 nested.push(self.build_expr(child));
             } else if child.is_rule("for-bound") || child.is_rule("for-step") {
                 nested.extend(
                     child
-                        .children
-                        .iter()
+                        .named_children()
                         .filter(|part| part.is_rule("expression"))
                         .map(|expr| self.build_expr(expr)),
                 );
@@ -1004,8 +933,7 @@ impl BaseLokoCstProjector<'_> {
         }
         let mut roles = Vec::new();
         if let Some(binding) = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("let-name-binding"))
         {
             self.collect_role_nodes(binding, "let-name", CstKind::LetName, &mut roles);
@@ -1017,9 +945,9 @@ impl BaseLokoCstProjector<'_> {
     /// Builds `if (test) body elseif-clause* else-clause? end`: the test and
     /// body, then one [`CstKind::ElseifClause`] per `elseif` and an
     /// [`CstKind::ElseClause`] for the `else`.
-    fn build_if(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_if(&self, node: Node<'_>) -> CstNode {
         let mut nested = self.test_and_body(node);
-        for child in &node.children {
+        for child in node.named_children() {
             if child.is_rule("elseif-clause") {
                 let clause = self.test_and_body(child);
                 nested.push(self.node_with_nested(CstKind::ElseifClause, child, clause));
@@ -1031,7 +959,7 @@ impl BaseLokoCstProjector<'_> {
         self.node_with_nested(CstKind::IfExpr, node, nested)
     }
 
-    fn build_unless(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_unless(&self, node: Node<'_>) -> CstNode {
         let nested = self.test_and_body(node);
         self.node_with_nested(CstKind::UnlessExpr, node, nested)
     }
@@ -1039,9 +967,9 @@ impl BaseLokoCstProjector<'_> {
     /// Builds `case clause* otherwise-clause? end`, one
     /// [`CstKind::CaseClause`] per `test => body` and an
     /// [`CstKind::OtherwiseClause`] for the `otherwise`.
-    fn build_case(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_case(&self, node: Node<'_>) -> CstNode {
         let mut nested = Vec::new();
-        for child in &node.children {
+        for child in node.named_children() {
             if child.is_rule("case-clause") {
                 let clause = self.test_and_body(child);
                 nested.push(self.node_with_nested(CstKind::CaseClause, child, clause));
@@ -1057,9 +985,9 @@ impl BaseLokoCstProjector<'_> {
     /// end`: the target, a [`CstKind::SelectTest`] for `by test`, one
     /// [`CstKind::SelectClause`] per `key, key => body`, and an
     /// [`CstKind::OtherwiseClause`] for the `otherwise`.
-    fn build_select(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_select(&self, node: Node<'_>) -> CstNode {
         let mut nested = Vec::new();
-        for child in &node.children {
+        for child in node.named_children() {
             if child.is_rule("expression") {
                 nested.push(self.build_expr(child));
             } else if child.is_rule("select-test") {
@@ -1078,9 +1006,8 @@ impl BaseLokoCstProjector<'_> {
 
     /// The test expression and the body directly under a conditional rule
     /// or clause, in source order.
-    fn test_and_body(&self, node: &InterpretedRuleNode<'_>) -> Vec<CstNode> {
-        node.children
-            .iter()
+    fn test_and_body(&self, node: Node<'_>) -> Vec<CstNode> {
+        node.named_children()
             .filter_map(|child| {
                 if child.is_rule("expression") {
                     Some(self.build_expr(child))
@@ -1093,72 +1020,71 @@ impl BaseLokoCstProjector<'_> {
             .collect()
     }
 
-    fn bodies(&self, node: &InterpretedRuleNode<'_>) -> Vec<CstNode> {
-        node.children
-            .iter()
+    fn bodies(&self, node: Node<'_>) -> Vec<CstNode> {
+        node.named_children()
             .filter(|child| child.is_rule("body"))
             .map(|body| self.build_body(body))
             .collect()
     }
 
-    fn build_assignment(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_assignment(&self, node: Node<'_>) -> CstNode {
         if let Some(target_rule) = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("assignment-target"))
         {
             let target = self.build_expr(target_rule);
             let value = node
-                .children
-                .iter()
+                .named_children()
                 .find(|child| child.is_rule("expression"))
-                .map_or_else(|| self.error_node(node.span), |expr| self.build_expr(expr));
+                .map_or_else(
+                    || self.error_node(node.span()),
+                    |expr| self.build_expr(expr),
+                );
             let children = vec![
                 CstElement::Node(target),
-                CstElement::Token(self.first_token_index(node.span, TokenKind::Assign)),
+                CstElement::Token(self.first_token_index(node.span(), TokenKind::Assign)),
                 CstElement::Node(value),
             ];
-            return self.node(CstKind::SlotAssignExpr, children, node.span);
+            return self.node(CstKind::SlotAssignExpr, children, node.span());
         }
 
         let target = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("logical-expression"))
-            .map_or_else(|| self.error_node(node.span), |expr| self.build_expr(expr));
+            .map_or_else(
+                || self.error_node(node.span()),
+                |expr| self.build_expr(expr),
+            );
         let Some(tail) = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("assignment-tail"))
         else {
             return target;
         };
         let value = tail
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("expression"))
-            .map_or_else(|| self.error_node(tail.span), |expr| self.build_expr(expr));
+            .map_or_else(
+                || self.error_node(tail.span()),
+                |expr| self.build_expr(expr),
+            );
         let children = vec![
             CstElement::Node(target),
-            CstElement::Token(self.first_token_index(tail.span, TokenKind::Assign)),
+            CstElement::Token(self.first_token_index(tail.span(), TokenKind::Assign)),
             CstElement::Node(value),
         ];
-        self.node(CstKind::SlotAssignExpr, children, node.span)
+        self.node(CstKind::SlotAssignExpr, children, node.span())
     }
 
-    /// Folds `a & b | c` left to right into binary expressions: `&` and `|`
-    /// share one precedence, below the comparisons, as in Dylan.
-    fn build_logical(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
-        let operands = node
-            .children
-            .iter()
-            .filter(|child| child.is_rule("comparison-expression"))
-            .collect::<Vec<_>>();
-        let Some(first) = operands.first() else {
-            return self.error_node(node.span);
+    /// Fold one precedence level left to right. In particular `&` and `|`
+    /// share one level below comparisons, as in Dylan.
+    fn fold_binary(&self, node: Node<'_>, operand: &str) -> CstNode {
+        let mut operands = node.named_children().filter(|child| child.is_rule(operand));
+        let Some(first) = operands.next() else {
+            return self.error_node(node.span());
         };
         let mut folded = self.build_expr(first);
-        for rhs_node in operands.into_iter().skip(1) {
+        for rhs_node in operands {
             let rhs = self.build_expr(rhs_node);
             let op = self.first_operator_token(Span::new(folded.span.end, rhs.span.start));
             let span = folded.span.cover(rhs.span);
@@ -1175,25 +1101,28 @@ impl BaseLokoCstProjector<'_> {
         folded
     }
 
-    fn build_comparison(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_comparison(&self, node: Node<'_>) -> CstNode {
         let lhs = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("additive-expression"))
-            .map_or_else(|| self.error_node(node.span), |expr| self.build_expr(expr));
+            .map_or_else(
+                || self.error_node(node.span()),
+                |expr| self.build_expr(expr),
+            );
         let Some(tail) = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("comparison-tail"))
         else {
             return lhs;
         };
         let rhs = tail
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("additive-expression"))
-            .map_or_else(|| self.error_node(tail.span), |expr| self.build_expr(expr));
-        let op = self.first_operator_token(tail.span);
+            .map_or_else(
+                || self.error_node(tail.span()),
+                |expr| self.build_expr(expr),
+            );
+        let op = self.first_operator_token(tail.span());
         self.node(
             CstKind::BinaryExpr,
             vec![
@@ -1201,81 +1130,22 @@ impl BaseLokoCstProjector<'_> {
                 CstElement::Token(op),
                 CstElement::Node(rhs),
             ],
-            node.span,
+            node.span(),
         )
-    }
-
-    fn build_additive(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
-        let operands = node
-            .children
-            .iter()
-            .filter(|child| child.is_rule("multiplicative-expression"))
-            .collect::<Vec<_>>();
-        let Some(first) = operands.first() else {
-            return self.error_node(node.span);
-        };
-        if operands.len() == 1 {
-            return self.build_expr(first);
-        }
-        let mut folded = self.build_expr(first);
-        for rhs_node in operands.into_iter().skip(1) {
-            let rhs = self.build_expr(rhs_node);
-            let op = self.first_operator_token(Span::new(folded.span.end, rhs.span.start));
-            let span = folded.span.cover(rhs.span);
-            folded = self.node(
-                CstKind::BinaryExpr,
-                vec![
-                    CstElement::Node(folded),
-                    CstElement::Token(op),
-                    CstElement::Node(rhs),
-                ],
-                span,
-            );
-        }
-        folded
-    }
-
-    fn build_multiplicative(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
-        let operands = node
-            .children
-            .iter()
-            .filter(|child| child.is_rule("power-expression"))
-            .collect::<Vec<_>>();
-        let Some(first) = operands.first() else {
-            return self.error_node(node.span);
-        };
-        if operands.len() == 1 {
-            return self.build_expr(first);
-        }
-        let mut folded = self.build_expr(first);
-        for rhs_node in operands.into_iter().skip(1) {
-            let rhs = self.build_expr(rhs_node);
-            let op = self.first_operator_token(Span::new(folded.span.end, rhs.span.start));
-            let span = folded.span.cover(rhs.span);
-            folded = self.node(
-                CstKind::BinaryExpr,
-                vec![
-                    CstElement::Node(folded),
-                    CstElement::Token(op),
-                    CstElement::Node(rhs),
-                ],
-                span,
-            );
-        }
-        folded
     }
 
     /// Builds `base ^ exponent`, whose exponent is itself a power, so `^`
     /// associates to the right.
-    fn build_power(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_power(&self, node: Node<'_>) -> CstNode {
         let base = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("unary-expression"))
-            .map_or_else(|| self.error_node(node.span), |expr| self.build_expr(expr));
+            .map_or_else(
+                || self.error_node(node.span()),
+                |expr| self.build_expr(expr),
+            );
         let Some(exponent) = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("power-expression"))
         else {
             return base;
@@ -1292,46 +1162,46 @@ impl BaseLokoCstProjector<'_> {
                 CstElement::Token(op),
                 CstElement::Node(exponent),
             ],
-            node.span,
+            node.span(),
         )
     }
 
     /// Builds a prefix `-` or `~` applied to a unary expression.
-    fn build_unary(&self, node: &InterpretedRuleNode<'_>, operator: TokenKind) -> CstNode {
+    fn build_unary(&self, node: Node<'_>, operator: TokenKind) -> CstNode {
         let expr = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("unary-expression"))
-            .map_or_else(|| self.error_node(node.span), |expr| self.build_expr(expr));
+            .map_or_else(
+                || self.error_node(node.span()),
+                |expr| self.build_expr(expr),
+            );
         self.node(
             CstKind::UnaryExpr,
             vec![
-                CstElement::Token(self.first_token_index(node.span, operator)),
+                CstElement::Token(self.first_token_index(node.span(), operator)),
                 CstElement::Node(expr),
             ],
-            node.span,
+            node.span(),
         )
     }
 
-    fn build_postfix(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_postfix(&self, node: Node<'_>) -> CstNode {
         let Some(primary) = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("primary-expression"))
         else {
-            return self.error_node(node.span);
+            return self.error_node(node.span());
         };
         let mut folded = self.build_expr(primary);
         // Accesses fold left in source order: `a.b[i].c` reads `b` of `a`,
         // indexes it, then reads `c` of the element.
-        for access in &node.children {
+        for access in node.named_children() {
             if access.is_rule("index-access") {
                 let Some(key) = access
-                    .children
-                    .iter()
+                    .named_children()
                     .find(|child| child.is_rule("expression"))
                 else {
-                    return self.error_node(node.span);
+                    return self.error_node(node.span());
                 };
                 let key = self.build_expr(key);
                 let open = self.first_token_index(
@@ -1339,7 +1209,7 @@ impl BaseLokoCstProjector<'_> {
                     TokenKind::LBracket,
                 );
                 let close = self.first_token_index(
-                    Span::new(key.span.end, Span::from(access.span).end),
+                    Span::new(key.span.end, Span::from(access.span()).end),
                     TokenKind::RBracket,
                 );
                 let span = folded.span.cover(self.tokens[close].span);
@@ -1360,18 +1230,17 @@ impl BaseLokoCstProjector<'_> {
                 let start = folded.span.start;
                 let mut children = vec![CstElement::Node(folded)];
                 let arg_list = access
-                    .children
-                    .iter()
+                    .named_children()
                     .find(|child| child.is_rule("argument-list"))
                     .map(|args| self.build_argument_list(args));
                 let excluded = arg_list
                     .as_ref()
                     .map_or_else(Vec::new, |args| vec![args.span]);
-                children.extend(self.direct_tokens(access.span, &excluded));
+                children.extend(self.direct_tokens(access.span(), &excluded));
                 if let Some(arg_list) = arg_list {
                     children.push(CstElement::Node(arg_list));
                 }
-                let span = Span::new(start, Span::from(access.span).end);
+                let span = Span::new(start, Span::from(access.span()).end);
                 folded = self.node(CstKind::ValueCallExpr, self.sorted(children), span);
                 continue;
             }
@@ -1380,10 +1249,10 @@ impl BaseLokoCstProjector<'_> {
             }
             let name_node = access;
             let dot = self.first_token_index(
-                Span::new(folded.span.end, name_node.span.start),
+                Span::new(folded.span.end, name_node.span().start),
                 TokenKind::Dot,
             );
-            let name = self.first_token_index(Span::from(name_node.span), TokenKind::Ident);
+            let name = self.first_token_index(Span::from(name_node.span()), TokenKind::Ident);
             let member_name = self.leaf(CstKind::MemberName, name_node);
             let span = folded.span.cover(self.tokens[name].span);
             folded = self.node(
@@ -1400,18 +1269,16 @@ impl BaseLokoCstProjector<'_> {
         folded
     }
 
-    fn build_vector(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_vector(&self, node: Node<'_>) -> CstNode {
         // `vector-items` invokes `trailing-list-of<expression, `,`>`; the
         // kernel substitutes the parametric body inline, so children are
         // flat `expression` nodes with no `list-of` wrapper to descend.
         let nested = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("vector-items"))
             .map(|items| {
                 items
-                    .children
-                    .iter()
+                    .named_children()
                     .filter(|child| child.is_rule("expression"))
                     .map(|expr| self.build_expr(expr))
                     .collect::<Vec<_>>()
@@ -1420,15 +1287,13 @@ impl BaseLokoCstProjector<'_> {
         self.node_with_nested(CstKind::VectorExpr, node, nested)
     }
 
-    fn build_list(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_list(&self, node: Node<'_>) -> CstNode {
         let nested = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("list-items"))
             .map(|items| {
                 items
-                    .children
-                    .iter()
+                    .named_children()
                     .filter(|child| child.is_rule("expression"))
                     .map(|expr| self.build_expr(expr))
                     .collect::<Vec<_>>()
@@ -1437,49 +1302,46 @@ impl BaseLokoCstProjector<'_> {
         self.node_with_nested(CstKind::ListExpr, node, nested)
     }
 
-    fn build_call(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_call(&self, node: Node<'_>) -> CstNode {
         let mut nested = Vec::new();
         // Only this call's own name: a call among its arguments names its
         // own callee.
         self.collect_child_roles(node, "call-name", CstKind::CallName, &mut nested);
         let mut excluded = Vec::new();
-        for child in &node.children {
+        for child in node.named_children() {
             let args = if child.is_rule("argument-list") {
                 self.build_argument_list(child)
-            } else if child.binding_name == Some("argument") {
+            } else if child.element().binding_name == Some("argument") {
                 // The layer binds a whole expression as one argument.
                 // Its descendants belong to that expression, even for a vector.
                 let expr = self.build_expr(child);
-                self.node(CstKind::ArgList, vec![CstElement::Node(expr)], child.span)
+                self.node(CstKind::ArgList, vec![CstElement::Node(expr)], child.span())
             } else {
                 continue;
             };
             excluded.push(args.span);
             nested.push(args);
         }
-        let mut children = self.direct_tokens(node.span, &excluded);
+        let mut children = self.direct_tokens(node.span(), &excluded);
         children.extend(nested.into_iter().map(CstElement::Node));
-        self.node(CstKind::CallExpr, self.sorted(children), node.span)
+        self.node(CstKind::CallExpr, self.sorted(children), node.span())
     }
 
-    fn build_argument_list(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_argument_list(&self, node: Node<'_>) -> CstNode {
         // `argument-list` invokes `trailing-list-of<argument, `,`>`; the
         // kernel substitutes the parametric body inline, so children are
         // flat `argument` nodes with no `list-of` wrapper to descend.
         let mut nested = Vec::new();
         for arg in node
-            .children
-            .iter()
+            .named_children()
             .filter(|child| child.is_rule("argument"))
         {
             if let Some(child) = arg
-                .children
-                .iter()
+                .named_children()
                 .find(|child| child.is_rule("keyword-argument"))
                 .map(|keyword| self.build_keyword_arg(keyword))
                 .or_else(|| {
-                    arg.children
-                        .iter()
+                    arg.named_children()
                         .find(|child| child.is_rule("expression"))
                         .map(|expr| self.build_expr(expr))
                 })
@@ -1490,15 +1352,13 @@ impl BaseLokoCstProjector<'_> {
         self.node_with_nested(CstKind::ArgList, node, nested)
     }
 
-    fn build_keyword_arg(&self, node: &InterpretedRuleNode<'_>) -> CstNode {
+    fn build_keyword_arg(&self, node: Node<'_>) -> CstNode {
         let argument_keyword = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("argument-keyword"))
             .map(|keyword| self.leaf(CstKind::ArgumentKeyword, keyword));
         let expr = node
-            .children
-            .iter()
+            .named_children()
             .find(|child| child.is_rule("expression"))
             .map(|expr| self.build_expr(expr));
         let mut excluded = Vec::new();
@@ -1508,14 +1368,14 @@ impl BaseLokoCstProjector<'_> {
         if let Some(expr) = &expr {
             excluded.push(expr.span);
         }
-        let mut children = self.direct_tokens(node.span, &excluded);
+        let mut children = self.direct_tokens(node.span(), &excluded);
         if let Some(argument_keyword) = argument_keyword {
             children.push(CstElement::Node(argument_keyword));
         }
         if let Some(expr) = expr {
             children.push(CstElement::Node(expr));
         }
-        self.node(CstKind::KeywordArg, self.sorted(children), node.span)
+        self.node(CstKind::KeywordArg, self.sorted(children), node.span())
     }
 
     /// Collects a role leaf for each direct child of `node` matching
@@ -1523,14 +1383,13 @@ impl BaseLokoCstProjector<'_> {
     /// into nested forms, which carry roles of their own.
     fn collect_child_roles(
         &self,
-        node: &InterpretedRuleNode<'_>,
+        node: Node<'_>,
         rule_name: &str,
         kind: CstKind,
         out: &mut Vec<CstNode>,
     ) {
         out.extend(
-            node.children
-                .iter()
+            node.named_children()
                 .filter(|child| child.is_rule(rule_name))
                 .map(|child| self.leaf(kind, child)),
         );
@@ -1541,7 +1400,7 @@ impl BaseLokoCstProjector<'_> {
     /// pattern's names, a parameter list's names).
     fn collect_role_nodes(
         &self,
-        node: &InterpretedRuleNode<'_>,
+        node: Node<'_>,
         rule_name: &str,
         kind: CstKind,
         out: &mut Vec<CstNode>,
@@ -1550,29 +1409,25 @@ impl BaseLokoCstProjector<'_> {
             out.push(self.leaf(kind, node));
             return;
         }
-        for child in &node.children {
+        for child in node.named_children() {
             self.collect_role_nodes(child, rule_name, kind, out);
         }
     }
 
     fn collect_type_roles_from_rule_children(
         &self,
-        node: &InterpretedRuleNode<'_>,
+        node: Node<'_>,
         rule_names: &[&str],
         out: &mut Vec<CstNode>,
     ) {
-        for child in &node.children {
+        for child in node.named_children() {
             if child.name().is_some_and(|name| rule_names.contains(&name)) {
                 self.collect_annotation_type_roles(child, out);
             }
         }
     }
 
-    fn collect_annotation_type_roles(
-        &self,
-        node: &InterpretedRuleNode<'_>,
-        out: &mut Vec<CstNode>,
-    ) {
+    fn collect_annotation_type_roles(&self, node: Node<'_>, out: &mut Vec<CstNode>) {
         match node.name().unwrap_or("") {
             "class-object-annotation-type" => {
                 out.push(self.leaf(CstKind::ClassObjectAnnotationType, node));
@@ -1584,36 +1439,31 @@ impl BaseLokoCstProjector<'_> {
             }
             _ => {}
         }
-        for child in &node.children {
+        for child in node.named_children() {
             self.collect_annotation_type_roles(child, out);
         }
     }
 
-    fn node_with_nested(
-        &self,
-        kind: CstKind,
-        source: &InterpretedRuleNode<'_>,
-        nested: Vec<CstNode>,
-    ) -> CstNode {
+    fn node_with_nested(&self, kind: CstKind, source: Node<'_>, nested: Vec<CstNode>) -> CstNode {
         self.node_with_nested_and_roles(kind, source, nested, Vec::new())
     }
 
     fn node_with_nested_and_roles(
         &self,
         kind: CstKind,
-        source: &InterpretedRuleNode<'_>,
+        source: Node<'_>,
         nested: Vec<CstNode>,
         roles: Vec<CstNode>,
     ) -> CstNode {
         let excluded = nested.iter().map(|node| node.span).collect::<Vec<_>>();
-        let mut children = self.direct_tokens(source.span, &excluded);
+        let mut children = self.direct_tokens(source.span(), &excluded);
         children.extend(roles.into_iter().map(CstElement::Node));
         children.extend(nested.into_iter().map(CstElement::Node));
-        self.node(kind, self.sorted(children), source.span)
+        self.node(kind, self.sorted(children), source.span())
     }
 
-    fn leaf(&self, kind: CstKind, node: &InterpretedRuleNode<'_>) -> CstNode {
-        self.node(kind, self.direct_tokens(node.span, &[]), node.span)
+    fn leaf(&self, kind: CstKind, node: Node<'_>) -> CstNode {
+        self.node(kind, self.direct_tokens(node.span(), &[]), node.span())
     }
 
     fn error_node(&self, span: impl Into<Span>) -> CstNode {
@@ -1708,10 +1558,10 @@ mod tests {
 
     fn disagreements_with(source: &str, tokens: &[Token]) -> Vec<(String, String)> {
         let grammar = compile_base_loko_grammar();
-        let report = arbeto::interpret_region_recovering(&grammar, "source-file", source, 0);
+        let report = grammar.parser().parse_repetition("source-file", source, 0);
         assert!(report.errors.is_empty(), "{:?}", report.errors);
-        let root = report.root.expect("source parses");
-        lexer_disagreements(&root, tokens, source)
+        let root = report.root();
+        lexer_disagreements(root, tokens, source)
             .into_iter()
             .map(|diagnostic| {
                 assert_eq!(diagnostic.code, DiagnosticCode::SyntaxLexerDisagreement);

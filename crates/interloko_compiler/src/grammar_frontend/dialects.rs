@@ -17,7 +17,18 @@ fn both_orders_agree_through_projection_and_lowering() {
         a.syntax.diagnostics
     );
     assert!(a.syntax.tokens.iter().all(|t| t.kind != TokenKind::Error));
-    assert_eq!(a.parse_tree, b.parse_tree);
+    // Declaration IDs depend on layer order. Compare every other field,
+    // including trivia, and the arity at every step of the preorder walk.
+    fn shape<'a>(
+        tree: &'a arbeto::SyntaxSnapshot<'static>,
+    ) -> impl Iterator<Item = (arbeto::SyntaxElement<'static, 'a>, usize)> {
+        tree.root().walk().map(|node| {
+            let mut element = node.element();
+            element.origin = None;
+            (element, node.children().count())
+        })
+    }
+    assert!(shape(a.parse_tree.as_ref().unwrap()).eq(shape(b.parse_tree.as_ref().unwrap())));
     assert_eq!(a.syntax, b.syntax);
     assert_eq!(crate::ast::lower(&a.syntax), crate::ast::lower(&b.syntax));
     let tree = a.parse_tree.unwrap();
@@ -26,8 +37,9 @@ fn both_orders_agree_through_projection_and_lowering() {
         ("call-expression", "braces", "brace-call", 2),
     ] {
         let matches = tree
+            .root()
             .walk()
-            .filter(|node| node.is_rule(rule) && node.alternative_name.as_deref() == Some(label));
+            .filter(|node| node.is_rule(rule) && node.element().alternative_name == Some(label));
         assert_eq!(matches.count(), count, "{rule}#{label}");
         for grammar in [&forward, &reverse] {
             let branch = grammar
@@ -161,9 +173,10 @@ define function width() size({ 1, 2 }) end;";
         let parse = &artifacts.grammar_parse.frontend_parse;
         let tree = parse.parse_tree.as_ref().unwrap();
         let labels = tree
+            .root()
             .walk()
             .filter(|node| node.is_rule("call-expression"))
-            .filter_map(|node| node.alternative_name.as_deref());
+            .filter_map(|node| node.element().alternative_name);
         // Even with packing first, the outer keyword call must fall back.
         assert!(labels.eq(["braces", label]));
         let data = source_data::dump(&parse.parse_tree_source_data().unwrap());

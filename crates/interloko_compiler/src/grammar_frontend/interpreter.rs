@@ -124,66 +124,69 @@ pub(super) fn interpret_rule_error(
     arbeto::interpret_rule_error_compiled(grammar, rule_name, source, position, source_offset)
 }
 
-pub(super) fn owned_rule_node_source_data(node: &arbeto::OwnedRuleNode) -> SourceData {
-    let mut fields = vec![
-        source_data::field("role", SourceData::symbol(node.role().as_str())),
-        source_span_data(node.span),
-        source_data::field("text", SourceData::string(node.text.as_str())),
-    ];
-    if let Some(binding) = &node.binding_name {
-        fields.push(source_data::field(
-            "binding",
-            SourceData::symbol(binding.as_str()),
-        ));
-    }
-    if let Some(label) = &node.alternative_name {
-        fields.push(source_data::field(
-            "alternative",
-            SourceData::symbol(label.as_str()),
-        ));
-    }
-    match &node.kind {
-        arbeto::OwnedRuleNodeKind::Rule { name, .. } => {
-            fields.push(source_data::field(
-                "rule",
-                SourceData::symbol(name.as_str()),
-            ));
-        }
-        arbeto::OwnedRuleNodeKind::Literal { value } => {
-            fields.push(source_data::field(
-                "literal",
-                SourceData::string(value.as_str()),
-            ));
-        }
-        arbeto::OwnedRuleNodeKind::CharacterClass { value } => {
-            fields.push(source_data::field(
-                "character-class",
-                SourceData::string(value.as_str()),
-            ));
-        }
-        arbeto::OwnedRuleNodeKind::OpaqueRegion { delimiter } => {
-            fields.push(source_data::field(
-                "opaque-delimiter",
-                SourceData::string(delimiter.as_str()),
-            ));
-        }
-        arbeto::OwnedRuleNodeKind::RecoveryError => {}
-        _ => {}
-    }
-    fields.push(source_data::field(
-        "children",
-        SourceData::list(
-            node.children
-                .iter()
-                .map(owned_rule_node_source_data)
-                .collect(),
-        ),
-    ));
-    SourceData::record("rule-node", fields)
+pub(super) fn syntax_source_data(node: arbeto::SyntaxCursor<'_, '_, '_>) -> SourceData {
+    let children = node
+        .children()
+        .filter(|child| !matches!(child.element().kind, arbeto::RuleNodeKind::Trivia { .. }))
+        .map(syntax_source_data)
+        .collect();
+    rule_source_data(node.element(), children)
 }
 
 pub(super) fn interpreted_rule_node_source_data(node: &InterpretedRuleNode<'_>) -> SourceData {
-    owned_rule_node_source_data(&node.to_owned_tree())
+    let children = node
+        .children
+        .iter()
+        .map(interpreted_rule_node_source_data)
+        .collect();
+    rule_source_data(
+        arbeto::SyntaxElement {
+            kind: node.kind,
+            span: node.span,
+            text: node.text,
+            binding_name: node.binding_name,
+            alternative_name: node.alternative_name,
+            origin: None,
+        },
+        children,
+    )
+}
+
+fn rule_source_data(node: arbeto::SyntaxElement<'_, '_>, children: Vec<SourceData>) -> SourceData {
+    let mut fields = vec![
+        source_data::field("role", SourceData::symbol(node.kind.role().as_str())),
+        source_span_data(node.span),
+        source_data::field("text", SourceData::string(node.text)),
+    ];
+    if let Some(binding) = node.binding_name {
+        fields.push(source_data::field("binding", SourceData::symbol(binding)));
+    }
+    if let Some(label) = node.alternative_name {
+        fields.push(source_data::field("alternative", SourceData::symbol(label)));
+    }
+    match node.kind {
+        arbeto::RuleNodeKind::Rule { name, .. } => {
+            fields.push(source_data::field("rule", SourceData::symbol(name)));
+        }
+        arbeto::RuleNodeKind::Literal { value } => {
+            fields.push(source_data::field("literal", SourceData::string(value)));
+        }
+        arbeto::RuleNodeKind::CharacterClass { value } => {
+            fields.push(source_data::field(
+                "character-class",
+                SourceData::string(value),
+            ));
+        }
+        arbeto::RuleNodeKind::OpaqueRegion { delimiter } => {
+            fields.push(source_data::field(
+                "opaque-delimiter",
+                SourceData::string(delimiter),
+            ));
+        }
+        _ => {}
+    }
+    fields.push(source_data::field("children", SourceData::list(children)));
+    SourceData::record("rule-node", fields)
 }
 
 pub(super) fn interpreted_rule_counts(root: &InterpretedRuleNode<'_>) -> Vec<StagedRuleCount> {
