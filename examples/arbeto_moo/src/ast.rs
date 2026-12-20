@@ -46,6 +46,12 @@ pub(crate) enum Kind {
     Object,
     Error,
     List,
+    Map,
+    Entry,
+    Let,
+    Const,
+    Global,
+    First,
     Last,
     Index,
     Slice,
@@ -181,6 +187,13 @@ impl Builder {
             "object" => Object,
             "string" => String,
             "number" => Number,
+            "first" if in_index => First,
+            "first" => {
+                return Err(format!(
+                    "bare ^ outside a subscript at byte {}",
+                    n.span.start
+                ));
+            }
             "last" if in_index => Last,
             "last" => {
                 return Err(format!(
@@ -213,7 +226,7 @@ impl Builder {
                 }
                 return Ok(receiver);
             }
-            "expr" | "logic" | "comparison" | "sum" | "product" | "power" => {
+            "expr" | "logic" | "comparison" | "bitwise" | "shift" | "sum" | "product" | "power" => {
                 // The grammar groups powers and assignments on the right.
                 // Iterated tails at the other levels fold to the left.
                 let mut left = self.lower(children.next().unwrap(), in_index)?;
@@ -265,7 +278,7 @@ impl Builder {
             if child.is_rule("end-of-verb") || child.name().unwrap().starts_with("kw-") {
                 continue;
             }
-            if child.is_rule("arguments") {
+            if child.is_rule("arguments") || child.is_rule("binding") {
                 for arg in named(child) {
                     let id = self.lower(arg, in_index)?;
                     self.pending.push(id);
@@ -301,7 +314,12 @@ fn branch_kind(node: &Syntax<'_>) -> Result<Kind, String> {
         ("branch", _) => If,
         ("else-if", _) => ElseIf,
         ("otherwise", _) => Else,
-        ("loop", Some("for")) => For,
+        ("loop", Some("for" | "pair")) => For,
+        ("map", _) => Map,
+        ("entry", _) => Entry,
+        ("declaration", Some("let")) => Let,
+        ("declaration", Some("const")) => Const,
+        ("declaration", Some("global")) => Global,
         ("loop", Some("while")) => While,
         ("jump", Some("break")) => Break,
         ("jump", Some("continue")) => Continue,

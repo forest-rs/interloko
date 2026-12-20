@@ -87,3 +87,23 @@ cargo run -q -p arbeto_moo -- --textdump "$db/core.db" > "$db/references.txt"
 The test checks all 1,727 program records for byte-exact round trips.
 It also checks node ordering, parent counts, span containment and the
 original source slice for every AST node.
+
+## Dialect layers
+
+Select a verb dialect explicitly. Each example builds the same indexed AST.
+
+```sh
+printf 'let prices = ["pear" -> 2]; return prices;' | cargo run -q -p arbeto_moo -- --moor --ast -
+printf 'return flags[^..$] &. ~1;' | cargo run -q -p arbeto_moo -- --toaststunt --ast -
+```
+
+Both layers inherit [maps and paired iteration](maps.grammar) on top of
+the classic grammar. The [mooR layer](moor.grammar) adds contextual
+`let`, `const` and `global` declarations. The [ToastStunt layer](toaststunt.grammar)
+adds first-index `^` and bitwise operators with their own precedence.
+These are focused subsets of the [mooR](https://github.com/rdaum/moor)
+and [ToastStunt](https://github.com/lisdude/toaststunt/blob/master/src/parser.y)
+languages. The database reader targets classic format 4 only.
+
+See the [frontend benchmark](../../benchmarks/arbeto_moo) for comparisons
+using the same verb bodies with mooR, Arbeto and a Rowan output adapter.

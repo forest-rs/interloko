@@ -1,0 +1,10 @@
+grammar toaststunt extends maps
+rule comparison := bitwise (compare-op bitwise)*
+rule bitwise = shift (bit-op shift)*
+rule bit-op = `|.` | `&.` | `^.`
+rule shift = sum (shift-op sum)*
+rule shift-op = `<<` | `>>`
+rule prefix += `~`
+rule atom += first
+rule first = `^`
+end

@@ -155,3 +155,34 @@ fn rejects_invalid_syntax_and_unwritable_targets() {
         assert!(Verb::parse(&g, text, 0).is_err(), "accepted {text}");
     }
 }
+
+#[test]
+fn dialects_share_maps_and_paired_loops_but_isolate_extensions() {
+    let classic = grammar();
+    let moor = dialect(Some("--moor"));
+    let toast = dialect(Some("--toaststunt"));
+    let shared = r#"for value, key in (["a" -> 1, "b" -> []]) player:tell(key, value); endfor"#;
+    assert!(Verb::parse(&classic, shared, 0).is_err());
+    for g in [&moor, &toast] {
+        let v = Verb::parse(g, shared, 21).unwrap();
+        v.ast.check(&v.syntax);
+        assert_eq!(
+            v.ast
+                .ids()
+                .filter(|&id| v.ast[id].kind == Kind::Entry)
+                .count(),
+            2
+        );
+    }
+    let declarations = "let {x, @rest} = args; const y = x; global z; let = 3;";
+    let v = Verb::parse(&moor, declarations, 0).unwrap();
+    v.ast.check(&v.syntax);
+    assert!(v.ast.ids().any(|id| v.ast[id].kind == Kind::Let));
+    assert!(Verb::parse(&toast, declarations, 0).is_err());
+    let bits = "return data[^..$] &. ~1 << 2 + 3;";
+    let v = Verb::parse(&toast, bits, 0).unwrap();
+    v.ast.check(&v.syntax);
+    assert!(v.ast.ids().any(|id| v.text(id) == "~1 << 2 + 3"));
+    assert!(Verb::parse(&moor, bits, 0).is_err());
+    assert!(Verb::parse(&toast, "return ^;", 0).is_err());
+}
