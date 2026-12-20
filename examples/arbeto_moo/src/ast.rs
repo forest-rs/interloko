@@ -182,7 +182,7 @@ impl Builder {
         let name = n.name().expect("named syntax node");
         let mut children = named(n);
         let kind = match name {
-            "name" | "pass" => Name,
+            "identifier" | "pass" => Name,
             "error" => Error,
             "object" => Object,
             "string" => String,
@@ -202,14 +202,10 @@ impl Builder {
                 ));
             }
             "equals" | "prefix" => Operator,
-            "statement" if children.next().is_none() => Empty,
-            "statement" | "atom" | "member" => return self.lower(first(n), in_index),
-            "conditional" if children.nth(1).is_none() => return self.lower(first(n), in_index),
-            "argument" if n.alternative_name.is_none() => return self.lower(first(n), in_index),
-            "unary" if n.alternative_name == Some("postfix") => {
+            "empty" => Empty,
+            "unary" if n.alternative_name.is_none() => {
                 let mut receiver = self.lower(first(n), in_index)?;
-                for suffix in named(n).skip(1) {
-                    let part = first(suffix);
+                for part in named(n).skip(1) {
                     let kind = match part.name() {
                         Some("property") => Property,
                         Some("call") => Call,
@@ -275,7 +271,7 @@ impl Builder {
             span = span.cover(self.ast[id].span);
         }
         for child in named(node) {
-            if child.is_rule("end-of-verb") || child.name().unwrap().starts_with("kw-") {
+            if child.name().unwrap().starts_with("kw-") {
                 continue;
             }
             if child.is_rule("arguments") || child.is_rule("binding") {

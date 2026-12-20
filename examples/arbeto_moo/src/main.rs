@@ -213,10 +213,14 @@ fn run() -> Result<(), String> {
     if mode.as_deref() == Some("--recover") {
         let report = recover(grammar, &source);
         let root = report.root.unwrap();
-        for node in root
+        let mut statements: Vec<_> = root
             .walk()
-            .filter(|n| n.is_rule("statement") || n.kind == arbeto::RuleNodeKind::RecoveryError)
-        {
+            .filter(|n| n.is_rule("block"))
+            .flat_map(|block| &block.children)
+            .filter(|n| n.is_named() || n.kind == arbeto::RuleNodeKind::RecoveryError)
+            .collect();
+        statements.sort_by_key(|n| n.span.start);
+        for node in statements {
             println!(
                 "{}..{} {} {:?}",
                 node.span.start,

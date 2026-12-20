@@ -3,7 +3,7 @@ grammar moor extends maps
 rule statement += declaration
 rule declaration = kw-let binding #let | kw-const binding #const | kw-global name (equals expr)? `;` #global
 rule binding = (scatter equals expr | name (equals expr)?) `;`
-rule kw-let = i`let` !word-char
-rule kw-const = i`const` !word-char
-rule kw-global = i`global` !word-char
+rule kw-let token = i`let` !word-char
+rule kw-const token = i`const` !word-char
+rule kw-global token = i`global` !word-char
 end

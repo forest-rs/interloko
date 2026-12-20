@@ -198,3 +198,36 @@ fn recovery_retains_nested_blocks_and_skips_delimiters_inside_strings() {
     assert_eq!(root.find_rule("return").unwrap().text, "return 2;");
     assert_eq!(root.leaves().map(|n| n.text).collect::<String>(), text);
 }
+
+#[test]
+fn return_has_one_identifier_token_and_only_real_operators_create_branches() {
+    let verb = parse("return foo;");
+    let syntax = &verb.syntax;
+    let names =
+        |root: &RuleNode<'static, '_>| root.walk().filter_map(|n| n.name()).collect::<Vec<_>>();
+    assert_eq!(
+        names(syntax),
+        ["verb", "block", "return", "kw-return", "identifier"]
+    );
+    let leaves: Vec<_> = syntax.leaves().map(|n| n.text).collect();
+    assert_eq!(leaves, ["return", " ", "foo", ";"]);
+    let id = syntax.find_rule("identifier").unwrap();
+    assert!(matches!(id.kind, arbeto::RuleNodeKind::Token { .. }));
+    assert_eq!(id.span, arbeto::Span::new(7, 10));
+
+    let binary = parse("return foo + bar * baz;");
+    let sum = binary.syntax.find_rule("sum").unwrap();
+    assert_eq!(
+        names(sum),
+        [
+            "sum",
+            "identifier",
+            "add-op",
+            "product",
+            "identifier",
+            "mul-op",
+            "identifier"
+        ]
+    );
+    assert_eq!(sum.find_rule("product").unwrap().text, "bar * baz");
+}
