@@ -62,12 +62,25 @@ let second = parser.parse("item", &file[4..], 4).into_result().unwrap();
 assert_eq!(first.root.span.end, second.root.span.start);
 ```
 
-Existing free functions still work. For repeated calls, use `parser.parse`
-in place of `inspect_region_compiled`, `parser.parse_lossless` in place of
-`inspect_region_lossless`, or `parser.visit_lossless` in place of
-`visit_region_lossless`. Use `.into_result()` on either report when you need
-a complete match. Drop the parser or call `parser.release_storage()` to
+For repeated calls, use `parser.parse` for rule matches, `parser.parse_syntax`
+for an indexed tree including trivia, or `parser.visit_lossless` to drive an
+external builder. Drop the parser or call `parser.release_storage()` to
 release its buffers after a large input.
+
+### Migrating lossless parsers
+
+The indexed tree replaces the recursive lossless builder. Use
+`parser.parse_syntax(rule, source, offset)` in place of `parse_lossless`
+or `inspect_region_lossless`. For the strict behavior of
+`interpret_region_lossless`, append `.into_result()?`. A failed inspection
+still preserves all bytes and any matched prefix.
+
+Read `tree.root()` instead of the old region field. Cursors are copied by
+value. Use `children()` for all children, `named_children()` for retained
+rules and tokens, and `element()` for bindings, labels and branch origins.
+Use `parse_recovering` with an editing grammar for explicit error leaves.
+Keep the input alive with the tree or send events to your own storage.
+Ordinary `parser.parse` still returns a rule tree without trivia.
 
 ## Concepts
 
@@ -148,7 +161,7 @@ successful call contributes to its parent. Recognition, trivia policy and
 source coordinates stay the same.
 
 ```rust
-use arbeto::{CompiledGrammar, interpret_region_lossless, parse_grammar_source};
+use arbeto::{CompiledGrammar, parse_grammar_source};
 
 let grammar = CompiledGrammar::compile(parse_grammar_source(
     "grammar expressions
@@ -159,14 +172,15 @@ let grammar = CompiledGrammar::compile(parse_grammar_source(
      rule number raw token = [0-9]+
      end",
 ));
-let simple = interpret_region_lossless(&grammar, "line", "foo;", 0).unwrap();
-assert!(simple.root.find_rule("sum").is_none());
-assert_eq!(simple.root.find_rule("word").unwrap().text, "foo");
+let mut parser = grammar.parser();
+let simple = parser.parse_syntax("line", "foo;", 0).into_result().unwrap();
+assert!(simple.root().find_rule("sum").is_none());
+assert_eq!(simple.root().find_rule("word").unwrap().text(), "foo");
 
 let text = "foo + 1;";
-let parsed = interpret_region_lossless(&grammar, "line", text, 0).unwrap();
-assert_eq!(parsed.root.find_rule("sum").unwrap().text, "foo + 1");
-assert_eq!(parsed.root.leaves().map(|n| n.text).collect::<String>(), text);
+let parsed = parser.parse_syntax("line", text, 0).into_result().unwrap();
+assert_eq!(parsed.root().find_rule("sum").unwrap().text(), "foo + 1");
+assert_eq!(parsed.root().leaves().map(|n| n.text()).collect::<String>(), text);
 ```
 
 - `inline` passes the matched children through in source order. A binding on
@@ -495,9 +509,8 @@ assert_eq!(branch.index, 1);
 assert_eq!(grammar.declaration(branch.declaration).unwrap().name, "name");
 ```
 
-Hosts that own a syntax tree can call [`visit_region_lossless`] instead of
-building a [`RuleNode`] first. This is an additive API. Existing callers can
-keep their tree and traversal code. A builder receives balanced start and
+Hosts that own a syntax tree can use [`visit_region_lossless`].
+A builder receives balanced start and
 finish events plus tokens, including trivia. Events carry byte spans,
 grammar metadata and the actual source spelling. Failed parses emit nothing.
 
@@ -518,7 +531,7 @@ visit_region_lossless(&grammar, "word", " Example ", 40, |event| {
 assert_eq!(text, " Example ");
 ```
 
-Use [`interpret_region_lossless`] to keep whitespace and comments. The
+Use [`Parser::parse_syntax`] to keep whitespace and comments. The
 region wrapper contains the original rule and any leading and trailing
 trivia. Interior trivia appears between children. Prefer named captures
 over child indices when switching from ordinary parsing. A skipped match
@@ -527,7 +540,7 @@ The default policy uses `whitespace` and `comment`. Custom grammars choose
 their own labels.
 
 ```rust
-use arbeto::{CompiledGrammar, RuleNodeRole, interpret_region_lossless, parse_grammar_source};
+use arbeto::{CompiledGrammar, RuleNodeRole, parse_grammar_source};
 
 let rules = parse_grammar_source(r"
     rule trivia raw = [\s]+ #space | `#` [^\r\n]* #comment
@@ -537,19 +550,19 @@ let rules = parse_grammar_source(r"
 
 let grammar = CompiledGrammar::compile(rules);
 let source = "# π\r\nx + y  ";
-let region = interpret_region_lossless(&grammar, "pair", source, 20).unwrap().root;
+let tree = grammar.parser().parse_syntax("pair", source, 20).into_result().unwrap();
+let region = tree.root();
 let comment = region.leaves()
-    .find(|n| n.alternative_name == Some("comment"))
+    .find(|n| n.element().alternative_name == Some("comment"))
     .unwrap();
-assert_eq!(comment.role(), RuleNodeRole::Trivia);
-assert_eq!(region.text_at(comment.span), Some("# π"));
-assert_eq!(region.leaves().map(|n| n.text).collect::<String>(), source);
+assert_eq!(comment.element().kind.role(), RuleNodeRole::Trivia);
+assert_eq!(region.text_at(comment.span()), Some("# π"));
+assert_eq!(region.leaves().map(|n| n.text()).collect::<String>(), source);
 ```
 
-[`RuleNode::text_at`] resolves a semantic object's span even if the region
-starts partway through a file. Owned trees keep the same spans and leaves.
-For incomplete input, [`inspect_region_lossless`] returns the original
-diagnostic and an error leaf covering the unparsed bytes.
+[`SyntaxCursor::text_at`] resolves a semantic object's span even if the region
+starts partway through a file. [`SyntaxCursor::path_to_offset`] finds
+the chain of enclosing nodes at a byte position without allocating.
 
 ### Recovering within a rule
 

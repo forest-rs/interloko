@@ -1,7 +1,6 @@
 //! Profile just the production lossless parser on the comparison inputs.
 mod fixture;
 
-use arbeto::interpret_region_lossless;
 use std::hint::black_box;
 
 #[cfg(feature = "dhat")]
@@ -13,8 +12,9 @@ fn main() {
     let grammar = fixture::grammar();
     let verbs = fixture::verbs(&file);
     let run = || {
+        let mut parser = grammar.parser();
         for &(_, src) in &verbs {
-            black_box(interpret_region_lossless(&grammar, "verb", black_box(src), 0).unwrap());
+            black_box(parser.parse_syntax("verb", black_box(src), 0).into_result().unwrap());
         }
     };
     #[cfg(feature = "dhat")]

@@ -1,6 +1,6 @@
 //! Reuse match storage while keeping the result independent of the parser.
 
-use super::{ParseContext, ParseStorage, SyntaxEvent, events, inspect_region_with, lossless};
+use super::{ParseContext, ParseStorage, SyntaxEvent, events, inspect_region_with};
 use crate::{CompiledGrammar, ParseError, ParseMetrics, ParseReport};
 
 /// A compiled grammar and scratch space for parsing independent source regions.
@@ -72,21 +72,9 @@ impl<'a, 'g> Parser<'a, 'g> {
         inspect_region_with(&mut self.start(source, source_offset), root_rule)
     }
 
-    /// Parses with a region wrapper, preserving trivia and unparsed bytes even
-    /// on failure. See [`crate::inspect_region_lossless`] for the tree shape.
-    #[must_use]
-    pub fn parse_lossless<'s>(
-        &mut self,
-        root_rule: &'g str,
-        source: &'s str,
-        source_offset: usize,
-    ) -> ParseReport<'g, 's> {
-        lossless::inspect(&mut self.start(source, source_offset), root_rule)
-    }
-
     /// Parses an immutable, indexed [`SyntaxTree`](crate::SyntaxTree).
     ///
-    /// To migrate a reader from [`Self::parse_lossless`], use `tree.root()`
+    /// To migrate a reader from `parse_lossless`, use `tree.root()`
     /// for the region, `cursor.children()` for its children and
     /// `cursor.element()` for text, spans and metadata. Check `tree.errors`
     /// before relying on a complete match. Both APIs preserve damaged input.
@@ -159,12 +147,12 @@ mod tests {
     fn releasing_capacity_preserves_results_and_allows_further_parses() {
         let grammar = CompiledGrammar::compile(parse_grammar_source("rule item = [a-z]+"));
         let mut parser = grammar.parser();
-        let first = parser.parse_lossless("item", "first", 0);
+        let first = parser.parse_syntax("item", "first", 0);
         assert!(parser.storage.arena.nodes.capacity() > 0);
         assert!(parser.storage.memo.rules.entries.capacity() > 0);
         parser.release_storage();
         assert_eq!(parser.storage.arena.nodes.capacity(), 0);
         assert_eq!(parser.storage.memo.rules.entries.capacity(), 0);
-        assert_eq!(parser.parse_lossless("item", "first", 0), first);
+        assert_eq!(parser.parse_syntax("item", "first", 0), first);
     }
 }

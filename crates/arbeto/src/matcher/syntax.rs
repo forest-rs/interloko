@@ -7,7 +7,7 @@ use super::{ParseContext, SyntaxElement, SyntaxEvent, events, match_region};
 use crate::tree::Selector;
 use crate::{CompiledGrammar, GrammarAction, ParseError, ParseMetrics, RuleNodeKind, Span};
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 struct Entry<'g> {
     kind: RuleNodeKind<'g>,
     origin: Option<crate::AlternativeId>,
@@ -24,7 +24,7 @@ struct Entry<'g> {
 /// Create with [`Parser::parse_syntax`](crate::Parser::parse_syntax). The tree
 /// borrows grammar names and source text and can outlive the parser. A failed
 /// parse still has a region root and a [`RuleNodeKind::RecoveryError`] leaf.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct SyntaxTree<'g, 's> {
     entries: Vec<Entry<'g>>,
     source: &'s str,
@@ -171,6 +171,20 @@ impl<'a, 'g, 's> SyntaxCursor<'a, 'g, 's> {
         })
     }
 
+    /// Walk from this cursor to the innermost child containing a byte,
+    /// skipping unrelated subtrees. End offsets are exclusive. Empty
+    /// matches contain no bytes and never mask the next sibling.
+    pub fn path_to_offset(self, offset: usize) -> impl Iterator<Item = Self> {
+        core::iter::successors(
+            (!self.text.is_empty() && self.span().contains_offset(offset)).then_some(self),
+            move |cursor| {
+                cursor
+                    .children()
+                    .find(|child| !child.text.is_empty() && child.span().contains_offset(offset))
+            },
+        )
+    }
+
     /// Visit childless elements in source order, including zero-width ones.
     pub fn leaves(self) -> impl Iterator<Item = Self> {
         self.walk().filter(|node| node.entries.len() == 1)
@@ -250,7 +264,7 @@ pub(super) fn parse<'g, 's>(
         root,
         error.as_ref(),
         recover,
-        |event, _| match event {
+        |event| match event {
             SyntaxEvent::Start(element) | SyntaxEvent::Token(element) => {
                 let subtree_len = if matches!(event, SyntaxEvent::Start(_)) {
                     core::mem::replace(&mut open, entries.len())
@@ -291,21 +305,7 @@ pub(super) fn parse<'g, 's>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CompiledGrammar, RuleNode, parse_grammar_source};
-
-    fn compare(actual: SyntaxCursor<'_, '_, '_>, expected: &RuleNode<'_, '_>) {
-        let e = actual.element();
-        assert_eq!(e.kind, expected.kind);
-        assert_eq!(e.binding_name, expected.binding_name);
-        assert_eq!(e.alternative_name, expected.alternative_name);
-        assert_eq!(e.span, expected.span);
-        assert_eq!(e.text, expected.text);
-        let mut children = actual.children();
-        for child in &expected.children {
-            compare(children.next().unwrap(), child);
-        }
-        assert!(children.next().is_none());
-    }
+    use crate::{CompiledGrammar, parse_grammar_source};
 
     #[test]
     fn relocation_preserves_trivia_empty_siblings_and_damaged_regions() {
@@ -319,27 +319,34 @@ mod tests {
         for text in [" λ #note a ", " λ a ?", " λ", "", " #only "] {
             let tree = parser.parse_syntax("pair", text, 13);
             assert_eq!(tree.errors.is_empty(), text == " λ #note a ", "{text:?}");
-            let original = parser.parse_lossless("pair", text, 13);
-            assert_eq!(tree.errors, original.error.as_slice());
-            assert_eq!(tree.metrics, original.metrics);
-            compare(tree.root(), original.root.as_ref().unwrap());
-            let moved = parser.parse_lossless("pair", text, 71);
+            let moved = parser.parse_syntax("pair", text, 71);
             parser.release_storage();
             let cursor = tree.root_at(71).unwrap();
-            let reference = moved.root.as_ref().unwrap();
-            compare(cursor, reference);
+            assert_eq!(tree.metrics, moved.metrics);
             assert!(
                 cursor
                     .walk()
-                    .map(|n| (n.name(), n.span(), n.text()))
-                    .eq(reference.walk().map(|n| (n.name(), n.span, n.text)))
+                    .map(|n| n.element())
+                    .eq(moved.root().walk().map(|n| n.element()))
             );
-            assert!(
+            assert_eq!(
                 cursor
                     .leaves()
                     .map(|n| n.text())
-                    .eq(reference.leaves().map(|n| n.text))
+                    .collect::<alloc::string::String>(),
+                text
             );
+            assert!(cursor.path_to_offset(71 + text.len()).next().is_none());
+            for leaf in cursor.leaves().filter(|c| !c.text().is_empty()) {
+                assert_eq!(
+                    cursor
+                        .path_to_offset(leaf.span().start)
+                        .last()
+                        .unwrap()
+                        .element(),
+                    leaf.element()
+                );
+            }
             for n in cursor.walk() {
                 assert_eq!(cursor.text_at(n.span()), Some(n.text()));
             }

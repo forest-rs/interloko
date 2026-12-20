@@ -29,16 +29,17 @@ These bytes measure allocation traffic, not peak or retained memory.
 The uninstrumented build warms each case and reports the median and range
 of seven full-corpus passes. Compare runs on the same machine.
 
-The RuleNode, syntax, events, indexed AST and Rowan comparisons run twice. The first row creates a parser
+The plain, syntax, events, indexed AST and Rowan comparisons run twice. The first row creates a parser
 per verb. The reused row creates a parser per corpus pass, including initial
 growth and final destruction in the measurement. Each verb starts with
 empty memo tables. The runner checks equality of the fresh and reused Rowan
 trees before timing.
 
 The syntax row builds Arbeto's flat lossless tree. Before timing, the runner
-relocates a cursor over each tree and checks every kind, span, spelling,
-binding and alternative against the recursive RuleNode tree. Both borrow
-the input and retain trivia. The indexed AST rows lower directly from cursors over that flat tree and retain both syntax and semantic output.
+checks every byte against the original source and relocates a cursor.
+The plain row builds the recursive rule tree without trivia. The runner
+compares all non-trivia kinds, spans, spellings, bindings and labels
+against that independent projection. The indexed AST rows lower directly from cursors over that flat tree and retain both syntax and semantic output.
 
 The events row consumes every element without retaining a tree. The Arbeto
 Rowan adapter instead feeds the same events to a green tree builder. It gives
@@ -51,7 +52,7 @@ could store separately.
 
 Use the same uncompressed database and set `LAMBDACORE_DB` before running
 either command. The profile driver needs only Arbeto and the fixture.
-It compiles the grammar and frames all verbs before the measured loop.
+It compiles the grammar and frames all verbs before the measured loop. Each pass builds indexed syntax with one reusable parser.
 
 ```sh
 export LAMBDACORE_DB="$db/core.db"

@@ -2,7 +2,7 @@
 
 use std::process::Command;
 
-use arbeto::{Span, interpret_region_lossless};
+use arbeto::{RuleNodeRole, Span};
 
 use super::{GRAMMAR, Method};
 
@@ -86,16 +86,21 @@ fn pharo_methods_keep_file_coordinates() {
 
             // Keep the recursive reader as an independent reference only in
             // this test. Semantic lowering above consumes indexed syntax.
-            let owned = interpret_region_lossless(&grammar, "in-file", input, start)
+            let owned = parser
+                .parse("in-file", input, start)
+                .into_result()
                 .unwrap()
                 .root
                 .to_owned_tree();
-            assert_eq!(
-                owned.leaves().map(|n| n.text.as_str()).collect::<String>(),
-                input
-            );
             let mut retained = owned.walk();
             for node in tree.walk() {
+                nodes += 1;
+                if matches!(
+                    node.element().kind.role(),
+                    RuleNodeRole::Region | RuleNodeRole::Trivia
+                ) {
+                    continue;
+                }
                 let copy = retained.next().unwrap();
                 assert_eq!(&file[node.span().start..node.span().end], node.text());
                 assert_eq!(copy.span, node.span());
@@ -115,7 +120,6 @@ fn pharo_methods_keep_file_coordinates() {
                 if node.children().next().is_some() {
                     assert_eq!(next, node.span().end);
                 }
-                nodes += 1;
             }
             assert!(retained.next().is_none());
             let mut actions = tree
@@ -139,12 +143,7 @@ fn pharo_methods_keep_file_coordinates() {
                         .eq(node.captures(action, "selector").unwrap().map(|n| n.span()))
                 );
                 for part in &message.selector {
-                    assert!(
-                        owned
-                            .path_to_offset(part.start)
-                            .iter()
-                            .any(|n| n.span == *part)
-                    );
+                    assert!(tree.path_to_offset(part.start).any(|n| n.span() == *part));
                     parts += 1;
                 }
                 messages += 1;

@@ -558,15 +558,14 @@ fn peel_self_reference<'g>(expr: &RuleExpression<'g>, rule_name: &str) -> Option
 mod tests {
     use super::*;
     use crate::CompiledGrammar;
-    use crate::{inspect_region_lossless, parse_grammar_source_full as source};
+    use crate::parse_grammar_source_full as source;
 
     fn check_reuse(g: &CompiledGrammar<'_>, name: &str, inputs: &[&str]) {
         let mut parser = g.parser();
         for &input in inputs {
-            let actual = parser.parse_lossless(name, input, 17);
-            let expected = inspect_region_lossless(g, name, input, 17);
-            assert_eq!(actual.root, expected.root, "{name} on {input:?}");
-            assert_eq!(actual.error, expected.error, "{name} on {input:?}");
+            let actual = parser.parse_syntax(name, input, 17);
+            let expected = g.parser().parse_syntax(name, input, 17);
+            assert_eq!(actual, expected, "{name} on {input:?}");
         }
     }
 
@@ -771,7 +770,8 @@ mod tests {
         )
         .unwrap();
         let good = "abacda!";
-        let root = inspect_region_lossless(&g, "root", good, 17).root.unwrap();
+        let tree = g.parser().parse_syntax("root", good, 17);
+        let root = tree.root();
         // Predicates inspect complete rules, but contribute no children.
         assert_eq!(root.walk().filter(|node| node.is_rule("letter")).count(), 3);
         check_reuse(
@@ -795,7 +795,8 @@ mod tests {
         )
         .unwrap();
         for (name, count) in [("optional", 0), ("required", 1)] {
-            let root = inspect_region_lossless(&g, name, "x", 17).root.unwrap();
+            let tree = g.parser().parse_syntax(name, "x", 17);
+            let root = tree.root();
             assert_eq!(
                 root.walk().filter(|node| node.is_rule("blank")).count(),
                 count
@@ -1015,7 +1016,7 @@ mod tests {
             ]
         ));
         let text = "11_m_1";
-        assert!(inspect_region_lossless(&g, "item", text, 17).is_success());
+        assert!(g.parser().parse_syntax("item", text, 17).errors.is_empty());
         check_reuse(&g, "item", &[text, "11x1", "00m0", "11_m", ""]);
     }
 }

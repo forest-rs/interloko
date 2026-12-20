@@ -771,8 +771,7 @@ impl<'a, 'g, 's> Iterator for RuleNodeWalk<'a, 'g, 's> {
 /// fails, callers receive [`ParseError`] instead.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Parse<'g, 's> {
-    /// Requested rule for ordinary parsing, or the complete region
-    /// for [`crate::interpret_region_lossless`].
+    /// Requested rule for ordinary parsing.
     pub root: RuleNode<'g, 's>,
 }
 
@@ -782,7 +781,7 @@ pub struct Parse<'g, 's> {
 /// an incomplete parse successful: [`ParseReport::error`] is populated whenever
 /// complete-region parsing failed. When the root rule matched before trailing
 /// input failed, [`ParseReport::root`] preserves that matched tree so callers
-/// can still inspect it. [`crate::inspect_region_lossless`] also retains
+/// can still inspect it. [`crate::Parser::parse_syntax`] also retains
 /// unmatched bytes under a region wrapper on failure.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParseReport<'g, 's> {

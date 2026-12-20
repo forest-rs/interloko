@@ -4224,44 +4224,29 @@ fn named_arguments_select_first_or_all_direct_children_by_binding_or_rule() {
     }
 }
 
-fn assert_round_trip(region: &RuleNode<'_, '_>, source: &str, offset: usize) {
-    assert_eq!(region.role(), RuleNodeRole::Region);
-    assert_eq!(region.span, Span::new(offset, offset + source.len()));
-    let owned = region.to_owned_tree();
+fn assert_round_trip(region: SyntaxCursor<'_, '_, '_>, source: &str, offset: usize) {
+    assert_eq!(region.element().kind, RuleNodeKind::Region);
+    assert_eq!(region.span(), Span::new(offset, offset + source.len()));
     assert!(
         region
-            .text_at(Span::new(region.span.end, region.span.end + 1))
+            .text_at(Span::new(region.span().end, region.span().end + 1))
             .is_none()
     );
     for n in region.walk() {
-        assert_eq!(region.text_at(n.span), Some(n.text));
-        assert_eq!(owned.text_at(n.span), Some(n.text));
+        assert_eq!(region.text_at(n.span()), Some(n.text()));
     }
     let mut pos = offset;
     for leaf in region.leaves() {
-        assert_eq!(leaf.span, Span::new(pos, pos + leaf.text.len()));
-        pos = leaf.span.end;
+        assert_eq!(leaf.span(), Span::new(pos, pos + leaf.text().len()));
+        pos = leaf.span().end;
     }
     assert_eq!(pos, offset + source.len());
     assert_eq!(
         region
             .leaves()
-            .map(|n| n.text)
+            .map(|n| n.text())
             .collect::<alloc::string::String>(),
         source
-    );
-    assert!(
-        owned
-            .leaves()
-            .map(|n| (
-                n.span,
-                n.role(),
-                n.alternative_name.as_deref(),
-                n.text.as_str()
-            ))
-            .eq(region
-                .leaves()
-                .map(|n| (n.span, n.role(), n.alternative_name, n.text)))
     );
 }
 
@@ -4271,14 +4256,17 @@ fn lossless_default_preserves_boundaries_comments_and_captures() {
         "rule pair = key:word `=` value:word => pair(value: value)\nrule word = [a-z]+",
     ));
     let text = "\t// π\r\n a  =// note\n b // end";
-    let region = interpret_region_lossless(&g, "pair", text, 23)
-        .unwrap()
-        .root;
-    assert_round_trip(&region, text, 23);
+    let syntax = g
+        .parser()
+        .parse_syntax("pair", text, 23)
+        .into_result()
+        .unwrap();
+    let region = syntax.root();
+    assert_round_trip(region, text, 23);
     let trivia: Vec<_> = region
         .leaves()
-        .filter(|n| n.role() == RuleNodeRole::Trivia)
-        .map(|n| (n.alternative_name.unwrap(), n.text))
+        .filter(|n| n.element().kind.role() == RuleNodeRole::Trivia)
+        .map(|n| (n.element().alternative_name.unwrap(), n.text()))
         .collect();
     assert_eq!(
         trivia,
@@ -4297,14 +4285,14 @@ fn lossless_default_preserves_boundaries_comments_and_captures() {
     let plain = interpret_region_compiled(&g, "pair", text, 23)
         .unwrap()
         .root;
-    assert_eq!(pair.span, plain.span);
+    assert_eq!(pair.span(), plain.span);
     assert_eq!(plain.children.len(), 3);
     assert_eq!(
         pair.captures(pair.action(&g).unwrap(), "value")
             .unwrap()
             .next()
             .unwrap()
-            .text,
+            .text(),
         "b"
     );
 }
@@ -4316,14 +4304,19 @@ fn lossless_custom_trivia_uses_winning_layers_and_ignores_speculation() {
         [parse_grammar_source_full("grammar extras\nrule trivia += `#` [^\\n]* #comment")],
     ).unwrap();
     let text = "# first\na # second\n '# raw'  ";
-    let region = interpret_region_lossless(&g, "pair", text, 0).unwrap().root;
-    assert_round_trip(&region, text, 0);
+    let syntax = g
+        .parser()
+        .parse_syntax("pair", text, 0)
+        .into_result()
+        .unwrap();
+    let region = syntax.root();
+    assert_round_trip(region, text, 0);
     let comments = region
         .leaves()
-        .filter(|n| n.alternative_name == Some("comment"))
-        .map(|n| n.text);
+        .filter(|n| n.element().alternative_name == Some("comment"))
+        .map(|n| n.text());
     assert!(comments.eq(["# first", "# second"]));
-    assert_eq!(region.find_rule("token").unwrap().text, "'# raw'");
+    assert_eq!(region.find_rule("token").unwrap().text(), "'# raw'");
 }
 
 #[test]
@@ -4338,15 +4331,15 @@ fn lossless_keeps_empty_regions_raw_tokens_and_failed_input() {
         ("raw", "a "),
         ("item", "😢"),
     ] {
-        let report = inspect_region_lossless(&g, rule, text, 10);
+        let report = g.parser().parse_syntax(rule, text, 10);
         let ordinary = inspect_region_compiled(&g, rule, text, 10);
-        assert_eq!(report.error, ordinary.error);
-        let root = report.root.unwrap();
-        assert_round_trip(&root, text, 10);
+        assert_eq!(report.errors, ordinary.error.as_slice());
+        let root = report.root();
+        assert_round_trip(root, text, 10);
         assert_eq!(
             root.leaves()
-                .any(|n| n.role() == RuleNodeRole::RecoveryError),
-            report.error.is_some()
+                .any(|n| n.element().kind.role() == RuleNodeRole::RecoveryError),
+            !report.errors.is_empty()
         );
     }
 }
@@ -4360,14 +4353,20 @@ fn ascii_caseless_literals_preserve_spelling_and_use_explicit_boundaries() {
         "rule word = i`return` ![A-Za-z_0-9] `-`? [0-9]\nrule raw raw = i`a | π`\nrule exact = `if`",
     ));
     let input = "  ReTuRn-1";
-    let root = interpret_region_lossless(&g, "word", input, 9)
-        .unwrap()
-        .root;
+    let syntax = g
+        .parser()
+        .parse_syntax("word", input, 9)
+        .into_result()
+        .unwrap();
+    let root = syntax.root();
     let keyword = root
         .leaves()
-        .find(|n| n.literal() == Some("return"))
+        .find(|n| n.element().kind.literal() == Some("return"))
         .unwrap();
-    assert_eq!((keyword.text, keyword.span), ("ReTuRn", Span::new(11, 17)));
+    assert_eq!(
+        (keyword.text(), keyword.span()),
+        ("ReTuRn", Span::new(11, 17))
+    );
     assert!(interpret_region_compiled(&g, "word", "return1", 0).is_err());
     assert!(interpret_region_compiled(&g, "raw", "A | π", 0).is_ok());
     for text in [" A | π", "a | Π", "a | 🌲"] {
@@ -4380,7 +4379,11 @@ fn ascii_caseless_literals_preserve_spelling_and_use_explicit_boundaries() {
 fn region_replay_preserves_ordered_expectations_and_offsets() {
     let rules = parse_grammar_source("rule value = `a` `b` | `a` `c` | `x`");
     let g = CompiledGrammar::compile(rules);
-    let error = interpret_region_lossless(&g, "value", "a d", 90).unwrap_err();
+    let error = g
+        .parser()
+        .parse_syntax("value", "a d", 90)
+        .into_result()
+        .unwrap_err();
     assert_eq!(error.span, Span::new(92, 93));
     assert_eq!(
         error.expected,
@@ -4397,9 +4400,12 @@ fn event_output_matches_the_tree_without_emitting_speculation() {
         "rule trivia raw = [ ]+ #space | [!] #comment\nrule root = child `x` | part:child empty #chosen\nrule child = i`cat`\nrule empty = ![0-9]",
     ));
     let source = "! CaT !";
-    let tree = interpret_region_lossless(&g, "root", source, 30)
-        .unwrap()
-        .root;
+    let syntax = g
+        .parser()
+        .parse_syntax("root", source, 30)
+        .into_result()
+        .unwrap();
+    let tree = syntax.root();
     let mut nodes = tree.walk();
     let mut depth = 0;
     let mut output = alloc::string::String::new();
@@ -4419,25 +4425,18 @@ fn event_output_matches_the_tree_without_emitting_speculation() {
                 return;
             }
         };
-        let n = nodes.next().unwrap();
-        assert_eq!(
-            item,
-            SyntaxElement {
-                kind: n.kind,
-                origin: match n.kind {
-                    RuleNodeKind::Trivia { rule: Some(name) } => g
-                        .alternative_ids(g.rule_id(name).unwrap())
-                        .nth(usize::from(n.text == "!")),
-                    _ => n.name().and_then(|name| g
-                        .alternative_ids(g.rule_id(name).unwrap())
-                        .nth(usize::from(name == "root"))),
-                },
-                span: n.span,
-                text: n.text,
-                alternative_name: n.alternative_name,
-                binding_name: n.binding_name
-            }
-        );
+        let n = nodes.next().unwrap().element();
+        assert_eq!(item, n);
+        let expected = match n.kind {
+            RuleNodeKind::Trivia { rule: Some(name) } => g
+                .alternative_ids(g.rule_id(name).unwrap())
+                .nth(usize::from(n.text == "!")),
+            _ => n.kind.name().and_then(|name| {
+                g.alternative_ids(g.rule_id(name).unwrap())
+                    .nth(usize::from(name == "root"))
+            }),
+        };
+        assert_eq!(item.origin, expected);
     })
     .unwrap();
     assert_eq!(depth, 0);
@@ -4456,20 +4455,20 @@ fn recovery_diagnoses_only_winning_fallbacks_and_preserves_surrounding_trivia() 
         "rule root = (bad `!` | group)*\nrule group = `(` (item | bad)* `)`\nrule item = [a-z] `;`\nrule bad @recover=item = [^;)]+ `;`",
     ));
     let text = " (a; π; b;) (1; c;) ?";
-    let report = inspect_region_lossless(&g, "root", text, 73).with_recovery(&g);
-    let root = report.root.unwrap();
+    let report = g.parser().parse_recovering("root", text, 73);
+    let root = report.root();
     assert_eq!(
         root.leaves()
-            .map(|n| n.text)
+            .map(|n| n.text())
             .collect::<alloc::string::String>(),
         text
     );
-    assert_eq!(root.find_rules("item").len(), 3);
+    assert_eq!(root.walk().filter(|n| n.is_rule("item")).count(), 3);
     assert_eq!(report.errors.len(), 3);
     let skipped = root
         .walk()
-        .filter(|n| n.kind == RuleNodeKind::RecoveryError)
-        .map(|n| n.text)
+        .filter(|n| n.element().kind == RuleNodeKind::RecoveryError)
+        .map(|n| n.text())
         .collect::<Vec<_>>();
     assert_eq!(skipped, ["π;", "1;", "?"]);
     assert_eq!(report.errors[0].span.start, 73 + text.find('π').unwrap());
@@ -4502,17 +4501,27 @@ fn named_tokens_keep_spans_actions_bindings_and_surrounding_trivia() {
          rule trivia raw = [_]+ #space",
     ));
     let text = "__abc_";
-    let parsed = interpret_region_lossless(&g, "root", text, 10).unwrap();
-    let root = parsed.root.find_rule("root").unwrap();
+    let parsed = g
+        .parser()
+        .parse_syntax("root", text, 10)
+        .into_result()
+        .unwrap();
+    let root = parsed.root().find_rule("root").unwrap();
     let word = root
         .captures(root.action(&g).unwrap(), "value")
         .unwrap()
         .next()
         .unwrap();
-    assert_eq!(word.span, Span::new(12, 15));
+    assert_eq!(word.span(), Span::new(12, 15));
     assert_eq!(word.action(&g).unwrap().name, "read");
-    assert!(word.is_rule("word") && word.children.is_empty());
-    let owned = parsed.root.to_owned_tree();
+    assert!(word.is_rule("word") && word.children().next().is_none());
+    let owned = g
+        .parser()
+        .parse("root", text, 10)
+        .into_result()
+        .unwrap()
+        .root
+        .to_owned_tree();
     let copy = owned.walk().find(|n| n.is_rule("word")).unwrap();
     assert!(matches!(copy.kind, OwnedRuleNodeKind::Token { .. }));
     assert_eq!(copy.action(&g), word.action(&g));
@@ -4526,8 +4535,9 @@ fn named_tokens_keep_spans_actions_bindings_and_surrounding_trivia() {
     assert_eq!(
         leaves,
         parsed
-            .root
+            .root()
             .leaves()
+            .map(|n| n.element())
             .map(|n| (n.kind, n.span, n.text, n.binding_name))
             .collect::<Vec<_>>()
     );
@@ -4605,10 +4615,14 @@ fn token_alternatives_do_not_hide_memoized_helpers_from_later_calls() {
          rule wrapped token = helper
          rule helper raw = [a] [b]",
     ));
-    let parsed = interpret_region_lossless(&g, "root", "aby", 0).unwrap();
-    let helper = parsed.root.find_rule("helper").unwrap();
-    assert_eq!(helper.children.len(), 2);
-    assert_eq!(helper.text, "ab");
+    let parsed = g
+        .parser()
+        .parse_syntax("root", "aby", 0)
+        .into_result()
+        .unwrap();
+    let helper = parsed.root().find_rule("helper").unwrap();
+    assert_eq!(helper.children().count(), 2);
+    assert_eq!(helper.text(), "ab");
 }
 
 #[test]
@@ -4648,9 +4662,13 @@ fn token_applications_preserve_grammar_arguments_and_diagnostics() {
         "rule root = run<[a]> run<[b]>
          rule run<part> token = part+",
     ));
-    let parsed = interpret_region_lossless(&g, "root", "aaabb", 0).unwrap();
+    let parsed = g
+        .parser()
+        .parse_syntax("root", "aaabb", 0)
+        .into_result()
+        .unwrap();
     assert_eq!(
-        parsed.root.leaves().map(|n| n.text).collect::<Vec<_>>(),
+        parsed.root().leaves().map(|n| n.text()).collect::<Vec<_>>(),
         ["aaa", "bb"]
     );
     assert_eq!(
@@ -4721,10 +4739,15 @@ fn first_sets_allow_nullable_unicode_and_trivia_switches() {
     );
     let g = CompiledGrammar::compile(rules.clone());
     for text in ["__AbC!", "__é", "_4", "", "!", "___"] {
-        let tree = interpret_region_lossless(&g, "root", text, 7).unwrap().root;
+        let syntax = g
+            .parser()
+            .parse_syntax("root", text, 7)
+            .into_result()
+            .unwrap();
+        let tree = syntax.root();
         assert_eq!(
             tree.leaves()
-                .map(|leaf| leaf.text)
+                .map(|leaf| leaf.text())
                 .collect::<alloc::string::String>(),
             text
         );
