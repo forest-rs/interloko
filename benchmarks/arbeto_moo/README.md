@@ -29,11 +29,16 @@ These bytes measure allocation traffic, not peak or retained memory.
 The uninstrumented build warms each case and reports the median and range
 of seven full-corpus passes. Compare runs on the same machine.
 
-The events and Rowan comparisons run twice. The first row creates a parser
+The RuleNode, syntax, events and Rowan comparisons run twice. The first row creates a parser
 per verb. The reused row creates a parser per corpus pass, including initial
 growth and final destruction in the measurement. Each verb starts with
 empty memo tables. The runner checks equality of the fresh and reused Rowan
 trees before timing.
+
+The syntax row builds Arbeto's flat lossless tree. Before timing, the runner
+relocates a cursor over each tree and checks every kind, span, spelling,
+binding and alternative against the recursive RuleNode tree. Both borrow
+the input and retain trivia. The indexed AST row includes semantic lowering.
 
 The events row consumes every element without retaining a tree. The Arbeto
 Rowan adapter instead feeds the same events to a green tree builder. It gives

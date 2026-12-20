@@ -84,6 +84,37 @@ impl<'a, 'g> Parser<'a, 'g> {
         lossless::inspect(&mut self.start(source, source_offset), root_rule)
     }
 
+    /// Parses an immutable, indexed [`SyntaxTree`](crate::SyntaxTree).
+    ///
+    /// To migrate a reader from [`Self::parse_lossless`], use `tree.root()`
+    /// for the region, `cursor.children()` for its children and
+    /// `cursor.element()` for text, spans and metadata. Check `tree.error`
+    /// before relying on a complete match. Both APIs preserve damaged input.
+    ///
+    /// ```
+    /// use arbeto::{CompiledGrammar, Span, parse_grammar_source};
+    ///
+    /// let grammar = CompiledGrammar::compile(parse_grammar_source(
+    ///     "rule name token = [a-z]+",
+    /// ));
+    /// let tree = grammar.parser().parse_syntax("name", "oak ", 5);
+    /// assert!(tree.error.is_none());
+    /// let name = tree.root().children().next().unwrap().element();
+    /// assert_eq!(name.text, "oak");
+    /// assert_eq!(name.span, Span::new(5, 8));
+    /// let moved = tree.root_at(20).unwrap();
+    /// assert_eq!(moved.element().span, Span::new(20, 24));
+    /// ```
+    #[must_use]
+    pub fn parse_syntax<'s>(
+        &mut self,
+        root_rule: &'g str,
+        source: &'s str,
+        source_offset: usize,
+    ) -> super::SyntaxTree<'g, 's> {
+        super::syntax::parse(&mut self.start(source, source_offset), root_rule)
+    }
+
     /// Visits a successful region without materializing a tree. No events
     /// are emitted on parse failure. See [`crate::visit_region_lossless`].
     pub fn visit_lossless<'s>(

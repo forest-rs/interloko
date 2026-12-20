@@ -7,9 +7,11 @@
 mod events;
 mod lossless;
 mod parser;
+mod syntax;
 pub use events::{SyntaxElement, SyntaxEvent, visit_region_lossless};
 pub use lossless::{inspect_region_lossless, interpret_region_lossless};
 pub use parser::Parser;
+pub use syntax::{SyntaxCursor, SyntaxTree};
 
 use alloc::vec;
 use alloc::vec::Vec;

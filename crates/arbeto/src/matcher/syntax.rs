@@ -1,0 +1,184 @@
+//! Retain a region in preorder. Child widths partition the parent's text,
+//! and subtree lengths let a cursor skip descendants in constant time.
+
+use alloc::vec::Vec;
+
+use super::{ParseContext, SyntaxElement, SyntaxEvent, events, match_region};
+use crate::{ParseError, ParseMetrics, RuleNodeKind, Span};
+
+#[derive(Debug)]
+struct Entry<'g> {
+    kind: RuleNodeKind<'g>,
+    alternative_name: Option<&'g str>,
+    binding_name: Option<&'g str>,
+    width: usize,
+    // During construction this is the previous open branch's index.
+    // Finish replaces it with the number of entries including this one.
+    subtree_len: usize,
+}
+
+/// A lossless region stored in one flat buffer, including any unparsed bytes.
+///
+/// Create with [`Parser::parse_syntax`](crate::Parser::parse_syntax). The tree
+/// borrows grammar names and source text and can outlive the parser. A failed
+/// parse still has a region root and a [`RuleNodeKind::RecoveryError`] leaf.
+#[derive(Debug)]
+pub struct SyntaxTree<'g, 's> {
+    entries: Vec<Entry<'g>>,
+    source: &'s str,
+    offset: usize,
+    /// Complete-region error in the original source coordinates, if any.
+    pub error: Option<ParseError<'g>>,
+    /// Work performed while matching and restoring trivia.
+    pub metrics: ParseMetrics,
+}
+
+impl<'g, 's> SyntaxTree<'g, 's> {
+    /// Visits the region at the source offset supplied to the parser.
+    #[must_use]
+    pub fn root(&self) -> SyntaxCursor<'_, 'g, 's> {
+        SyntaxCursor {
+            entries: &self.entries,
+            text: self.source,
+            offset: self.offset,
+        }
+    }
+
+    /// Views this region at a different byte offset without rewriting the tree.
+    /// Returns `None` if its end would overflow. Only cursor spans move.
+    /// [`Self::error`] retains its original coordinates.
+    #[must_use]
+    pub fn root_at(&self, offset: usize) -> Option<SyntaxCursor<'_, 'g, 's>> {
+        offset.checked_add(self.source.len())?;
+        Some(SyntaxCursor {
+            offset,
+            ..self.root()
+        })
+    }
+}
+
+/// A borrowed subtree of a [`SyntaxTree`]. Copying a cursor copies no nodes.
+#[derive(Clone, Copy)]
+pub struct SyntaxCursor<'a, 'g, 's> {
+    entries: &'a [Entry<'g>],
+    text: &'s str,
+    offset: usize,
+}
+
+impl<'a, 'g, 's> SyntaxCursor<'a, 'g, 's> {
+    /// Returns the kind, spelling, absolute span, binding and alternative label.
+    #[must_use]
+    pub fn element(self) -> SyntaxElement<'g, 's> {
+        let entry = &self.entries[0];
+        SyntaxElement {
+            kind: entry.kind,
+            text: self.text,
+            span: Span::new(self.offset, self.offset + self.text.len()),
+            alternative_name: entry.alternative_name,
+            binding_name: entry.binding_name,
+        }
+    }
+
+    /// Iterates immediate children in source order, including trivia and
+    /// zero-width matches. Skipping a subtree visits none of its descendants.
+    pub fn children(self) -> impl Iterator<Item = Self> {
+        let mut entries = &self.entries[1..];
+        let mut text = self.text;
+        let mut offset = self.offset;
+        core::iter::from_fn(move || {
+            let first = entries.first()?;
+            let (child, rest) = entries.split_at(first.subtree_len);
+            let (spelling, remaining) = text.split_at(first.width);
+            let cursor = Self {
+                entries: child,
+                text: spelling,
+                offset,
+            };
+            entries = rest;
+            text = remaining;
+            offset += first.width;
+            Some(cursor)
+        })
+    }
+}
+
+pub(super) fn parse<'g, 's>(
+    context: &mut ParseContext<'_, 'g, 's>,
+    rule: &'g str,
+) -> SyntaxTree<'g, 's> {
+    let (root, error) = match_region(context, rule);
+    let mut entries = Vec::<Entry>::new();
+    let mut open = usize::MAX;
+    events::emit_region(context, root, error.as_ref(), |event, _| match event {
+        SyntaxEvent::Start(element) | SyntaxEvent::Token(element) => {
+            let subtree_len = if matches!(event, SyntaxEvent::Start(_)) {
+                core::mem::replace(&mut open, entries.len())
+            } else {
+                1
+            };
+            entries.push(Entry {
+                kind: element.kind,
+                alternative_name: element.alternative_name,
+                binding_name: element.binding_name,
+                width: element.text.len(),
+                subtree_len,
+            });
+        }
+        SyntaxEvent::Finish => {
+            let len = entries.len() - open;
+            open = core::mem::replace(&mut entries[open].subtree_len, len);
+        }
+    });
+    debug_assert_eq!(open, usize::MAX);
+    SyntaxTree {
+        entries,
+        source: context.source,
+        offset: context.source_offset,
+        error,
+        metrics: context.finish_metrics(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CompiledGrammar, RuleNode, parse_grammar_source};
+
+    fn compare(actual: SyntaxCursor<'_, '_, '_>, expected: &RuleNode<'_, '_>) {
+        let e = actual.element();
+        assert_eq!(e.kind, expected.kind);
+        assert_eq!(e.binding_name, expected.binding_name);
+        assert_eq!(e.alternative_name, expected.alternative_name);
+        assert_eq!(e.span, expected.span);
+        assert_eq!(e.text, expected.text);
+        let mut children = actual.children();
+        for child in &expected.children {
+            compare(children.next().unwrap(), child);
+        }
+        assert!(children.next().is_none());
+    }
+
+    #[test]
+    fn relocation_preserves_trivia_empty_siblings_and_damaged_regions() {
+        let g = CompiledGrammar::compile(parse_grammar_source(
+            "rule trivia raw = [ ]+ #space | [#] [a-z]+ #comment
+             rule pair = left:word empty right:word #both => emit()
+             rule word raw token = [λa]+
+             rule empty = [!]?",
+        ));
+        let mut parser = g.parser();
+        for text in [" λ #note a ", " λ a ?", " λ", "", " #only "] {
+            let tree = parser.parse_syntax("pair", text, 13);
+            assert_eq!(tree.error.is_none(), text == " λ #note a ", "{text:?}");
+            let original = parser.parse_lossless("pair", text, 13);
+            assert_eq!(tree.error, original.error);
+            assert_eq!(tree.metrics, original.metrics);
+            compare(tree.root(), original.root.as_ref().unwrap());
+            let moved = parser.parse_lossless("pair", text, 71);
+            parser.release_storage();
+            compare(tree.root_at(71).unwrap(), moved.root.as_ref().unwrap());
+            assert_eq!(tree.root().element().span.start, 13);
+            assert_eq!(tree.root_at(usize::MAX).is_some(), text.is_empty());
+        }
+    }
+}

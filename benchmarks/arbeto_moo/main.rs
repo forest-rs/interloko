@@ -118,6 +118,20 @@ impl TreeStats {
     }
 }
 
+fn check_syntax(cursor: arbeto::SyntaxCursor<'_, '_, '_>, node: &arbeto::RuleNode<'_, '_>) {
+    let element = cursor.element();
+    assert_eq!(element.kind, node.kind);
+    assert_eq!(element.span, node.span);
+    assert_eq!(element.text, node.text);
+    assert_eq!(element.binding_name, node.binding_name);
+    assert_eq!(element.alternative_name, node.alternative_name);
+    let mut children = cursor.children();
+    for child in &node.children {
+        check_syntax(children.next().unwrap(), child);
+    }
+    assert!(children.next().is_none());
+}
+
 fn main() {
     let file = std::fs::read_to_string(std::env::args_os().nth(1).unwrap()).unwrap();
     let grammar = fixture::grammar();
@@ -133,6 +147,9 @@ fn main() {
             .unwrap()
             .root;
         assert_eq!(tree.leaves().map(|n| n.text).collect::<String>(), source);
+        let syntax = parser.parse_syntax("verb", source, 19);
+        assert!(syntax.error.is_none(), "{address}");
+        check_syntax(syntax.root_at(0).unwrap(), &tree);
         let ast = ast::Ast::lower(tree.find_rule("verb").unwrap()).unwrap();
         assert_eq!(ast.ids().last(), Some(ast.root()));
         let ours = green(&mut parser, &rules, source);
@@ -167,8 +184,11 @@ fn main() {
     measure("mooR Rowan", &corpus, |s| {
         black_box(parse_to_cst(s));
     });
-    measure("Arbeto RuleNode", &corpus, |s| {
-        black_box(interpret_region_lossless(&grammar, "verb", s, 0).unwrap());
+    compare_storage("Arbeto RuleNode", &grammar, &corpus, |parser, s| {
+        black_box(parser.parse_lossless("verb", s, 0).into_result().unwrap());
+    });
+    compare_storage("Arbeto syntax", &grammar, &corpus, |parser, s| {
+        black_box(parser.parse_syntax("verb", s, 0));
     });
     compare_storage("Arbeto events", &grammar, &corpus, |parser, s| {
         parser

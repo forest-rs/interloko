@@ -28,8 +28,8 @@ pub use grammar::{
     TriviaPolicy,
 };
 pub use matcher::{
-    Parser, SyntaxElement, SyntaxEvent, inspect_region, inspect_region_compiled,
-    inspect_region_lossless, interpret_region, interpret_region_compiled,
+    Parser, SyntaxCursor, SyntaxElement, SyntaxEvent, SyntaxTree, inspect_region,
+    inspect_region_compiled, inspect_region_lossless, interpret_region, interpret_region_compiled,
     interpret_region_lossless, interpret_region_recovering, interpret_rule_error,
     interpret_rule_error_compiled, visit_region_lossless,
 };
