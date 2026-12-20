@@ -4454,6 +4454,30 @@ mod tests {
     }
 
     #[test]
+    fn recover_bindings_inside_a_function_and_keep_later_definitions() {
+        let source = "define function first()\n let x = \";\" + ; let y = ; let z = 3; z end;\n\
+                      define function last() 4 end;";
+        let report = parse_file(SourceFileId::from_path("recover.loko"), source);
+        let tree = report.frontend_parse.parse_tree.as_ref().unwrap();
+        assert_eq!(report.syntax.root.child_nodes(CstKind::Function).count(), 2);
+        let damage = tree
+            .walk()
+            .filter(|n| n.role() == arbeto::RuleNodeRole::RecoveryError)
+            .map(|n| n.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(damage, ["let x = \";\" + ;", "let y = ;"]);
+        assert!(
+            tree.walk()
+                .any(|n| n.is_rule("let-statement") && n.text == "let z = 3;")
+        );
+        assert_eq!(report.syntax.diagnostics.len(), 2);
+        assert_eq!(
+            report.syntax.diagnostics[1].span.start,
+            source.find("; let z").unwrap()
+        );
+    }
+
+    #[test]
     fn parse_recovery_skips_broken_middle_and_keeps_later_forms() {
         // The middle line is not a definition. Recovery should keep
         // both surrounding functions in the CST and parse tree while
