@@ -4424,6 +4424,14 @@ fn event_output_matches_the_tree_without_emitting_speculation() {
             item,
             SyntaxElement {
                 kind: n.kind,
+                origin: match n.kind {
+                    RuleNodeKind::Trivia { rule: Some(name) } => g
+                        .alternative_ids(g.rule_id(name).unwrap())
+                        .nth(usize::from(n.text == "!")),
+                    _ => n.name().and_then(|name| g
+                        .alternative_ids(g.rule_id(name).unwrap())
+                        .nth(usize::from(name == "root"))),
+                },
                 span: n.span,
                 text: n.text,
                 alternative_name: n.alternative_name,

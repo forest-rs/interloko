@@ -1,7 +1,7 @@
 //! Emit only the winning derivation. The consumer owns the output format.
 
 use super::{ChildLink, NodeId, ParseContext, match_region};
-use crate::{CompiledGrammar, ParseError, ParseMetrics, RuleNodeKind, Span};
+use crate::{AlternativeId, CompiledGrammar, ParseError, ParseMetrics, RuleNodeKind, Span};
 
 /// Metadata shared by branch starts and tokens. Text borrows the input,
 /// while names and literal spellings borrow the grammar.
@@ -13,6 +13,11 @@ pub struct SyntaxElement<'g, 's> {
     pub span: Span,
     /// Exact input spelling, including interior trivia for a branch.
     pub text: &'s str,
+    /// Authored top-level branch for a retained rule, token or custom trivia.
+    /// Resolve with [`CompiledGrammar::declaration`] on the same grammar stack.
+    /// Synthetic wrappers, unparsed bytes and anonymous terminals have no origin.
+    /// This is independent of the optional label and any semantic action.
+    pub origin: Option<AlternativeId>,
     /// Label of the winning alternative.
     pub alternative_name: Option<&'g str>,
     /// Binding on the incoming edge, if any.
@@ -81,6 +86,7 @@ pub(super) fn emit_region<'g, 's>(
             span: Span::new(start, end),
             text: source,
             alternative_name: None,
+            origin: None,
             binding_name: None,
         }),
         1,
@@ -111,6 +117,7 @@ pub(super) fn emit_region<'g, 's>(
                 span: Span::new(suffix, end),
                 text: &source[suffix - start..],
                 alternative_name: None,
+                origin: None,
                 binding_name: None,
             }),
             0,
@@ -137,6 +144,7 @@ impl<'g, 's> ParseContext<'_, 'g, 's> {
             span,
             text: &self.source[node.start..node.end],
             alternative_name: node.alternative_name,
+            origin: node.origin,
             binding_name: link.binding,
         };
         self.trivia_between(cursor, span.start, |t| emit(SyntaxEvent::Token(t), 0));

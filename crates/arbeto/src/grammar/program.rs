@@ -65,8 +65,8 @@ struct Pool<'a, 'g> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Op<'g> {
-    /// Select the lexical scope and action of an edited alternative.
-    Branch(Origin),
+    /// Select the lexical scope of an edited alternative.
+    Branch(u32),
     /// Publish the label of a successful branch to the enclosing rule.
     Label(&'g str),
     /// Bind children emitted since the matching checkpoint.
@@ -89,7 +89,10 @@ pub(crate) enum Op<'g> {
     Accept,
     Cut(CutTarget),
     /// Discard a successful alternative's checkpoint and jump past its siblings.
-    Commit(usize),
+    Commit {
+        end: usize,
+        branch: Option<usize>,
+    },
     /// Advance the checkpoint and retry the operand if it made progress.
     Repeat(usize),
     /// Restore a successful predicate's checkpoint. A negative test fails here.
@@ -175,7 +178,11 @@ impl<'g> Program<'g> {
             let rule = grammar.grammar.map_or(direct, |g| g.effective_body(direct));
             pool.params = &rule.params;
             let origins = grammar.origins(rule);
-            let expr = &rule.expression;
+            let mut expr = &rule.expression;
+            // A rule-wide transform does not introduce a branch of its own.
+            while let RuleExpression::Transform { input, .. } = expr {
+                expr = input;
+            }
             let start = program.code.len();
             if let RuleExpression::Choice(items) = expr {
                 program.lower_choice(grammar, items, &mut pool, true, Some((rule.name, origins)));
@@ -253,7 +260,7 @@ impl<'g> Program<'g> {
         items: &'a [RuleExpression<'g>],
         pool: &mut Pool<'a, 'g>,
         forward_label: bool,
-        edited: Option<(&str, &[Origin])>,
+        top_level: Option<(&str, &[Origin])>,
     ) {
         if items.is_empty() {
             self.code.push(Op::Fail);
@@ -268,11 +275,11 @@ impl<'g> Program<'g> {
             // Only the outer choice of an edited rule has origins. Every
             // retry selects its own author relative to the same rule owner.
             let params = pool.params;
-            let author = if let Some((name, origins)) = edited
+            let author = if let Some((name, origins)) = top_level
                 && let Some(&origin) = origins.get(index)
             {
-                self.code.push(Op::Branch(origin));
-                let author = grammar.author(origin);
+                self.code.push(Op::Branch(origin.depth));
+                let author = grammar.author(origin.depth);
                 pool.params = &author.rule(name).expect("branch declaration").params;
                 author
             } else {
@@ -290,14 +297,17 @@ impl<'g> Program<'g> {
             }
             pool.params = params;
             exits.push(self.code.len());
-            self.code.push(Op::Commit(0));
+            self.code.push(Op::Fail);
             if retry {
                 self.code[start] = Op::Try(Guard::Retry(self.code.len()));
             }
         }
         let end = self.code.len();
-        for exit in exits {
-            self.code[exit] = Op::Commit(end);
+        for (index, exit) in exits.into_iter().enumerate() {
+            self.code[exit] = Op::Commit {
+                end,
+                branch: top_level.map(|_| index),
+            };
         }
     }
 

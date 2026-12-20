@@ -1,7 +1,7 @@
 //! Compare public parse results without depending on arena IDs or work counters.
 
 use arbeto::{
-    CompiledGrammar, RuleNode, RuleNodeKind, Span, SyntaxElement, SyntaxEvent,
+    CompiledGrammar, RuleNode, RuleNodeKind, Span, SyntaxCursor, SyntaxEvent,
     inspect_region_compiled, inspect_region_lossless, interpret_region_lossless,
     parse_grammar_source_full, visit_region_lossless,
 };
@@ -16,19 +16,24 @@ fn grammar(base: &'static str, layers: &[&'static str]) -> CompiledGrammar<'stat
 
 // Walking in preorder alone misses a Finish emitted at the wrong depth.
 // Empty named rules still have a Start and a Finish.
-fn events<'g, 's>(node: &RuleNode<'g, 's>, out: &mut Vec<SyntaxEvent<'g, 's>>) {
-    let element = SyntaxElement {
-        kind: node.kind,
-        span: node.span,
-        text: node.text,
-        alternative_name: node.alternative_name,
-        binding_name: node.binding_name,
-    };
+fn events<'g, 's>(
+    node: &RuleNode<'g, 's>,
+    cursor: SyntaxCursor<'_, 'g, 's>,
+    out: &mut Vec<SyntaxEvent<'g, 's>>,
+) {
+    let element = cursor.element();
+    assert_eq!(element.kind, node.kind);
+    assert_eq!(element.text, node.text);
+    assert_eq!(element.span, node.span);
+    assert_eq!(element.binding_name, node.binding_name);
+    assert_eq!(element.alternative_name, node.alternative_name);
     if matches!(node.kind, RuleNodeKind::Region | RuleNodeKind::Rule { .. }) {
         out.push(SyntaxEvent::Start(element));
+        let mut children = cursor.children();
         for child in &node.children {
-            events(child, out);
+            events(child, children.next().unwrap(), out);
         }
+        assert!(children.next().is_none());
         out.push(SyntaxEvent::Finish);
     } else {
         out.push(SyntaxEvent::Token(element));
@@ -68,7 +73,11 @@ fn check<'s>(
     } else {
         assert_eq!(&strict.unwrap().root, region);
         let mut expected = Vec::new();
-        events(region, &mut expected);
+        events(
+            region,
+            parser.parse_syntax(rule, input, offset).root(),
+            &mut expected,
+        );
         assert_eq!(actual, expected, "{rule} on {input:?}");
     }
     report

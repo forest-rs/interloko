@@ -26,7 +26,7 @@ use crate::grammar::program::{
     Application, Arm, Body, Call, CutTarget, Group, Guard, Op, Program, Terminal, match_input,
 };
 use crate::grammar::{
-    CompiledGrammar, DeclarationId, First, Origin, ResolvedRule, RuleLookup, RuleShape,
+    AlternativeId, CompiledGrammar, DeclarationId, First, ResolvedRule, RuleLookup, RuleShape,
     SourceAuthoredRule, TriviaMode, TriviaPolicy,
 };
 use crate::tree::{Parse, ParseMetrics, ParseReport, RecoveryReport, RuleNode, RuleNodeKind};
@@ -38,7 +38,7 @@ use crate::tree::{Parse, ParseMetrics, ParseReport, RecoveryReport, RuleNode, Ru
 /// pending length the caller observed before the call.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct ExpressionMatch<'g> {
-    action_layer: Option<NonZeroU32>,
+    branch: usize,
     alternative_name: Option<&'g str>,
     end: usize,
     /// Set when a [`RuleExpression::Cut`] inside this match has committed.
@@ -51,7 +51,7 @@ impl ExpressionMatch<'_> {
     fn at(end: usize) -> Self {
         Self {
             end,
-            action_layer: None,
+            branch: 0,
             committed: false,
             alternative_name: None,
         }
@@ -74,6 +74,7 @@ type NodeId = usize;
 struct MatchNode<'g> {
     /// Inline groups with multiple children share a run of links on memo hits.
     inline: bool,
+    origin: Option<AlternativeId>,
     alternative_name: Option<&'g str>,
     kind: RuleNodeKind<'g>,
     /// Region-relative matched byte range.
@@ -135,7 +136,7 @@ impl<'g> MatchArena<'g> {
         if self.in_token {
             return;
         }
-        let node = self.record(kind, start, end, 0..0, None);
+        let node = self.record(kind, start, end, 0..0, None, None);
         self.push_child(node);
     }
 
@@ -165,7 +166,7 @@ impl<'g> MatchArena<'g> {
     /// Returning an existing child also makes memo hits reuse its node ID.
     fn finish(
         &mut self,
-        rule: &SourceAuthoredRule<'g>,
+        target: &ResolvedRule<'_, 'g>,
         shape: RuleShape,
         start: usize,
         from: usize,
@@ -174,9 +175,11 @@ impl<'g> MatchArena<'g> {
         let ExpressionMatch {
             end,
             alternative_name,
-            action_layer,
+            branch,
             ..
         } = matched;
+        let rule = target.rule;
+        let (origin, action_layer) = target.branch(branch);
         let name = rule.name;
         if shape == RuleShape::Token {
             self.pending.truncate(from);
@@ -186,6 +189,7 @@ impl<'g> MatchArena<'g> {
                 end,
                 0..0,
                 alternative_name,
+                Some(origin),
             );
         }
         let elide = shape != RuleShape::Node
@@ -209,6 +213,7 @@ impl<'g> MatchArena<'g> {
             end,
             children,
             alternative_name,
+            Some(origin),
         );
         self.nodes[node].inline = elide && shape == RuleShape::Inline;
         node
@@ -233,10 +238,12 @@ impl<'g> MatchArena<'g> {
         end: usize,
         children: Range<usize>,
         alternative_name: Option<&'g str>,
+        origin: Option<AlternativeId>,
     ) -> NodeId {
         let id = self.nodes.len();
         self.nodes.push(MatchNode {
             inline: false,
+            origin,
             alternative_name,
             kind,
             start,
@@ -1178,15 +1185,9 @@ fn interpret_rule_definition<'g>(
         context.skip_trivia(position)
     };
     if let Some(group) = &definition.growth {
-        let node = grow_choice(
-            context,
-            env,
-            (rule, shape, lookup.action_layer(rule)),
-            start,
-            raw,
-            group,
-            lookup.origins(rule),
-        )?;
+        // A label around the whole choice makes it one authored branch.
+        let outer = group.label.map(|_| 0);
+        let node = grow_choice(context, env, (&target, shape), start, raw, group, outer)?;
         // Exclusions apply to the complete rule, after all groups have grown.
         if rule
             .excluded_text
@@ -1198,8 +1199,7 @@ fn interpret_rule_definition<'g>(
         return Ok(node);
     }
     let children_from = context.arena.pending.len();
-    let mut matched = execute_body(context, env, &definition.body, start, raw)?;
-    matched.action_layer = matched.action_layer.or_else(|| lookup.action_layer(rule));
+    let matched = execute_body(context, env, &definition.body, start, raw)?;
     let end = matched.end;
     if rule
         .excluded_text
@@ -1211,7 +1211,7 @@ fn interpret_rule_definition<'g>(
     }
     Ok(context
         .arena
-        .finish(rule, shape, start, children_from, matched))
+        .finish(&target, shape, start, children_from, matched))
 }
 
 struct Checkpoint {
@@ -1264,7 +1264,7 @@ fn execute_body<'g>(
     } = env;
     let mut committed = false;
     let mut author = owner;
-    let mut action_layer = None;
+    let mut branch = 0;
     let mut alternative_name = None;
     let depth = context.checkpoints.len();
     let from = context.arena.pending.len();
@@ -1278,9 +1278,8 @@ fn execute_body<'g>(
                 let (terminal, ascii) = program.terminal(i);
                 match_terminal(context, terminal, ascii, pos, raw).map(|m| m.end)
             }
-            Op::Branch(origin) => {
-                author = owner.author(origin);
-                action_layer = origin.action_layer;
+            Op::Branch(depth) => {
+                author = owner.author(depth);
                 continue;
             }
             Op::Missing(name) => Err(context.missing_rule(name, pos)),
@@ -1370,12 +1369,18 @@ fn execute_body<'g>(
                 commit(&mut context.checkpoints[depth..], target, &mut committed);
                 continue;
             }
-            Op::Commit(dest) => {
+            Op::Commit {
+                end,
+                branch: selected,
+            } => {
+                if let Some(index) = selected {
+                    branch = index;
+                }
                 if context.collect_expected {
                     context.choices.pop().unwrap();
                 }
                 context.checkpoints.pop().unwrap();
-                pc = dest;
+                pc = end;
                 continue;
             }
             Op::Repeat(dest) => {
@@ -1423,7 +1428,7 @@ fn execute_body<'g>(
     }
     debug_assert_eq!(depth, context.checkpoints.len());
     Ok(ExpressionMatch {
-        action_layer,
+        branch,
         alternative_name,
         committed,
         end: pos,
@@ -1499,17 +1504,23 @@ fn execute_call<'g>(
 fn grow_choice<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     env: Environment<'_, 'g>,
-    (rule, shape, action_layer): (&SourceAuthoredRule<'g>, RuleShape, Option<NonZeroU32>),
+    (target, shape): (&ResolvedRule<'_, 'g>, RuleShape),
     start: usize,
     raw: bool,
     group: &Group<'g>,
-    origins: &[Origin],
+    outer: Option<usize>,
 ) -> Result<NodeId, ParseFailure<'g>> {
-    let name = rule.name;
+    // Nested groups can grow independently, but all of their nodes belong
+    // to the same top-level branch in the original declaration.
+    let name = target.rule.name;
+    let origins: &[crate::grammar::Origin] = if outer.is_some() {
+        &[]
+    } else {
+        env.owner.origins(target.rule)
+    };
     let alternatives = &group.arms;
     let label = group.label;
     let children_from = context.arena.pending.len();
-    let action_at = |index: usize| origins.get(index).map_or(action_layer, |o| o.action_layer);
     let mut accumulated = None;
     let mut seed = None;
     for (index, alt) in alternatives.iter().enumerate() {
@@ -1522,20 +1533,20 @@ fn grow_choice<'g>(
             Arm::Nested(inner) => grow_choice(
                 context,
                 branch,
-                (rule, shape, action_at(index)),
+                (target, shape),
                 start,
                 raw,
                 inner,
-                &[],
+                Some(outer.unwrap_or(index)),
             ),
             Arm::Seed(body) => execute_body(context, branch, body, start, raw).map(|matched| {
                 context.arena.finish(
-                    rule,
+                    target,
                     shape,
                     start,
                     children_from,
                     ExpressionMatch {
-                        action_layer: action_at(index),
+                        branch: outer.unwrap_or(index),
                         alternative_name: label.or(matched.alternative_name),
                         ..matched
                     },
@@ -1583,12 +1594,12 @@ fn grow_choice<'g>(
                 Ok(matched) if matched.end > current_end => {
                     current_end = matched.end;
                     current_node = context.arena.finish(
-                        rule,
+                        target,
                         shape,
                         start,
                         children_from,
                         ExpressionMatch {
-                            action_layer: action_at(index),
+                            branch: outer.unwrap_or(index),
                             alternative_name: label.or(*tail_label),
                             ..matched
                         },
@@ -1765,10 +1776,7 @@ fn apply<'g>(
         program,
         bindings: Some(&frame),
     };
-    let result = execute_body(context, env, &definition.body, start, raw).map(|mut matched| {
-        matched.action_layer = matched.action_layer.or_else(|| active.action_layer(target));
-        matched
-    });
+    let result = execute_body(context, env, &definition.body, start, raw);
     context.arena.in_token = outer_token;
     context.lookahead_depth -= usize::from(raw);
     // Plain applications splice their children unless metadata needs a node.
@@ -1783,13 +1791,13 @@ fn apply<'g>(
         }
         Ok(matched) => {
             if matched.alternative_name.is_some()
-                || matched.action_layer.is_some()
+                || resolved.branch(matched.branch).1.is_some()
                 || matches!(target.shape, RuleShape::Token | RuleShape::Collapse)
             {
                 let node =
                     context
                         .arena
-                        .finish(target, target.shape, start, children_from, matched);
+                        .finish(&resolved, target.shape, start, children_from, matched);
                 context.arena.push_child(node);
             }
             Ok(matched.end)

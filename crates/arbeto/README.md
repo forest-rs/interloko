@@ -476,6 +476,25 @@ assert!(interpret_region_compiled(&compiled, "pair", "// nope\nalpha: beta", 0).
 
 ### Lossless syntax trees
 
+[`Parser::parse_syntax`] retains the region in one indexed tree. Each
+retained rule, token and grammar-defined trivia match carries its
+[`SyntaxElement::origin`], even on an unlabeled branch without an action.
+Resolve that ID against the same grammar stack. For code constructing
+`SyntaxElement` values directly, supply `origin: None` for synthetic elements.
+
+```rust
+use arbeto::{CompiledGrammar, parse_grammar_source};
+
+let grammar = CompiledGrammar::compile(parse_grammar_source(
+    "rule name token = [a-z]+ | [0-9]+",
+));
+let tree = grammar.parser().parse_syntax("name", "42", 0);
+let token = tree.root().children().next().unwrap().element();
+let branch = token.origin.unwrap();
+assert_eq!(branch.index, 1);
+assert_eq!(grammar.declaration(branch.declaration).unwrap().name, "name");
+```
+
 Hosts that own a syntax tree can call [`visit_region_lossless`] instead of
 building a [`RuleNode`] first. This is an additive API. Existing callers can
 keep their tree and traversal code. A builder receives balanced start and

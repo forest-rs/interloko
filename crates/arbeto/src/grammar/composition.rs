@@ -5,7 +5,8 @@ use core::num::NonZeroU32;
 use opinionated::{ListEdit, ListItemEffect, ListOp};
 
 use super::{
-    CompiledGrammar, NamedAlternative, RuleDefinitionKind, RuleExpression, SourceAuthoredRule,
+    AlternativeId, CompiledGrammar, DeclarationId, NamedAlternative, RuleDefinitionKind,
+    RuleExpression, SourceAuthoredRule,
 };
 use crate::error::GrammarSourceDiagnosticCode as Code;
 
@@ -52,9 +53,9 @@ pub enum AlternativeChangeKind {
 /// identical bodies. Depth is relative to the layer applying the last edit.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct Origin {
-    pub(super) depth: u32,
+    pub(crate) depth: u32,
     pub(crate) action_layer: Option<NonZeroU32>,
-    pub(super) index: usize,
+    pub(crate) id: AlternativeId,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -142,6 +143,7 @@ impl<'g> CompiledGrammar<'g> {
         &self,
         authored: &SourceAuthoredRule<'g>,
         slot: super::RuleSlot<'g>,
+        declaration: DeclarationId,
         layer: NonZeroU32,
     ) -> Edit<'g> {
         let (inherited, parent) = self.resolve_slot(slot);
@@ -158,13 +160,16 @@ impl<'g> CompiledGrammar<'g> {
         // origin. Write the prefix directly, without a temporary list.
         origins.extend((0..added).map(|index| Origin {
             depth: 0,
-            index,
+            id: AlternativeId { declaration, index },
             action_layer: authored.action.as_ref().map(|_| layer),
         }));
         origins.extend((0..inherited_count).map(|index| {
             let mut origin = old.get(index).copied().unwrap_or(Origin {
                 depth: 0,
-                index,
+                id: AlternativeId {
+                    declaration: DeclarationId(parent.first_id + slot.index),
+                    index,
+                },
                 action_layer: inherited.action.as_ref().map(|_| parent.layer),
             });
             origin.depth += slot.depth + 1;
@@ -186,7 +191,7 @@ impl<'g> CompiledGrammar<'g> {
                         .and_then(|grammar| grammar.direct_rule(authored.name))
                         .expect("branch source")
                 };
-                branch(&source.expression, origin.index)
+                branch(&source.expression, origin.id.index)
             })
             .collect();
         let mut effective = authored.effective_choice(branches);

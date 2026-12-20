@@ -89,11 +89,11 @@ impl<'g, 's> ParseContext<'_, 'g, 's> {
         let mut pos = start - self.source_offset;
         let limit = end - self.source_offset;
         while pos < limit {
-            let (next, rule, label) = match self.root_lookup.trivia_policy() {
+            let (next, rule, label, origin) = match self.root_lookup.trivia_policy() {
                 TriviaPolicy::Default => {
                     let (len, label) = super::default_trivia_piece(&self.source[pos..limit])
                         .expect("only default trivia can separate matched tokens");
-                    (pos + len, None, Some(label))
+                    (pos + len, None, Some(label), None)
                 }
                 TriviaPolicy::Rule(name) => {
                     // The skip loop already memoized each positive step in
@@ -114,7 +114,7 @@ impl<'g, 's> ParseContext<'_, 'g, 's> {
                         unreachable!("matched trivia")
                     };
                     let node = &self.arena.nodes[id];
-                    (node.end, Some(name), node.alternative_name)
+                    (node.end, Some(name), node.alternative_name, node.origin)
                 }
                 TriviaPolicy::None => unreachable!("trivia disabled"),
             };
@@ -125,6 +125,7 @@ impl<'g, 's> ParseContext<'_, 'g, 's> {
                 text: &self.source[pos..next],
                 binding_name: None,
                 alternative_name: label,
+                origin,
             });
             pos = next;
         }

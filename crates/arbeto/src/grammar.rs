@@ -720,6 +720,7 @@ impl<'g> CompiledGrammar<'g> {
 
     fn push_rules(&mut self, header: GrammarSourceHeader<'g>, rules: Declarations<'g>) {
         let parent = &*self;
+        let first_id = parent.first_id + parent.direct.len();
         let layer = parent.layer.checked_add(1).expect("grammar layer overflow");
         let trivia_policy = if rules.iter().any(|rule| rule.name == TRIVIA_RULE_NAME) {
             TriviaPolicy::Rule(TRIVIA_RULE_NAME)
@@ -749,7 +750,14 @@ impl<'g> CompiledGrammar<'g> {
                 let inherited = parent.slots[position];
                 &edits
                     .entry(rule.name)
-                    .or_insert_with(|| parent.compose_choice(rule, inherited, layer))
+                    .or_insert_with(|| {
+                        parent.compose_choice(
+                            rule,
+                            inherited,
+                            DeclarationId(first_id + index),
+                            layer,
+                        )
+                    })
                     .effective
             } else {
                 rule
@@ -758,7 +766,7 @@ impl<'g> CompiledGrammar<'g> {
         }
         let child = Self {
             layer,
-            first_id: parent.first_id + parent.direct.len(),
+            first_id,
             header,
             direct: rules,
             sorted_indices: sorted_indices(&slots),
@@ -1132,16 +1140,23 @@ impl<'g> CompiledGrammar<'g> {
                 .iter()
                 .enumerate()
                 .map(move |(position, branch)| {
-                    let (author, direct, index) = match origins.get(position) {
-                        Some(origin) => {
-                            let author = owner.ancestor(origin.depth).expect("branch owner");
-                            let source = author.rule_id(rule.name).expect("branch declaration");
-                            (author, author.slots[source.0].index, origin.index)
-                        }
-                        None => (owner, slot.index, position),
-                    };
-                    let declaration = DeclarationId(author.first_id + direct);
-                    (AlternativeId { declaration, index }, branch, author)
+                    if let Some(origin) = origins.get(position) {
+                        (
+                            origin.id,
+                            branch,
+                            owner.ancestor(origin.depth).expect("branch owner"),
+                        )
+                    } else {
+                        let declaration = DeclarationId(owner.first_id + slot.index);
+                        (
+                            AlternativeId {
+                                declaration,
+                                index: position,
+                            },
+                            branch,
+                            owner,
+                        )
+                    }
                 })
         })
     }
@@ -1428,6 +1443,20 @@ pub(crate) struct ResolvedRule<'a, 'g> {
 }
 
 impl<'a, 'g> ResolvedRule<'a, 'g> {
+    /// Resolve the winning position once, independently of labels or actions.
+    pub(crate) fn branch(&self, index: usize) -> (AlternativeId, Option<NonZeroU32>) {
+        match self.owner.origins(self.rule).get(index) {
+            Some(origin) => (origin.id, origin.action_layer),
+            None => (
+                AlternativeId {
+                    declaration: self.id,
+                    index,
+                },
+                self.owner.action_layer(self.rule),
+            ),
+        }
+    }
+
     pub(crate) fn program(&self) -> (&'a Program<'g>, &'a program::Definition<'g>) {
         let program = self.owner.program.expect("matching requires a program");
         let first = self.owner.grammar.map_or(0, |g| g.first_id);
@@ -1488,11 +1517,11 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
     pub(crate) fn branch(self, origins: &[Origin], index: usize) -> Self {
         origins
             .get(index)
-            .map_or(self, |&origin| self.author(origin))
+            .map_or(self, |&origin| self.author(origin.depth))
     }
 
-    pub(crate) fn author(self, origin: Origin) -> Self {
-        self.ancestor(origin.depth).expect("branch owner")
+    pub(crate) fn author(self, depth: u32) -> Self {
+        self.ancestor(depth).expect("branch owner")
     }
 
     pub(crate) fn parent(self) -> Option<RuleLookup<'a, 'g>> {

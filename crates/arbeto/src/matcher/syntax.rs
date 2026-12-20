@@ -9,6 +9,7 @@ use crate::{ParseError, ParseMetrics, RuleNodeKind, Span};
 #[derive(Debug)]
 struct Entry<'g> {
     kind: RuleNodeKind<'g>,
+    origin: Option<crate::AlternativeId>,
     alternative_name: Option<&'g str>,
     binding_name: Option<&'g str>,
     width: usize,
@@ -72,6 +73,7 @@ impl<'a, 'g, 's> SyntaxCursor<'a, 'g, 's> {
         let entry = &self.entries[0];
         SyntaxElement {
             kind: entry.kind,
+            origin: entry.origin,
             text: self.text,
             span: Span::new(self.offset, self.offset + self.text.len()),
             alternative_name: entry.alternative_name,
@@ -118,6 +120,7 @@ pub(super) fn parse<'g, 's>(
             };
             entries.push(Entry {
                 kind: element.kind,
+                origin: element.origin,
                 alternative_name: element.alternative_name,
                 binding_name: element.binding_name,
                 width: element.text.len(),
@@ -179,6 +182,80 @@ mod tests {
             compare(tree.root_at(71).unwrap(), moved.root.as_ref().unwrap());
             assert_eq!(tree.root().element().span.start, 13);
             assert_eq!(tree.root_at(usize::MAX).is_some(), text.is_empty());
+        }
+    }
+}
+
+#[cfg(test)]
+mod origins {
+    use crate::{CompiledGrammar, RuleNodeKind, parse_grammar_source, parse_grammar_source_full};
+    use alloc::vec::Vec;
+
+    #[test]
+    fn edited_tokens_retain_unlabeled_origins_after_backtracking_and_relocation() {
+        let g = CompiledGrammar::compose(
+            parse_grammar_source_full(
+                "grammar base
+                rule root = field:item
+                rule item token = `x` #remove | `y` | `z`
+                end",
+            ),
+            [
+                parse_grammar_source_full(
+                    "grammar middle extends base
+                rule item += `yy` | `a`
+                end",
+                ),
+                parse_grammar_source_full(
+                    "grammar leaf extends middle
+                rule item -= remove
+                end",
+                ),
+            ],
+        )
+        .unwrap();
+        let ids = g
+            .alternative_ids(g.rule_id("item").unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids.iter().map(|id| id.index).collect::<Vec<_>>(),
+            [0, 1, 1, 2]
+        );
+        assert_ne!(ids[1].declaration, ids[2].declaration);
+        for (text, expected) in ["yy", "a", "y", "z"].into_iter().zip(ids) {
+            let source = alloc::format!(" {text} ?");
+            let tree = g.parser().parse_syntax("root", &source, 12);
+            assert!(tree.error.is_some());
+            let mut children = tree.root_at(90).unwrap().children();
+            assert_eq!(children.next().unwrap().element().origin, None);
+            let token = children
+                .next()
+                .unwrap()
+                .children()
+                .next()
+                .unwrap()
+                .element();
+            assert_eq!(token.origin, Some(expected));
+            assert_eq!(token.binding_name, Some("field"));
+            assert_eq!(token.span.start, 91);
+            let error = children.last().unwrap().element();
+            assert_eq!(error.kind, RuleNodeKind::RecoveryError);
+            assert_eq!(error.origin, None);
+        }
+    }
+
+    #[test]
+    fn each_left_recursive_growth_step_retains_its_own_branch() {
+        let g = CompiledGrammar::compile(parse_grammar_source(
+            "rule expr = expr `+` digit | expr `-` digit | digit
+             rule digit token = [0-9]",
+        ));
+        let tree = g.parser().parse_syntax("expr", "1+2-3", 0);
+        assert!(tree.error.is_none());
+        let mut node = tree.root();
+        for index in [1, 0, 2] {
+            node = node.children().next().unwrap();
+            assert_eq!(node.element().origin.unwrap().index, index);
         }
     }
 }
