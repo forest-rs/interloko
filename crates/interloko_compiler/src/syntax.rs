@@ -1062,7 +1062,7 @@ pub fn lex(source: &str) -> Vec<Token> {
                 TokenKind::Backslash
             }
             _ => {
-                pos += 1;
+                pos += source[pos..].chars().next().unwrap().len_utf8();
                 TokenKind::Error
             }
         };
@@ -1206,6 +1206,17 @@ fn lex_type_name_end(bytes: &[u8], start: usize) -> Option<usize> {
 mod tests {
     use super::*;
     use alloc::string::ToString;
+
+    #[test]
+    fn lex_error_tokens_preserve_utf8_boundaries() {
+        let source = "λ💥;";
+        let tokens = lex(source);
+        assert_eq!(tokens[0].text(source), "λ");
+        assert_eq!(tokens[1].text(source), "💥");
+        assert_eq!(tokens[2].text(source), ";");
+        assert_eq!(tokens[0].kind, TokenKind::Error);
+        assert_eq!(tokens[1].kind, TokenKind::Error);
+    }
 
     #[test]
     fn lex_preserves_trivia_and_keywords() {
