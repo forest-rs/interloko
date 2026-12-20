@@ -300,3 +300,25 @@ fn expanded_triples_share_source_locations_and_keep_comments() {
     );
     assert_eq!(round_trip(input).unwrap(), input);
 }
+
+pub fn recover(source: &str) -> arbeto::RecoveryReport<'static, '_> {
+    let mut g = grammar();
+    g.push_layer(arbeto::parse_grammar_source_full(include_str!(
+        "../turtle-recover.grammar"
+    )))
+    .expect("valid editing layer");
+    arbeto::inspect_region_lossless(&g, "document", source, 0).with_recovery(&g)
+}
+
+#[test]
+fn damaged_triple_does_not_end_at_a_dot_inside_a_literal() {
+    let text = "<s> <p> 'x.y' , . # comment\n <s> <p> <o> .";
+    let recovery = recover(text);
+    assert_eq!(recovery.errors.len(), 1);
+    let tree = recovery.root.unwrap();
+    assert_eq!(
+        tree.find_rule("triple-statement").unwrap().text,
+        "<s> <p> <o> ."
+    );
+    assert_eq!(tree.leaves().map(|n| n.text).collect::<String>(), text);
+}

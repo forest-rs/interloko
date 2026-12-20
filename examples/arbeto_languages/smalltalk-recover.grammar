@@ -1,0 +1,25 @@
+grammar editing extends smalltalk
+
+// Methods and blocks share this list. Try a complete statement before
+// recovery, and leave an expression without a final period for the tail.
+rule statements := (terminated | damaged)* (return &stop | damaged-return | expression)?
+rule terminated = expression `.`
+
+// A return ends the list. Leave the closing bracket for the block rule.
+// Checking the boundary also catches a partial return such as "^x + ]".
+rule stop = `]` | end-of-method
+rule damaged-return @recover=return = `^` junk* `.`? &stop
+
+// Retry the whole statement for diagnostics. Just parsing "x + ." as
+// an expression would accept the prefix "x" and miss the absent operand.
+rule damaged @recover=terminated = !`^` junk+ `.`
+
+// Consume 'a.b', $. and 3.14 as single tokens. The inherited trivia rule
+// skips comments. A bare period ends recovery and ] or } belongs outside.
+rule junk = string | character | number | [^.'"$\]}\s]
+
+// An array has no return statement. Recover the individual element so
+// the rest of the array and its enclosing message send remain available.
+rule dynamic-array := `{` (terminated | damaged-element)* expression? `}`
+rule damaged-element @recover=terminated = junk+ `.`
+end

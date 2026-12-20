@@ -186,3 +186,15 @@ fn dialects_share_maps_and_paired_loops_but_isolate_extensions() {
     assert!(Verb::parse(&moor, bits, 0).is_err());
     assert!(Verb::parse(&toast, "return ^;", 0).is_err());
 }
+
+#[test]
+fn recovery_retains_nested_blocks_and_skips_delimiters_inside_strings() {
+    let text = "if (ready) x = \";\" + /* ; */ ; player:tell(1); else y = ; return 2; endif";
+    assert!(Verb::parse(&grammar(), text, 0).is_err());
+    let report = recover(grammar(), text);
+    let root = report.root.unwrap();
+    assert_eq!(report.errors.len(), 2);
+    assert_eq!(root.find_rule("call").unwrap().text, ":tell(1)");
+    assert_eq!(root.find_rule("return").unwrap().text, "return 2;");
+    assert_eq!(root.leaves().map(|n| n.text).collect::<String>(), text);
+}

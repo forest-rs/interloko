@@ -123,3 +123,15 @@ languages. The database reader targets classic format 4 only.
 
 See the [frontend benchmark](../../benchmarks/arbeto_moo) for comparisons
 using the same verb bodies with mooR, Arbeto and a Rowan output adapter.
+
+## Editing incomplete verbs
+
+```sh
+printf 'if (ready) x = ; player:tell(1); endif' | cargo run -q -p arbeto_moo -- --recover -
+```
+
+The [editing layer](recover.grammar) recognizes damaged statements
+inside nested blocks. It respects strings, comments and block boundaries.
+The report prints source spans for statements and error leaves, then
+exits with a failure status if diagnostics were found. Normal parsing
+and AST construction still require valid syntax.
