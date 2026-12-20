@@ -21,6 +21,12 @@ is `select:thenCollect:`. The grammar binds each keyword to `part`.
 The same host lookup reads `selector: part*` for keyword sends and
 `selector: selector` for unary and binary sends.
 
+The [AST](src/smalltalk/ast.rs) keeps the original source and byte ranges
+for selector parts, receivers, arguments and comments. A cascade shares
+one receiver across its arms. For example, in `List new add: x; yourself`
+both `add:` and `yourself` are sent to the result of `List new`. Literal
+contents and pragmas remain source slices.
+
 The grammar models [Smalltalk message syntax](https://mvolkmann.github.io/blog/smalltalk/10-syntax/),
 including unary, binary and keyword precedence, cascades, blocks, assignments
 and returns. It also accepts pragmas and dynamic arrays. It uses ASCII
