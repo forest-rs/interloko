@@ -98,3 +98,20 @@ the restriction. The original `@prefix` directive works throughout.
 ```sh
 cargo test -p arbeto_languages restrict_and_restore_directives
 ```
+
+## Editing incomplete input
+
+```sh
+cargo run -q -p arbeto_languages -- smalltalk --recover
+printf '<s> <p> "x.y" , . <s> <p> <o> .' | cargo run -q -p arbeto_languages -- turtle --recover -
+```
+
+The [Smalltalk example](recover.st) reports three mistakes in one pass,
+one in the method body, one inside a block and one inside a dynamic array.
+The `price` and `flush` sends and the final return remain visible. Supply
+a file or `-` to inspect another method.
+
+These examples intentionally exit with diagnostics. Each editing layer
+uses the language's own rules for quoted text and other tokens that may
+contain a period. The report keeps byte spans for the damaged statement
+and the surrounding syntax. Semantic operations still use strict parsing.

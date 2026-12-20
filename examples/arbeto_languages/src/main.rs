@@ -8,13 +8,14 @@ use arbeto::{CompiledGrammar, RuleNode, interpret_region_lossless, parse_grammar
 mod smalltalk;
 mod turtle;
 
-const USAGE: &str = "usage: arbeto_languages smalltalk [--rename OLD NEW|--round-trip] [file|-]\n       arbeto_languages turtle [--round-trip] [file|-]";
+const USAGE: &str = "usage: arbeto_languages smalltalk [--rename OLD NEW|--round-trip|--recover] [file|-]\n       arbeto_languages turtle [--round-trip|--recover] [file|-]";
 
 type Parser = fn(&str) -> Result<String, String>;
 
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1).peekable();
     let language = args.next().ok_or(USAGE)?;
+    let recover = args.next_if(|s| s == "--recover").is_some();
     let round_trip = args.next_if(|s| s == "--round-trip").is_some();
     let (sample, parse): (&str, Parser) = match (language.as_str(), round_trip) {
         ("smalltalk", false) => (smalltalk::SAMPLE, smalltalk::parse),
@@ -24,7 +25,7 @@ fn run() -> Result<(), String> {
         _ => return Err(USAGE.into()),
     };
     let rename = if args.next_if(|s| s == "--rename").is_some() {
-        if language != "smalltalk" || round_trip {
+        if language != "smalltalk" || round_trip || recover {
             return Err(USAGE.into());
         }
         Some((args.next().ok_or(USAGE)?, args.next().ok_or(USAGE)?))
@@ -36,6 +37,7 @@ fn run() -> Result<(), String> {
         return Err(USAGE.into());
     }
     let input = match file.as_deref() {
+        None if recover && language == "smalltalk" => smalltalk::DAMAGED.to_owned(),
         None => sample.to_owned(),
         Some("-") => {
             let mut text = String::new();
@@ -46,6 +48,40 @@ fn run() -> Result<(), String> {
         }
         Some(path) => fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?,
     };
+    if recover {
+        if round_trip {
+            return Err(USAGE.into());
+        }
+        let report = match language.as_str() {
+            "smalltalk" => smalltalk::recover(&input),
+            _ => turtle::recover(&input),
+        };
+        let root = report.root.unwrap();
+        for node in root.walk().filter(|n| {
+            n.is_rule("unary-send")
+                || n.is_rule("keyword")
+                || n.is_rule("triple-statement")
+                || n.is_rule("return")
+                || n.kind == arbeto::RuleNodeKind::RecoveryError
+        }) {
+            println!(
+                "{}..{} {} {:?}",
+                node.span.start,
+                node.span.end,
+                node.name().unwrap_or("error"),
+                node.text
+            );
+        }
+        if !report.errors.is_empty() {
+            return Err(report
+                .errors
+                .iter()
+                .map(|e| recovery_diagnostic(&input, e))
+                .collect::<Vec<_>>()
+                .join("\n"));
+        }
+        return Ok(());
+    }
     let output = match rename {
         Some((old, new)) => smalltalk::rename(&input, &old, &new)?,
         None => parse(&input)?,
@@ -95,4 +131,24 @@ fn diagnostic(source: &str, error: &arbeto::ParseError<'_>, label: Option<&str>)
             .join(" or ")
     });
     format!("{line}:{column}: expected {expected}")
+}
+
+fn recovery_diagnostic(source: &str, error: &arbeto::ParseError<'_>) -> String {
+    let label = error
+        .expected
+        .contains(&arbeto::ExpectedFragment::Rule("primary"))
+        .then_some("an expression");
+    let prefix = source[..error.span.start]
+        .rsplit('\n')
+        .next()
+        .unwrap_or_default();
+    let text = source[error.span.start - prefix.len()..]
+        .lines()
+        .next()
+        .unwrap_or_default();
+    let indent: String = prefix
+        .chars()
+        .map(|c| if c == '\t' { '\t' } else { ' ' })
+        .collect();
+    format!("{}\n{text}\n{indent}^", diagnostic(source, error, label))
 }

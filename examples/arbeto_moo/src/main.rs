@@ -17,7 +17,7 @@ use arbeto::{
 use ast::{Ast, Kind, NodeId};
 
 const SAMPLE: &str = include_str!("../sample.moo");
-const USAGE: &str = "usage: arbeto_moo [--moor|--toaststunt] [--ast|--round-trip|--textdump|--catalog|--value] [file|-]";
+const USAGE: &str = "usage: arbeto_moo [--moor|--toaststunt] [--ast|--recover|--round-trip|--textdump|--catalog|--value] [file|-]";
 
 #[cfg(test)]
 fn grammar() -> CompiledGrammar<'static> {
@@ -160,6 +160,17 @@ impl<'s> Verb<'s> {
     }
 }
 
+fn recover<'s>(
+    mut g: CompiledGrammar<'static>,
+    source: &'s str,
+) -> arbeto::RecoveryReport<'static, 's> {
+    g.push_layer(parse_grammar_source_full(include_str!(
+        "../recover.grammar"
+    )))
+    .expect("valid editing layer");
+    arbeto::inspect_region_lossless(&g, "block", source, 0).with_recovery(&g)
+}
+
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1).peekable();
     let tag = args.next_if(|a| matches!(a.as_str(), "--moor" | "--toaststunt"));
@@ -200,7 +211,36 @@ fn run() -> Result<(), String> {
         })?;
         return Ok(());
     }
-    let verb = Verb::parse(&dialect(tag.as_deref()), &source, 0)?;
+    let grammar = dialect(tag.as_deref());
+    if mode.as_deref() == Some("--recover") {
+        let report = recover(grammar, &source);
+        let root = report.root.unwrap();
+        for node in root
+            .walk()
+            .filter(|n| n.is_rule("statement") || n.kind == arbeto::RuleNodeKind::RecoveryError)
+        {
+            println!(
+                "{}..{} {} {:?}",
+                node.span.start,
+                node.span.end,
+                node.name().unwrap_or("error"),
+                node.text
+            );
+        }
+        if !report.errors.is_empty() {
+            return Err(report
+                .errors
+                .iter()
+                .map(|e| {
+                    let (line, col) = line_column_at_byte_offset(&source, e.span.start);
+                    format!("{line}:{col}: invalid statement")
+                })
+                .collect::<Vec<_>>()
+                .join("\n"));
+        }
+        return Ok(());
+    }
+    let verb = Verb::parse(&grammar, &source, 0)?;
     let result = match mode.as_deref() {
         None => verb.references(),
         Some("--ast") => verb.dump(),

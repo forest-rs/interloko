@@ -10,6 +10,7 @@ use arbeto::{
 use ast::Method;
 
 pub const SAMPLE: &str = include_str!("../select.st");
+pub const DAMAGED: &str = include_str!("../recover.st");
 const GRAMMAR: &str = include_str!("../smalltalk.grammar");
 
 fn method<'s>(grammar: &CompiledGrammar<'static>, source: &'s str) -> Result<Method<'s>, String> {
@@ -235,4 +236,67 @@ fn rename_requires_a_valid_matching_selector_with_the_same_shape() {
     assert!(rename("at: i", "at:", "at:put:").is_err());
     assert!(rename("other ^ #size", "size", "count").is_err());
     assert!(rename("bad ^ [", "bad", "good").is_err());
+}
+
+pub fn recover(source: &str) -> arbeto::RecoveryReport<'static, '_> {
+    let g = super::compile(GRAMMAR, &[include_str!("../smalltalk-recover.grammar")]);
+    arbeto::inspect_region_lossless(&g, "method", source, 0).with_recovery(&g)
+}
+
+#[test]
+fn damaged_expression_retains_following_send_and_return() {
+    let text = "example\n x := 'a.b' + . self next. ^x";
+    let recovery = recover(text);
+    assert_eq!(recovery.errors.len(), 1);
+    let tree = recovery.root.unwrap();
+    assert_eq!(tree.find_rule("unary-send").unwrap().text, "next");
+    assert_eq!(tree.find_rule("return").unwrap().text, "^x");
+    assert_eq!(tree.leaves().map(|n| n.text).collect::<String>(), text);
+}
+
+#[test]
+fn multiple_errors_stay_local_to_the_method_block_and_array() {
+    let report = recover(DAMAGED);
+    let tree = report.root.unwrap();
+    let failures = report
+        .errors
+        .iter()
+        .map(|e| e.span.start)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        failures,
+        ["1 + .", "record: .", "2 + ."].map(|s| DAMAGED.find(s).unwrap() + s.len() - 1)
+    );
+    let damaged = |n: &arbeto::RuleNode| {
+        n.walk()
+            .filter(|n| n.kind == arbeto::RuleNodeKind::RecoveryError)
+            .count()
+    };
+    assert_eq!(damaged(&tree), 3);
+    assert_eq!(damaged(tree.find_rule("block").unwrap()), 1);
+    assert_eq!(damaged(tree.find_rule("dynamic-array").unwrap()), 1);
+    assert_eq!(
+        tree.find_rules("unary-send")
+            .iter()
+            .map(|n| n.text)
+            .collect::<Vec<_>>(),
+        ["price", "flush"]
+    );
+    assert_eq!(tree.find_rule("return").unwrap().text, "^prices");
+    assert_eq!(tree.leaves().map(|n| n.text).collect::<String>(), DAMAGED);
+}
+
+#[test]
+fn missing_return_operand_recovers_at_the_closing_bracket_or_eof() {
+    let text = "broken [ ^ ] value. self flush. ^";
+    let report = recover(text);
+    assert_eq!(report.errors.len(), 2);
+    let tree = report.root.unwrap();
+    assert!(
+        tree.find_rules("unary-send")
+            .iter()
+            .any(|n| n.text == "flush")
+    );
+    assert_eq!(tree.leaves().map(|n| n.text).collect::<String>(), text);
+    assert!(recover(SAMPLE).errors.is_empty());
 }

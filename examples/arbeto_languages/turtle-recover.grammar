@@ -1,0 +1,15 @@
+grammar editing extends sparql-directives
+
+// Keep both directive syntaxes. The SPARQL form has no closing period,
+// so it must get a chance to match before a damaged triple consumes it.
+rule document := (directive | triple-statement | damaged)*
+rule triple-statement = triples `.`
+
+// Include the terminator in the rule retried for diagnostics. A partial
+// triple can otherwise succeed before a dangling comma or semicolon.
+rule damaged @recover=triple-statement = junk+ `.`
+
+// Only a standalone period ends a triple. "a.b", <a.b>, ex:a.b and
+// 3.14 all contain periods that belong to the token. Trivia handles #.
+rule junk = quoted | iri-ref | prefixed | number | [^.'"#<\s]
+end

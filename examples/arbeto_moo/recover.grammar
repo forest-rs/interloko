@@ -1,0 +1,16 @@
+grammar editing
+
+// Replacing block reaches every nested branch, loop and exception handler.
+// A fallback is last so it cannot steal an ordinary statement.
+rule block := (statement | damaged)*
+
+// A semicolon belongs to the damaged statement. If it is missing, stop
+// before the following clause so its parent can still recognize it.
+rule damaged @recover=statement = junk+ (`;` | &boundary | end-of-verb)
+
+// Match whole strings and identifiers before falling back to a character.
+// This protects the semicolon in "a;b" and the keyword suffix in myendif.
+// The active dialect supplies the statement and trivia rules.
+rule junk = !boundary (string | identifier | [^";\s])
+rule boundary = kw-else | kw-elseif | kw-endif | kw-endfor | kw-endwhile | kw-endfork | kw-except | kw-finally | kw-endtry
+end
