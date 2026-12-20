@@ -1229,6 +1229,7 @@ fn match_expression<'g>(
             interpret_reference(context, lookup, params, expression, position, raw)
         }
         RuleExpression::Literal(_)
+        | RuleExpression::AsciiCaselessLiteral(_)
         | RuleExpression::CharacterClass(_)
         | RuleExpression::UntilLiteral(_) => {
             interpret_atom(context, lookup, params, expression, position, raw)
@@ -1328,23 +1329,27 @@ fn interpret_atom<'g>(
     raw: bool,
 ) -> Result<ExpressionMatch<'g>, ParseFailure<'g>> {
     match expression {
-        RuleExpression::Literal(value) => {
+        RuleExpression::Literal(value) | RuleExpression::AsciiCaselessLiteral(value) => {
             let start = if raw {
                 position
             } else {
                 context.skip_trivia(position)
             };
-            let matched_end = context.source[start..]
-                .starts_with(value)
-                .then_some(start + value.len())
-                .filter(|end| literal_boundary_ok(context.source, *end, value));
-            let Some(end) = matched_end else {
+            let rest = &context.source[start..];
+            let end = start + value.len();
+            let matched = if matches!(expression, RuleExpression::AsciiCaselessLiteral(_)) {
+                rest.get(..value.len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(value))
+            } else {
+                rest.starts_with(value) && literal_boundary_ok(context.source, end, value)
+            };
+            if !matched {
                 return Err(context.expected_at_source(
                     start,
                     ExpectedFragment::Literal(value),
                     raw,
                 ));
-            };
+            }
             context
                 .arena
                 .push_leaf(RuleNodeKind::Literal { value }, start, end);

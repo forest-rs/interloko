@@ -364,6 +364,10 @@ pub fn rule_expression_source_data(expression: &RuleExpression<'_>) -> SourceDat
             "literal",
             vec![source_data::field("value", SourceData::string(*value))],
         ),
+        RuleExpression::AsciiCaselessLiteral(value) => SourceData::record(
+            "ascii-caseless-literal",
+            vec![source_data::field("value", SourceData::string(*value))],
+        ),
         RuleExpression::CharacterClass(value) => SourceData::record(
             "character-class",
             vec![source_data::field("value", SourceData::string(*value))],

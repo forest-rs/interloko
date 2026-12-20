@@ -123,6 +123,12 @@ Supported expression forms include:
 
 - rule references: `item`
 - literals: `` `record` ``
+- ASCII case-insensitive strings: `` i`prefix` ``. These consume exactly the
+  indicated text without an implicit word boundary. Use
+  `` i`if` ![A-Za-z_0-9] `` for a keyword followed by a non-identifier
+  character or EOF. The leaf keeps the grammar spelling in `literal()` and
+  the original input in `text`. Hosts inspecting expressions can handle
+  [`RuleExpression::AsciiCaselessLiteral`] alongside ordinary literals.
 - character classes: `[A-Za-z_]`, with negation `[^a-z]`, escapes
   (`\\`, `\]`, `\-`, `\n`, `\r`, `\t`), and ASCII shorthand classes
   (`\d`, `\D`, `\w`, `\W`, `\s`, `\S`). Use `\u{...}` with one to six hex

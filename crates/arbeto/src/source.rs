@@ -652,6 +652,12 @@ fn parse_rule_term(term: &str) -> RuleExpression<'_> {
         return RuleExpression::until_literal(inner);
     }
     if let Some(inner) = trimmed
+        .strip_prefix("i`")
+        .and_then(|inner| inner.strip_suffix('`'))
+    {
+        return RuleExpression::ascii_caseless_literal(inner);
+    }
+    if let Some(inner) = trimmed
         .strip_prefix('`')
         .and_then(|inner| inner.strip_suffix('`'))
     {
