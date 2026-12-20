@@ -4,6 +4,9 @@
 //! expression evaluation, direct left-recursion seed-and-grow matching,
 //! top-level repetition recovery, and the public interpretation entry points.
 
+mod lossless;
+pub use lossless::{inspect_region_lossless, interpret_region_lossless};
+
 use alloc::vec;
 use alloc::vec::Vec;
 use core::num::NonZeroU32;
@@ -539,10 +542,8 @@ pub fn inspect_region<'g, 's>(
     source_offset: usize,
 ) -> ParseReport<'g, 's> {
     inspect_region_with(
-        RuleLookup::from_slice(rules),
+        &mut ParseContext::new(source, source_offset, RuleLookup::from_slice(rules)),
         root_rule,
-        source,
-        source_offset,
     )
 }
 
@@ -554,7 +555,10 @@ pub fn inspect_region_compiled<'g, 's>(
     source: &'s str,
     source_offset: usize,
 ) -> ParseReport<'g, 's> {
-    inspect_region_with(grammar.lookup(), root_rule, source, source_offset)
+    inspect_region_with(
+        &mut ParseContext::new(source, source_offset, grammar.lookup()),
+        root_rule,
+    )
 }
 
 /// Recovering parse over a top-level repetition.
@@ -720,16 +724,15 @@ fn next_char_boundary(source: &str, position: usize) -> usize {
 }
 
 fn inspect_region_with<'g, 's>(
-    lookup: RuleLookup<'_, 'g>,
+    context: &mut ParseContext<'_, 'g, 's>,
     root_rule: &'g str,
-    source: &'s str,
-    source_offset: usize,
 ) -> ParseReport<'g, 's> {
-    let mut context = ParseContext::new(source, source_offset, lookup);
+    let lookup = context.root_lookup;
+    let source_offset = context.source_offset;
     let root_raw = lookup
         .rule(root_rule)
         .is_some_and(|rule| matches!(rule.trivia, TriviaMode::Raw));
-    let root = match interpret_rule(&mut context, lookup, root_rule, 0) {
+    let root = match interpret_rule(context, lookup, root_rule, 0) {
         Ok(root) => root,
         Err(failure) => {
             return ParseReport {
@@ -748,7 +751,7 @@ fn inspect_region_with<'g, 's>(
     } else {
         context.skip_trivia(region_end)
     };
-    if trailing == source.len() {
+    if trailing == context.source.len() {
         ParseReport {
             root: Some(root),
             error: None,
@@ -1778,23 +1781,19 @@ fn is_delimiter_like(ch: char) -> bool {
 }
 
 fn skip_default_trivia(source: &str, mut position: usize) -> usize {
-    loop {
-        let rest = &source[position..];
-        let skipped = rest
-            .char_indices()
-            .take_while(|(_, ch)| ch.is_whitespace())
-            .last()
-            .map_or(0, |(index, ch)| index + ch.len_utf8());
-        position += skipped;
-        if source[position..].starts_with("//") {
-            if let Some(newline) = source[position..].find('\n') {
-                position += newline + 1;
-                continue;
-            }
-            return source.len();
-        }
-        return position;
+    while let Some((len, _)) = default_trivia_piece(&source[position..]) {
+        position += len;
     }
+    position
+}
+
+fn default_trivia_piece(source: &str) -> Option<(usize, &'static str)> {
+    if source.starts_with("//") {
+        let line = source.split_once('\n').map_or(source, |(line, _)| line);
+        return Some((line.trim_end_matches('\r').len(), "comment"));
+    }
+    let len = source.len() - source.trim_start().len();
+    (len > 0).then_some((len, "whitespace"))
 }
 
 fn literal_boundary_ok(source: &str, end: usize, literal: &str) -> bool {

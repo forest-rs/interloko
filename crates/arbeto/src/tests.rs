@@ -3918,3 +3918,130 @@ fn named_arguments_select_first_or_all_direct_children_by_binding_or_rule() {
         }
     }
 }
+
+fn assert_round_trip(region: &RuleNode<'_, '_>, source: &str, offset: usize) {
+    assert_eq!(region.role(), RuleNodeRole::Region);
+    assert_eq!(region.span, Span::new(offset, offset + source.len()));
+    let owned = region.to_owned_tree();
+    assert!(
+        region
+            .text_at(Span::new(region.span.end, region.span.end + 1))
+            .is_none()
+    );
+    for n in region.walk() {
+        assert_eq!(region.text_at(n.span), Some(n.text));
+        assert_eq!(owned.text_at(n.span), Some(n.text));
+    }
+    let mut pos = offset;
+    for leaf in region.leaves() {
+        assert_eq!(leaf.span, Span::new(pos, pos + leaf.text.len()));
+        pos = leaf.span.end;
+    }
+    assert_eq!(pos, offset + source.len());
+    assert_eq!(
+        region
+            .leaves()
+            .map(|n| n.text)
+            .collect::<alloc::string::String>(),
+        source
+    );
+    assert!(
+        owned
+            .leaves()
+            .map(|n| (
+                n.span,
+                n.role(),
+                n.alternative_name.as_deref(),
+                n.text.as_str()
+            ))
+            .eq(region
+                .leaves()
+                .map(|n| (n.span, n.role(), n.alternative_name, n.text)))
+    );
+}
+
+#[test]
+fn lossless_default_preserves_boundaries_comments_and_captures() {
+    let g = CompiledGrammar::compile(parse_grammar_source(
+        "rule pair = key:word `=` value:word => pair(value: value)\nrule word = [a-z]+",
+    ));
+    let text = "\t// π\r\n a  =// note\n b // end";
+    let region = interpret_region_lossless(&g, "pair", text, 23)
+        .unwrap()
+        .root;
+    assert_round_trip(&region, text, 23);
+    let trivia: Vec<_> = region
+        .leaves()
+        .filter(|n| n.role() == RuleNodeRole::Trivia)
+        .map(|n| (n.alternative_name.unwrap(), n.text))
+        .collect();
+    assert_eq!(
+        trivia,
+        [
+            ("whitespace", "\t"),
+            ("comment", "// π"),
+            ("whitespace", "\r\n "),
+            ("whitespace", "  "),
+            ("comment", "// note"),
+            ("whitespace", "\n "),
+            ("whitespace", " "),
+            ("comment", "// end")
+        ]
+    );
+    let pair = region.find_rule("pair").unwrap();
+    let plain = interpret_region_compiled(&g, "pair", text, 23)
+        .unwrap()
+        .root;
+    assert_eq!(pair.span, plain.span);
+    assert_eq!(plain.children.len(), 3);
+    assert_eq!(
+        pair.captures(pair.action(&g).unwrap(), "value")
+            .unwrap()
+            .next()
+            .unwrap()
+            .text,
+        "b"
+    );
+}
+
+#[test]
+fn lossless_custom_trivia_uses_winning_layers_and_ignores_speculation() {
+    let g = CompiledGrammar::compose(
+        parse_grammar_source_full("grammar base\nrule trivia raw = [\\s]+ #space\nrule pair = (`a` `x`) | (`a` quoted)\nrule quoted = token\nrule token raw = `'` [^']* `'`"),
+        [parse_grammar_source_full("grammar extras\nrule trivia += `#` [^\\n]* #comment")],
+    ).unwrap();
+    let text = "# first\na # second\n '# raw'  ";
+    let region = interpret_region_lossless(&g, "pair", text, 0).unwrap().root;
+    assert_round_trip(&region, text, 0);
+    let comments = region
+        .leaves()
+        .filter(|n| n.alternative_name == Some("comment"))
+        .map(|n| n.text);
+    assert!(comments.eq(["# first", "# second"]));
+    assert_eq!(region.find_rule("token").unwrap().text, "'# raw'");
+}
+
+#[test]
+fn lossless_keeps_empty_regions_raw_tokens_and_failed_input() {
+    let g = CompiledGrammar::compile(parse_grammar_source(
+        "rule doc = item*\nrule item = `a`\nrule raw raw = `a`",
+    ));
+    for (rule, text) in [
+        ("doc", ""),
+        ("doc", " // only"),
+        ("doc", " a // gap\n @broken"),
+        ("raw", "a "),
+        ("item", "😢"),
+    ] {
+        let report = inspect_region_lossless(&g, rule, text, 10);
+        let ordinary = inspect_region_compiled(&g, rule, text, 10);
+        assert_eq!(report.error, ordinary.error);
+        let root = report.root.unwrap();
+        assert_round_trip(&root, text, 10);
+        assert_eq!(
+            root.leaves()
+                .any(|n| n.role() == RuleNodeRole::RecoveryError),
+            report.error.is_some()
+        );
+    }
+}
