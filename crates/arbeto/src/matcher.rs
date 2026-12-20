@@ -274,6 +274,7 @@ struct ParseFailure<'g> {
 /// buffers survive between calls. Input borrows and work counters live in
 /// a fresh ParseContext for each region.
 struct ParseStorage<'g> {
+    checkpoints: Vec<Checkpoint>,
     arena: MatchArena<'g>,
     memo: MemoTables<'g>,
 }
@@ -300,6 +301,7 @@ impl<'g> ParseStorage<'g> {
     const fn new() -> Self {
         Self {
             arena: MatchArena::new(),
+            checkpoints: Vec::new(),
             memo: MemoTables {
                 rules: PositionMemo::new(),
                 applications: PositionMemo::new(),
@@ -326,6 +328,7 @@ impl<'g> ParseStorage<'g> {
                 _ => First::ANY,
             },
             arena: &mut self.arena,
+            checkpoints: &mut self.checkpoints,
             memo: &mut self.memo,
             next_frame_id: 0,
             metrics: ParseMetrics::default(),
@@ -338,6 +341,7 @@ impl<'g> ParseStorage<'g> {
 }
 
 struct ParseContext<'a, 'g, 's> {
+    checkpoints: &'a mut Vec<Checkpoint>,
     source: &'s str,
     source_offset: usize,
     /// Entry grammar lookup for this parse. Custom trivia rules always
@@ -376,6 +380,7 @@ impl Drop for ParseContext<'_, '_, '_> {
 
 impl<'a, 'g, 's> ParseContext<'a, 'g, 's> {
     fn clear_matches(&mut self) {
+        self.checkpoints.clear();
         self.arena.clear();
         self.memo.clear();
         self.next_frame_id = 0;
@@ -1186,8 +1191,15 @@ fn interpret_rule_definition<'g>(
         .finish(rule, shape, start, children_from, matched))
 }
 
-/// Only complete, cut-free bodies reach this path. Rule calls handle
-/// their own cuts. Roll back all emitted children of a losing sequence.
+struct Checkpoint {
+    position: usize,
+    children: usize,
+    on_failure: Option<usize>,
+}
+
+/// Backtracking belongs to the current body. Calls still cross the
+/// ordinary memoized rule boundary and can re-enter with checkpoints
+/// already on the stack. Never pop the caller's checkpoint.
 fn execute_body<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     owner: RuleLookup<'_, 'g>,
@@ -1196,48 +1208,80 @@ fn execute_body<'g>(
     start: usize,
     raw: bool,
 ) -> Option<usize> {
-    let (mut end, op, rhs, repeat) = match *body {
-        Body::Choice(ref arms) => {
-            let from = context.arena.pending.len();
-            for arm in program.alternatives(arms.clone()) {
-                let end = arm.iter().try_fold(start, |position, &op| match op {
-                    Op::Match(index) => {
-                        let (terminal, ascii) = program.terminal(index);
-                        match_terminal(context, terminal, ascii, position, raw)
-                            .ok()
-                            .map(|m| m.end)
-                    }
-                    Op::Call(call) => execute_call(context, owner, call, position),
-                });
-                if end.is_some() {
-                    return end;
-                }
-                context.arena.pending.truncate(from);
+    let depth = context.checkpoints.len();
+    let from = context.arena.pending.len();
+    let mut pos = start;
+    let mut pc = body.start;
+    while pc < body.end {
+        let op = program.op(pc);
+        pc += 1;
+        let next = match op {
+            Op::Match(i) => {
+                let (terminal, ascii) = program.terminal(i);
+                match_terminal(context, terminal, ascii, pos, raw)
+                    .ok()
+                    .map(|m| m.end)
             }
-            return None;
-        }
-        Body::Infix {
-            head,
-            op,
-            rhs,
-            repeat,
-        } => (execute_call(context, owner, head, start)?, op, rhs, repeat),
-    };
-    loop {
-        let from = context.arena.pending.len();
-        let next = execute_call(context, owner, op, end)
-            .and_then(|pos| execute_call(context, owner, rhs, pos));
-        // The pair is one speculative unit. A failed right operand must
-        // leave the operator available to a surrounding rule.
-        let Some(next) = next.filter(|&n| !repeat || n > end) else {
-            context.arena.pending.truncate(from);
-            return Some(end);
+            Op::Call(call) => execute_call(context, owner, call, pos),
+            Op::Try(on_failure) => {
+                context.checkpoints.push(Checkpoint {
+                    position: pos,
+                    children: context.arena.pending.len(),
+                    on_failure,
+                });
+                continue;
+            }
+            Op::Commit(dest) => {
+                context.checkpoints.pop().unwrap();
+                pc = dest;
+                continue;
+            }
+            Op::Repeat(dest) => {
+                let mark = context.checkpoints.last_mut().unwrap();
+                // Keep the mandatory first match of +, even when empty.
+                // All optional zero-width iterations discard their children.
+                if pos == mark.position {
+                    if mark.on_failure.is_some() {
+                        context.arena.pending.truncate(mark.children);
+                    }
+                    context.checkpoints.pop();
+                } else {
+                    mark.position = pos;
+                    mark.children = context.arena.pending.len();
+                    mark.on_failure = Some(pc);
+                    pc = dest;
+                }
+                continue;
+            }
+            Op::Test(positive) => {
+                let mark = context.checkpoints.pop().unwrap();
+                context.arena.pending.truncate(mark.children);
+                positive.then_some(mark.position)
+            }
+            Op::Fail => None,
         };
-        if !repeat {
-            return Some(next);
+        if let Some(end) = next {
+            pos = end;
+            continue;
         }
-        end = next;
+        // An operand failed. Unwind required scopes until an alternative,
+        // optional match, loop or negative predicate catches the failure.
+        loop {
+            if context.checkpoints.len() == depth {
+                context.arena.pending.truncate(from);
+                return None;
+            }
+            let mark = context.checkpoints.pop().unwrap();
+            if let Some(dest) = mark.on_failure {
+                context.arena.pending.truncate(mark.children);
+                pos = mark.position;
+                pc = dest;
+                break;
+            }
+        }
     }
+    debug_assert_eq!(depth, context.checkpoints.len());
+    Some(pos)
 }
 
 fn execute_call<'g>(

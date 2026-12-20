@@ -5,33 +5,32 @@
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::ops::Range;
 
-use super::{CompiledGrammar, RuleExpression, RuleId, RuleLookup, SourceAuthoredRule, TriviaMode};
+use super::{CompiledGrammar, RuleExpression, RuleId, RuleLookup};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Program<'g> {
     bodies: Vec<Option<Body>>,
-    arms: Vec<Range<usize>>,
     code: Vec<Op>,
     terminals: Vec<(Terminal<'g>, Option<u128>)>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum Body {
-    /// Ordered alternatives. Each range in the arm table is one sequence.
-    Choice(Range<usize>),
-    /// Existing specialization for head (op rhs)* and head (op rhs)?.
-    Infix {
-        head: Call,
-        op: Call,
-        rhs: Call,
-        repeat: bool,
-    },
-}
+/// Contiguous instruction range in the owning program.
+pub(crate) type Body = Range<usize>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Op {
     Match(usize),
     Call(Call),
+    /// Save input and pending children. On failure restore both and
+    /// resume at the target. None propagates failure to the enclosing scope.
+    Try(Option<usize>),
+    /// Discard a successful alternative's checkpoint and jump past its siblings.
+    Commit(usize),
+    /// Advance the checkpoint and retry the operand if it made progress.
+    Repeat(usize),
+    /// Restore a successful predicate's checkpoint. A negative test fails here.
+    Test(bool),
+    Fail,
 }
 
 /// The authored scope determines how to find the slot. Only the entry
@@ -69,7 +68,37 @@ impl<'g> Program<'g> {
         let mut program = Self::default();
         let mut pool = BTreeMap::new();
         for rule in grammar.direct.iter() {
-            let body = program.lower(grammar, rule, &mut pool);
+            // Token repetition can scan a whole character run without
+            // allocating a memo entry for every character. Leave those
+            // bodies with the interpreter until the program can do the same.
+            let mut token_run = false;
+            if rule.shape == super::RuleShape::Token {
+                rule.expression.visit(&mut |item| {
+                    token_run |= matches!(
+                        item,
+                        RuleExpression::OneOrMore(_) | RuleExpression::ZeroOrMore(_)
+                    );
+                });
+            }
+            let start = program.code.len();
+            let terminals = program.terminals.len();
+            let body = if !token_run
+                && rule.params.is_empty()
+                && !grammar.edits.contains_key(rule.name)
+                && !crate::matcher::has_direct_left_recursion(rule)
+                && program
+                    .lower(grammar, &rule.expression, &mut pool)
+                    .is_some()
+            {
+                Some(start..program.code.len())
+            } else {
+                // Partial code and its private terminals are unreachable.
+                program.code.truncate(start);
+                for (terminal, _) in program.terminals.drain(terminals..) {
+                    pool.remove(&terminal);
+                }
+                None
+            };
             program.bodies.push(body);
         }
         program
@@ -79,8 +108,8 @@ impl<'g> Program<'g> {
         self.bodies[index].as_ref()
     }
 
-    pub(crate) fn alternatives(&self, range: Range<usize>) -> impl Iterator<Item = &[Op]> {
-        self.arms[range].iter().map(|arm| &self.code[arm.clone()])
+    pub(crate) fn op(&self, index: usize) -> Op {
+        self.code[index]
     }
 
     pub(crate) fn terminal(&self, index: usize) -> (Terminal<'g>, Option<u128>) {
@@ -90,61 +119,69 @@ impl<'g> Program<'g> {
     fn lower(
         &mut self,
         grammar: &CompiledGrammar<'g>,
-        rule: &SourceAuthoredRule<'g>,
+        expr: &RuleExpression<'g>,
         pool: &mut BTreeMap<Terminal<'g>, usize>,
-    ) -> Option<Body> {
-        if !rule.params.is_empty() || grammar.edits.contains_key(rule.name) {
-            return None;
-        }
-        if rule.trivia != TriviaMode::Raw
-            && let Some(body) = infix(grammar, &rule.expression)
-        {
-            return Some(body);
-        }
-        let branches = match &rule.expression {
-            RuleExpression::Choice(items) => items.as_slice(),
-            expr => core::slice::from_ref(expr),
-        };
-        // Check the complete shape before interning terminals. Nested
-        // choices, cuts and captures must retain their original scope.
-        let sequences = branches.iter().map(|branch| match branch {
-            RuleExpression::Sequence(items) => items.as_slice(),
-            expr => core::slice::from_ref(expr),
-        });
-        if !sequences.clone().flatten().all(|item| {
-            matches!(item, RuleExpression::Rule(_) | RuleExpression::Super(_))
-                || Terminal::from_expression(item).is_some()
-        }) {
-            return None;
-        }
-        let start = self.arms.len();
-        let before = self.code.len();
-        for sequence in sequences {
-            let arm = self.code.len();
-            for item in sequence {
-                let op = if let Some(terminal) = Terminal::from_expression(item) {
-                    let index = pool.entry(terminal).or_insert_with(|| {
-                        let ascii = match terminal {
-                            Terminal::Class(class) => Some(crate::class::ascii_mask(class)),
-                            _ => None,
-                        };
-                        self.terminals.push((terminal, ascii));
-                        self.terminals.len() - 1
-                    });
-                    Op::Match(*index)
-                } else if let Some(call) = Call::bind(grammar, item) {
-                    Op::Call(call)
-                } else {
-                    // Unresolved names are possible in unchecked grammars.
-                    self.arms.truncate(start);
-                    self.code.truncate(before);
-                    return None;
-                };
-                self.code.push(op);
+    ) -> Option<()> {
+        use RuleExpression::*;
+        match expr {
+            Rule(_) | Super(_) => self.code.push(Op::Call(Call::bind(grammar, expr)?)),
+            Sequence(items) => {
+                for item in items {
+                    self.lower(grammar, item, pool)?;
+                }
             }
-            self.arms.push(arm..self.code.len());
+            Choice(items) => {
+                let Some((last, prefix)) = items.split_last() else {
+                    self.code.push(Op::Fail);
+                    return Some(());
+                };
+                let mut exits = Vec::with_capacity(prefix.len());
+                for item in prefix {
+                    let start = self.code.len();
+                    self.code.push(Op::Try(None));
+                    self.lower(grammar, item, pool)?;
+                    exits.push(self.code.len());
+                    self.code.push(Op::Commit(0));
+                    self.code[start] = Op::Try(Some(self.code.len()));
+                }
+                self.lower(grammar, last, pool)?;
+                let end = self.code.len();
+                for exit in exits {
+                    self.code[exit] = Op::Commit(end);
+                }
+            }
+            Optional(inner) | ZeroOrMore(inner) | OneOrMore(inner) | And(inner) | Not(inner) => {
+                let start = self.code.len();
+                self.code.push(Op::Try(None));
+                self.lower(grammar, inner, pool)?;
+                let end = self.code.len() + 1;
+                self.code.push(match expr {
+                    Optional(_) => Op::Commit(end),
+                    Not(_) => Op::Test(false),
+                    And(_) => Op::Test(true),
+                    _ => Op::Repeat(start + 1),
+                });
+                // Positive lookahead and the first iteration of + must
+                // succeed. The other three constructs catch a failed operand.
+                if !matches!(expr, OneOrMore(_) | And(_)) {
+                    self.code[start] = Op::Try(Some(end));
+                }
+            }
+            Transform { input, .. } => self.lower(grammar, input, pool)?,
+            _ => {
+                let terminal = Terminal::from_expression(expr)?;
+                let index = pool.entry(terminal).or_insert_with(|| {
+                    let ascii = match terminal {
+                        Terminal::Class(class) => Some(crate::class::ascii_mask(class)),
+                        _ => None,
+                    };
+                    self.terminals.push((terminal, ascii));
+                    self.terminals.len() - 1
+                });
+                self.code.push(Op::Match(*index));
+            }
         }
-        Some(Body::Choice(start..self.arms.len()))
+        Some(())
     }
 }
 
@@ -179,35 +216,6 @@ impl Call {
     }
 }
 
-fn infix(grammar: &CompiledGrammar<'_>, expr: &RuleExpression<'_>) -> Option<Body> {
-    use RuleExpression::*;
-    let Sequence(items) = expr else { return None };
-    let [head, rest] = items.as_slice() else {
-        return None;
-    };
-    let (tail, repeat) = match rest {
-        ZeroOrMore(inner) => (inner, true),
-        Optional(inner) => (inner, false),
-        _ => return None,
-    };
-    let Sequence(pair) = tail.as_ref() else {
-        return None;
-    };
-    let [op, rhs] = pair.as_slice() else {
-        return None;
-    };
-    let link = |expr: &RuleExpression<'_>| match expr {
-        Rule(_) | Super(_) => Call::bind(grammar, expr),
-        _ => None,
-    };
-    Some(Body::Infix {
-        head: link(head)?,
-        op: link(op)?,
-        rhs: link(rhs)?,
-        repeat,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,26 +244,99 @@ mod tests {
              rule root = prefix [λx] `!` | prefix [λx] `?`
              rule prefix = i`ab`
              rule opaque raw = `(` until(`)`) `)`
-             rule mixed = `?` | prefix [0-9]+
+             rule mixed = `?` | value:prefix [0-9]+
              end",
             ),
             [],
         )
         .unwrap();
         let p = &g.program;
-        let Body::Choice(arms) = p.body(0).unwrap() else {
-            panic!()
-        };
-        let mut alternatives = p.alternatives(arms.clone());
-        let first = alternatives.next().unwrap();
-        let second = alternatives.next().unwrap();
-        assert_eq!(&first[..2], &second[..2]);
-        assert_ne!(first[2], second[2]);
+        let instructions = &p.code[p.body(0).unwrap().clone()];
+        let classes: Vec<_> = instructions
+            .iter()
+            .filter_map(|op| match op {
+                Op::Match(index) if matches!(p.terminal(*index).0, Terminal::Class(_)) => {
+                    Some(*index)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(classes.len(), 2);
+        assert_eq!(classes[0], classes[1]);
         assert!(p.body(2).is_some());
         assert!(p.body(3).is_none());
         compare(&g, "root", &["Abλ?", "aBx!", " Abλ  ?", "abλ.", "ab", ""]);
         compare(&g, "opaque", &["( π )", "()", "(x", "(a)b"]);
         compare(&g, "mixed", &["?", "Ab12", "Abλ"]);
+    }
+
+    #[test]
+    fn nested_choices_predicates_and_retries_restore_their_own_children() {
+        let g = CompiledGrammar::compose(
+            source(
+                "grammar nested
+                 rule root = (&pair pair)* (!pair letter)? [!]
+                 rule pair = letter ([b] | [c] [d])
+                 rule letter = [a]
+                 end",
+            ),
+            [],
+        )
+        .unwrap();
+        assert!(g.program.bodies.iter().all(Option::is_some));
+        let good = "abacda!";
+        let root = inspect_region_lossless(&g, "root", good, 17).root.unwrap();
+        // Predicates inspect complete rules, but contribute no children.
+        assert_eq!(root.walk().filter(|node| node.is_rule("letter")).count(), 3);
+        compare(
+            &g,
+            "root",
+            &[good, "!", "a!", "ab!", "acd!", "ac!", "abc", ""],
+        );
+    }
+
+    #[test]
+    fn empty_iterations_keep_only_the_required_first_match() {
+        let g = CompiledGrammar::compose(
+            source(
+                "grammar empty
+                 rule optional = blank* [x]
+                 rule required = blank+ [x]
+                 rule blank = [a]?
+                 end",
+            ),
+            [],
+        )
+        .unwrap();
+        assert!(g.program.bodies.iter().all(Option::is_some));
+        for (name, count) in [("optional", 0), ("required", 1)] {
+            let root = inspect_region_lossless(&g, name, "x", 17).root.unwrap();
+            assert_eq!(
+                root.walk().filter(|node| node.is_rule("blank")).count(),
+                count
+            );
+            compare(&g, name, &["x", "aax", "aa", ""]);
+        }
+    }
+
+    #[test]
+    fn a_failed_lowering_does_not_retain_or_reuse_private_terminals() {
+        let g = CompiledGrammar::compose(
+            source(
+                "grammar fallback
+                 rule captured = [a] value:[b]
+                 rule word raw token = [a-z]+
+                 rule root = [c] | [a]
+                 end",
+            ),
+            [],
+        )
+        .unwrap();
+        let p = &g.program;
+        assert!(p.body(0).is_none());
+        assert!(p.body(1).is_none());
+        assert_eq!(p.terminals.len(), 2);
+        compare(&g, "root", &["a", "b", "c"]);
     }
 
     #[test]
