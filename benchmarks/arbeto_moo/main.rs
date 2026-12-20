@@ -1,8 +1,9 @@
 //! Isolated comparison against a local mooR checkout. See run.sh.
 #[path = "../../examples/arbeto_moo/src/ast.rs"]
 mod ast;
+mod fixture;
 
-use arbeto::{CompiledGrammar, interpret_region_lossless, parse_grammar_source_full};
+use arbeto::{CompiledGrammar, interpret_region_lossless};
 use moor_compiler::{CompileOptions, parse_program_frontend, parse_to_cst};
 use std::hint::black_box;
 
@@ -77,29 +78,12 @@ fn green(grammar: &CompiledGrammar<'static>, rules: &[&str], source: &str) -> ro
 
 fn main() {
     let file = std::fs::read_to_string(std::env::args_os().nth(1).unwrap()).unwrap();
-    // Only the pinned LambdaCore-17May04 snapshot. Exclude all record framing.
-    let mut rest = &file[1_224_411..];
-    assert!(rest.starts_with("#0:0\n"));
-    let grammar = CompiledGrammar::compose(
-        parse_grammar_source_full(include_str!("../../examples/arbeto_moo/numbers.arbeto")),
-        [parse_grammar_source_full(include_str!(
-            "../../examples/arbeto_moo/verb.arbeto"
-        ))],
-    )
-    .unwrap();
+    let grammar = fixture::grammar();
     let mut rules: Vec<_> = grammar.rules().map(|r| r.name).collect();
     rules.sort_unstable();
     let mut corpus = Vec::new();
     let mut lowered = Vec::new();
-    for _ in 0..1727 {
-        let (address, body) = rest.split_once('\n').unwrap();
-        let end = if body.starts_with(".\n") {
-            0
-        } else {
-            body.find("\n.\n").unwrap() + 1
-        };
-        let source = &body[..end];
-        rest = &body[end + 2..];
+    for (address, source) in fixture::verbs(&file) {
         let tree = interpret_region_lossless(&grammar, "verb", source, 0)
             .unwrap()
             .root;
@@ -118,7 +102,6 @@ fn main() {
             lowered.push(source);
         }
     }
-    assert!(rest.starts_with("0 clocks\n"));
     println!(
         "{} shared lossless inputs ({} bytes), {} shared lowered inputs",
         corpus.len(),

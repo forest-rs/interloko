@@ -30,3 +30,25 @@ Rowan adapter instead feeds the same events to a green tree builder. It gives
 each rule a distinct kind and groups terminals by category. It validates
 every tree against its input. The adapter omits action and capture metadata,
 which a semantic consumer could store separately.
+
+## Profiling the lossless parser
+
+Use the same uncompressed database and set `LAMBDACORE_DB` before running
+either command. The profile driver needs only Arbeto and the fixture.
+It compiles the grammar and frames all verbs before the measured loop.
+
+```sh
+export LAMBDACORE_DB="$db/core.db"
+benchmarks/arbeto_moo/run.sh sample
+benchmarks/arbeto_moo/run.sh dhat
+```
+
+On macOS, `sample` attaches to the release executable for five seconds
+while it repeats the corpus. The sample can include process startup.
+DHAT instruments one pass, starting after setup and including destruction
+of every parse tree. The output files are `sample.txt` and `dhat-heap.json`
+in `CARGO_TARGET_DIR`, which defaults to `target/moo-compare`.
+
+DHAT counts the whole new block on a reallocation. The comparison's
+`stats_alloc` build counts only growth. Compare cumulative bytes within
+one profiler. Use DHAT's peak live bytes for simultaneous heap usage.
