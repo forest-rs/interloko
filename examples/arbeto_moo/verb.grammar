@@ -1,0 +1,89 @@
+grammar lambdamoo
+rule trivia raw = [ \t\r\n]+ #whitespace | `/*` until(`*/`) `*/` #comment
+rule verb = block end-of-verb
+rule end-of-verb = ![\s\S]
+rule block = statement*
+rule statement = branch | loop | fork | attempt | jump | return | expression-statement | `;`
+rule branch = kw-if condition block else-if* otherwise? kw-endif
+rule else-if = kw-elseif condition block
+rule otherwise = kw-else block
+rule condition = `(` expr `)`
+rule loop = kw-while name? condition block kw-endwhile #while | kw-for name kw-in (condition | range) block kw-endfor #for
+rule range = `[` expr `..` expr `]`
+rule fork = kw-fork name? condition block kw-endfork
+rule attempt = kw-try block (handler+ | cleanup) kw-endtry
+rule handler = kw-except name? `(` codes `)` block
+rule cleanup = kw-finally block
+rule jump = kw-break name? `;` #break | kw-continue name? `;` #continue
+rule return = kw-return expr? `;`
+rule expression-statement = expr `;`
+
+// Assignment and exponentiation associate to the right. && and || share a level.
+rule expr = (scatter equals expr) | (conditional (equals expr)?)
+rule equals = `=` ![=>]
+rule scatter = `{` target (`,` target)* `}`
+rule target = `?` name (equals expr)? #optional | `@` name #rest | name #required
+rule conditional = logic (`?` expr `|` logic)?
+rule logic = comparison (logical-op comparison)*
+rule logical-op = `&&` | `||`
+rule comparison = sum (compare-op sum)*
+rule compare-op = `==` | `!=` | `<=` | `>=` | `<` | `>` | kw-in
+rule sum = product (add-op product)*
+rule add-op = `+` | `-`
+rule product = power (mul-op power)*
+rule mul-op = `*` | `/` | `%`
+rule power = unary (exponent power)?
+rule exponent = `^`
+rule unary = prefix unary #prefix | atom suffix* #postfix
+rule prefix = `!` | `-`
+rule atom = group | list | catch | string | object | number | system | last | error | builtin | name
+rule group = `(` expr `)`
+rule list = `{` arguments? `}`
+rule suffix = property | call | subscript
+rule property = `.` ![.] member
+rule call = `:` member parens
+rule member = name | group
+rule system = `$` name parens?
+rule last = `$`
+rule subscript = `[` expr (`..` expr)? `]`
+rule builtin = pass parens #pass | name parens
+rule pass = i`pass` !word-char
+rule parens = `(` arguments? `)`
+rule arguments = argument (`,` argument)*
+rule argument = `@` expr #splice | expr
+rule catch = [`] expr `!` codes (`=>` expr)? `'`
+rule codes = kw-any #any | arguments
+
+rule object = object-token
+rule object-token raw = `#` `-`? digits
+rule number = numeric
+rule numeric raw = (digits (`.` ![.] [0-9]*)? | `.` digits) ([eE] [+-]? digits)?
+rule digits raw = [0-9]+
+rule string = quoted
+rule quoted raw = `"` ([\\] [^\r\n] | [^"\\\r\n])* `"`
+rule error = error-token
+rule error-token raw = [Ee] [_] (i`NONE` | i`TYPE` | i`DIV` | i`PERM` | i`PROPNF` | i`VERBNF` | i`VARNF` | i`INVIND` | i`RECMOVE` | i`MAXREC` | i`RANGE` | i`ARGS` | i`NACC` | i`INVARG` | i`QUOTA` | i`FLOAT`) !word-char
+rule name = !reserved !error-token identifier
+rule identifier raw = [A-Za-z_] word-char*
+rule word-char raw = [A-Za-z_0-9]
+rule reserved = kw-if | kw-else | kw-elseif | kw-endif | kw-for | kw-in | kw-endfor | kw-while | kw-endwhile | kw-fork | kw-endfork | kw-return | kw-continue | kw-break | kw-try | kw-except | kw-any | kw-finally | kw-endtry
+rule kw-if = i`if` !word-char
+rule kw-else = i`else` !word-char
+rule kw-elseif = i`elseif` !word-char
+rule kw-endif = i`endif` !word-char
+rule kw-for = i`for` !word-char
+rule kw-in = i`in` !word-char
+rule kw-endfor = i`endfor` !word-char
+rule kw-while = i`while` !word-char
+rule kw-endwhile = i`endwhile` !word-char
+rule kw-fork = i`fork` !word-char
+rule kw-endfork = i`endfork` !word-char
+rule kw-return = i`return` !word-char
+rule kw-continue = i`continue` !word-char
+rule kw-break = i`break` !word-char
+rule kw-try = i`try` !word-char
+rule kw-except = i`except` !word-char
+rule kw-any = i`any` !word-char
+rule kw-finally = i`finally` !word-char
+rule kw-endtry = i`endtry` !word-char
+end

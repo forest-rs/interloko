@@ -1,0 +1,169 @@
+//! Parse a LambdaMOO verb without executing it. The syntax tree retains
+//! the input, while the entire AST is addressed by IDs in two flat tables.
+
+mod ast;
+#[cfg(test)]
+mod tests;
+
+use std::fmt::Write;
+use std::io::{self, Read};
+use std::{env, fs, process::ExitCode};
+
+use arbeto::{
+    CompiledGrammar, RuleNode, interpret_region_lossless, interpret_rule_error_compiled,
+    line_column_at_byte_offset, parse_grammar_source_full,
+};
+use ast::{Ast, Kind, NodeId};
+
+const SAMPLE: &str = include_str!("../sample.moo");
+const USAGE: &str = "usage: arbeto_moo [--ast|--round-trip] [file|-]";
+
+fn grammar() -> CompiledGrammar<'static> {
+    CompiledGrammar::compose(
+        parse_grammar_source_full(include_str!("../verb.grammar")),
+        [],
+    )
+    .expect("valid verb grammar")
+}
+
+struct Verb<'s> {
+    syntax: RuleNode<'static, 's>,
+    ast: Ast,
+}
+
+impl<'s> Verb<'s> {
+    fn parse(
+        grammar: &CompiledGrammar<'static>,
+        source: &'s str,
+        offset: usize,
+    ) -> Result<Self, String> {
+        let syntax = interpret_region_lossless(grammar, "verb", source, offset)
+            .map_err(|error| {
+                let detail = interpret_rule_error_compiled(grammar, "verb", source, 0, offset);
+                let error = if detail.span.start > error.span.start {
+                    detail
+                } else {
+                    error
+                };
+                let (line, column) = line_column_at_byte_offset(source, error.span.start - offset);
+                let expected = error
+                    .expected
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" or ");
+                format!("{line}:{column}: expected {expected}")
+            })?
+            .root;
+        let ast = Ast::lower(&syntax)?;
+        Ok(Self { syntax, ast })
+    }
+
+    fn text(&self, id: NodeId) -> &'s str {
+        self.syntax
+            .text_at(self.ast[id].span)
+            .expect("verb node in region")
+    }
+
+    fn dump(&self) -> String {
+        let mut out = String::new();
+        for id in self.ast.ids() {
+            let n = &self.ast[id];
+            write!(out, "{id} {}..{} {:?}", n.span.start, n.span.end, n.kind).unwrap();
+            let children = self.ast.children(id);
+            if children.is_empty() {
+                write!(out, " {:?}", self.text(id)).unwrap();
+            } else {
+                for child in children {
+                    write!(out, " {child}").unwrap();
+                }
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    // Inspect every node once. No recursive traversal or parent pointers.
+    fn references(&self) -> String {
+        let mut refs = Vec::new();
+        for id in self.ast.ids() {
+            let children = self.ast.children(id);
+            match self.ast[id].kind {
+                Kind::Object => refs.push((id, "object")),
+                Kind::Builtin => refs.push((children[0], "builtin")),
+                Kind::Pass => refs.push((children[0], "inherited verb")),
+                Kind::Property | Kind::Call => {
+                    let receiver = children[0];
+                    let name = children[1];
+                    let label = match (
+                        self.ast[id].kind,
+                        self.ast[receiver].kind,
+                        self.ast[name].kind,
+                    ) {
+                        (Kind::Property, Kind::System, _) => "system property",
+                        (Kind::Call, Kind::System, _) => "system verb",
+                        (Kind::Property, _, Kind::Group) => "computed property",
+                        (Kind::Call, _, Kind::Group) => "computed verb",
+                        (Kind::Property, _, _) => "property",
+                        _ => "verb",
+                    };
+                    refs.push((name, label));
+                }
+                _ => {}
+            }
+        }
+        refs.sort_unstable_by_key(|&(id, _)| self.ast[id].span.start);
+        let mut out = String::new();
+        for (id, label) in refs {
+            let span = self.ast[id].span;
+            writeln!(
+                out,
+                "{}..{} {label} {}",
+                span.start,
+                span.end,
+                self.text(id)
+            )
+            .unwrap();
+        }
+        out
+    }
+}
+
+fn run() -> Result<(), String> {
+    let mut args = env::args().skip(1).peekable();
+    let mode = args.next_if(|arg| arg.starts_with("--"));
+    let path = args.next();
+    if args.next().is_some() {
+        return Err(USAGE.into());
+    }
+    let source = match path.as_deref() {
+        None => SAMPLE.to_owned(),
+        Some("-") => {
+            let mut text = String::new();
+            io::stdin()
+                .read_to_string(&mut text)
+                .map_err(|e| e.to_string())?;
+            text
+        }
+        Some(p) => fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?,
+    };
+    let verb = Verb::parse(&grammar(), &source, 0)?;
+    let result = match mode.as_deref() {
+        None => verb.references(),
+        Some("--ast") => verb.dump(),
+        Some("--round-trip") => verb.syntax.leaves().map(|node| node.text).collect(),
+        _ => return Err(USAGE.into()),
+    };
+    print!("{result}");
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
