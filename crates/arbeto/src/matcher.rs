@@ -764,42 +764,52 @@ pub fn interpret_region_recovering<'g, 's>(
     source: &'s str,
     source_offset: usize,
 ) -> RecoveryReport<'g, 's> {
-    let entry = grammar.lookup();
-    let fallback = || {
-        RecoveryReport::from_inspect(inspect_region_compiled(
-            grammar,
-            root_rule,
-            source,
-            source_offset,
-        ))
+    let mut storage = ParseStorage::new();
+    let mut context = storage.start(source, source_offset, grammar.lookup());
+    let Some(matched) = match_repetition(&mut context, root_rule) else {
+        return RecoveryReport::from_inspect(inspect_region_with(&mut context, root_rule));
     };
-    let Some(ResolvedRule {
-        rule,
-        owner: lookup,
-        ..
-    }) = entry.resolve_rule(root_rule)
-    else {
-        return fallback();
-    };
+    RecoveryReport {
+        root: Some(context.rule_node(matched.root)),
+        errors: matched.errors,
+        metrics: context.finish_metrics(),
+    }
+}
+
+struct Repetition<'g> {
+    root: NodeId,
+    item: &'g str,
+    errors: Vec<ParseError<'g>>,
+}
+
+// Keep the winning items in the same arena as ordinary rule matches.
+// Both projections see exactly the same boundaries and skipped regions.
+fn match_repetition<'g>(
+    context: &mut ParseContext<'_, 'g, '_>,
+    root_rule: &'g str,
+) -> Option<Repetition<'g>> {
+    let entry = context.root_lookup;
+    let source = context.source;
+    let source_offset = context.source_offset;
+    let target = entry.resolve_rule(root_rule)?;
+    let rule = target.rule;
+    let lookup = target.owner;
     if !rule.params.is_empty() || !rule.excluded_text.is_empty() || rule.shape == RuleShape::Token {
-        return fallback();
+        return None;
     }
     let [branch] = rule.expression.alternatives() else {
-        return fallback();
+        return None;
     };
     let origins = lookup.origins(rule);
-    let action_layer = origins
-        .first()
-        .map_or_else(|| lookup.action_layer(rule), |o| o.action_layer);
     let lookup = lookup.branch(origins, 0);
     let (body, alternative_name) = match_input(branch);
     let (inner, required) = match body {
         RuleExpression::ZeroOrMore(inner) => (inner, false),
         RuleExpression::OneOrMore(inner) => (inner, true),
-        _ => return fallback(),
+        _ => return None,
     };
     let RuleExpression::Rule(item) = inner.as_ref() else {
-        return fallback();
+        return None;
     };
     // Resolve the body in its author's scope, while the entry grammar
     // supplies the trivia policy for the whole parse.
@@ -808,9 +818,6 @@ pub fn interpret_region_recovering<'g, 's>(
     let item_raw = lookup
         .rule(item)
         .is_some_and(|rule| matches!(rule.trivia, TriviaMode::Raw));
-    let mut storage = ParseStorage::new();
-    let mut context = storage.start(source, source_offset, entry);
-    let mut children = Vec::new();
     let mut errors = Vec::new();
     let mut position = if raw { 0 } else { context.skip_trivia(0) };
     let mut skipped = None;
@@ -818,36 +825,26 @@ pub fn interpret_region_recovering<'g, 's>(
         if !raw && !item_raw {
             position = context.skip_trivia(position);
         }
-        let needs_first = required && children.is_empty() && skipped.is_none();
+        let needs_first = required && context.arena.pending.is_empty() && skipped.is_none();
         if position == source.len() && !needs_first {
             break;
         }
         // Only the first failure in a skipped region needs diagnostic storage.
         // It gets a fresh tracking parse below.
         context.collect_expected = false;
-        let result = interpret_rule(&mut context, lookup, item, position, RuleUse::Child);
+        let result = interpret_rule(context, lookup, item, position, RuleUse::Child);
         context.collect_expected = true;
         if let Ok(node) = result
             && (context.node_end(node) > position || position == source.len())
         {
             if let Some(start) = skipped.take() {
-                children.push(recovery_node(
-                    source,
-                    source_offset,
+                context.arena.push_leaf(
+                    RuleNodeKind::RecoveryError,
                     start,
                     context.arena.nodes[node].start,
-                ));
-            }
-            let item = &context.arena.nodes[node];
-            if item.inline {
-                children.extend(
-                    context.arena.links[item.children.clone()]
-                        .iter()
-                        .map(|&link| context.arena.materialize(link, source, source_offset)),
                 );
-            } else {
-                children.push(context.rule_node(node));
             }
+            context.arena.push_child(node);
             position = context.node_end(node);
             continue;
         }
@@ -874,41 +871,21 @@ pub fn interpret_region_recovering<'g, 's>(
         position = next_char_boundary(source, position);
     }
     if let Some(start) = skipped {
-        children.push(recovery_node(source, source_offset, start, source.len()));
+        context
+            .arena
+            .push_leaf(RuleNodeKind::RecoveryError, start, source.len());
     }
-
-    let root = RuleNode {
-        kind: RuleNodeKind::Rule {
-            name: root_rule,
-            action_layer,
+    let root = context.arena.finish(
+        &target,
+        RuleShape::Node,
+        0,
+        0,
+        ExpressionMatch {
+            alternative_name,
+            ..ExpressionMatch::at(source.len())
         },
-        span: Span::new(source_offset, source_offset + source.len()),
-        text: source,
-        children,
-        binding_name: None,
-        alternative_name,
-    };
-    RecoveryReport {
-        root: Some(root),
-        errors,
-        metrics: context.finish_metrics(),
-    }
-}
-
-fn recovery_node<'s>(
-    source: &'s str,
-    offset: usize,
-    start: usize,
-    end: usize,
-) -> RuleNode<'static, 's> {
-    RuleNode {
-        kind: RuleNodeKind::RecoveryError,
-        span: Span::new(offset + start, offset + end),
-        text: &source[start..end],
-        children: Vec::new(),
-        binding_name: None,
-        alternative_name: None,
-    }
+    );
+    Some(Repetition { root, item, errors })
 }
 
 fn next_char_boundary(source: &str, position: usize) -> usize {

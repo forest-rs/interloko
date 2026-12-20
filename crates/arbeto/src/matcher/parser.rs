@@ -106,6 +106,49 @@ impl<'a, 'g> Parser<'a, 'g> {
         super::syntax::parse(&mut self.start(source, source_offset), root_rule, None)
     }
 
+    /// Parse a top-level `item*` or `item+`, resuming at the next consuming
+    /// item after a failure. Each skipped run becomes a single error leaf.
+    /// Other root shapes use [`Self::parse_syntax`]. See also
+    /// [`crate::interpret_region_recovering`] for the plain tree projection.
+    #[must_use]
+    pub fn parse_repetition<'s>(
+        &mut self,
+        root_rule: &'g str,
+        source: &'s str,
+        source_offset: usize,
+    ) -> super::SyntaxTree<'g, 's> {
+        super::syntax::repetition(
+            self.grammar,
+            &mut self.start(source, source_offset),
+            root_rule,
+            || None,
+        )
+    }
+
+    /// Retry only the runs skipped by [`Self::parse_repetition`] with an
+    /// additional editing layer. The layer is built at most once, on failure.
+    /// A rejected layer, partial match or match without an `@recover` fallback
+    /// leaves the original skipped text and diagnostic intact.
+    ///
+    /// The returned tree retains original declaration IDs. Declarations from
+    /// the temporary layer have no origin in the base grammar. Work counters
+    /// include retries, while `memo_entries` counts only the primary parser.
+    #[must_use]
+    pub fn parse_repetition_with<'s>(
+        &mut self,
+        root_rule: &'g str,
+        source: &'s str,
+        source_offset: usize,
+        layer: impl FnOnce() -> crate::ParsedGrammarSource<'g>,
+    ) -> super::SyntaxTree<'g, 's> {
+        super::syntax::repetition(
+            self.grammar,
+            &mut self.start(source, source_offset),
+            root_rule,
+            || Some(layer()),
+        )
+    }
+
     /// Parse with a grammar that explicitly marks fallback rules with
     /// `@recover=target`. Each winning fallback becomes one error leaf with
     /// its exact spelling and origin. Nested failures in that leaf are hidden.

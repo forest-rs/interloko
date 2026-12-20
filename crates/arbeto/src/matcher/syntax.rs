@@ -231,14 +231,7 @@ pub(super) fn parse<'g, 's>(
     editing: Option<&CompiledGrammar<'g>>,
 ) -> SyntaxTree<'g, 's> {
     let (root, error) = match_region(context, rule);
-    // Recorded matches include speculative nodes and omit default trivia.
-    // Bound the estimate by the winning prefix so a failed parse or a large
-    // unparsed suffix cannot reserve a second copy of the match arena.
-    let capacity = root.map_or(2, |id| {
-        1 + context.arena.nodes.len().min(context.node_end(id))
-    });
-    let mut entries = Vec::<Entry>::with_capacity(capacity);
-    let mut open = usize::MAX;
+    let mut builder = Builder::new(context, root);
     let mut errors = Vec::new();
     let recover = |element: SyntaxElement<'g, 's>| {
         let (Some(grammar), Some(origin)) = (editing, element.origin) else {
@@ -259,24 +252,112 @@ pub(super) fn parse<'g, 's>(
         ));
         true
     };
+    events::emit_region(context, root, error.as_ref(), recover, |event| {
+        builder.push(event)
+    });
+    errors.extend(error);
+    builder.finish(context, errors)
+}
+
+pub(super) fn repetition<'g, 's>(
+    base: &CompiledGrammar<'g>,
+    context: &mut ParseContext<'_, 'g, 's>,
+    rule: &'g str,
+    layer: impl FnOnce() -> Option<crate::ParsedGrammarSource<'g>>,
+) -> SyntaxTree<'g, 's> {
+    let Some(matched) = super::match_repetition(context, rule) else {
+        return parse(context, rule, None);
+    };
+    let root = Some(matched.root);
+    let mut builder = Builder::new(context, root);
+    let overlay = if matched.errors.is_empty() {
+        None
+    } else {
+        layer().and_then(|source| {
+            let mut editing = base.clone();
+            editing.push_layer(source).ok()?;
+            Some(editing)
+        })
+    };
+    let Some(editing) = overlay else {
+        events::emit_region(context, root, None, |_| false, |event| builder.push(event));
+        return builder.finish(context, matched.errors);
+    };
+    let mut parser = editing.parser();
+    let mut failures = matched.errors.into_iter();
+    let mut errors = Vec::new();
+    let mut work = ParseMetrics::default();
     events::emit_region(
         context,
         root,
-        error.as_ref(),
-        recover,
-        |event| match event {
+        None,
+        |_| false,
+        |event| {
+            if let SyntaxEvent::Token(skipped) = event
+                && skipped.kind == RuleNodeKind::RecoveryError
+            {
+                let original = failures.next().expect("one diagnostic per skipped run");
+                let repair =
+                    parser.parse_recovering(matched.item, skipped.text, skipped.span.start);
+                work.include_work(repair.metrics);
+                if builder.append_repair(base, repair, &mut errors) {
+                    return;
+                }
+                errors.push(original);
+            }
+            builder.push(event);
+        },
+    );
+    // A required first item at EOF has no skipped bytes.
+    errors.extend(failures);
+    context.metrics.include_work(work);
+    builder.finish(context, errors)
+}
+
+impl ParseMetrics {
+    // Memo storage belongs to the parser that performed the work.
+    fn include_work(&mut self, other: Self) {
+        self.rule_attempts += other.rule_attempts;
+        self.memo_hits += other.memo_hits;
+        self.memo_misses += other.memo_misses;
+        self.memo_probes += other.memo_probes;
+        self.nodes_recorded += other.nodes_recorded;
+    }
+}
+
+struct Builder<'g> {
+    entries: Vec<Entry<'g>>,
+    open: usize,
+}
+
+impl<'g> Builder<'g> {
+    fn new(context: &ParseContext<'_, 'g, '_>, root: Option<super::NodeId>) -> Self {
+        // Recorded matches include speculative nodes and omit default trivia.
+        // Bound the estimate by the winning prefix so a failed parse or a large
+        // unparsed suffix cannot reserve a second copy of the match arena.
+        let capacity = root.map_or(2, |id| {
+            1 + context.arena.nodes.len().min(context.node_end(id))
+        });
+        Self {
+            entries: Vec::with_capacity(capacity),
+            open: usize::MAX,
+        }
+    }
+
+    fn push(&mut self, event: SyntaxEvent<'g, '_>) {
+        match event {
             SyntaxEvent::Start(element) | SyntaxEvent::Token(element) => {
                 let subtree_len = if matches!(event, SyntaxEvent::Start(_)) {
-                    core::mem::replace(&mut open, entries.len())
+                    core::mem::replace(&mut self.open, self.entries.len())
                 } else {
                     1
                 };
                 // The hint is usually close. Grow geometrically without
                 // doubling the retained buffer for a few extra trivia leaves.
-                if entries.len() == entries.capacity() {
-                    entries.reserve_exact(1 + entries.len() / 4);
+                if self.entries.len() == self.entries.capacity() {
+                    self.entries.reserve_exact(1 + self.entries.len() / 4);
                 }
-                entries.push(Entry {
+                self.entries.push(Entry {
                     kind: element.kind,
                     origin: element.origin,
                     alternative_name: element.alternative_name,
@@ -286,19 +367,53 @@ pub(super) fn parse<'g, 's>(
                 });
             }
             SyntaxEvent::Finish => {
-                let len = entries.len() - open;
-                open = core::mem::replace(&mut entries[open].subtree_len, len);
+                let len = self.entries.len() - self.open;
+                self.open = core::mem::replace(&mut self.entries[self.open].subtree_len, len);
             }
-        },
-    );
-    debug_assert_eq!(open, usize::MAX);
-    errors.extend(error);
-    SyntaxTree {
-        entries,
-        source: context.source,
-        offset: context.source_offset,
-        errors,
-        metrics: context.finish_metrics(),
+        }
+    }
+
+    fn append_repair(
+        &mut self,
+        base: &CompiledGrammar<'g>,
+        repair: SyntaxTree<'g, '_>,
+        errors: &mut Vec<ParseError<'g>>,
+    ) -> bool {
+        // A root mismatch or unparsed suffix is a direct child of the region.
+        if repair.errors.is_empty()
+            || repair
+                .root()
+                .children()
+                .any(|child| child.element().kind == RuleNodeKind::RecoveryError)
+        {
+            return false;
+        }
+        errors.extend(repair.errors);
+        // Drop only the region wrapper. Its outer trivia belongs to the
+        // enclosing repetition and keeps sibling offsets exact.
+        self.entries
+            .extend(repair.entries.into_iter().skip(1).map(|mut entry| {
+                entry.origin = entry
+                    .origin
+                    .filter(|id| base.declaration(id.declaration).is_some());
+                entry
+            }));
+        true
+    }
+
+    fn finish<'s>(
+        self,
+        context: &ParseContext<'_, 'g, 's>,
+        errors: Vec<ParseError<'g>>,
+    ) -> SyntaxTree<'g, 's> {
+        debug_assert_eq!(self.open, usize::MAX);
+        SyntaxTree {
+            entries: self.entries,
+            source: context.source,
+            offset: context.source_offset,
+            errors,
+            metrics: context.finish_metrics(),
+        }
     }
 }
 
@@ -415,6 +530,98 @@ mod origins {
             let error = children.last().unwrap().element();
             assert_eq!(error.kind, RuleNodeKind::RecoveryError);
             assert_eq!(error.origin, None);
+        }
+    }
+
+    #[test]
+    fn repetition_preserves_trivia_unicode_and_required_eof_errors() {
+        let g = CompiledGrammar::compile(parse_grammar_source(
+            "rule file = item+
+             rule item = [0-9]",
+        ));
+        let mut parser = g.parser();
+        for text in ["  1 λ 2 ? ", "  ", "", " 1 2 "] {
+            let tree = parser.parse_repetition("file", text, 11);
+            let plain = crate::interpret_region_recovering(&g, "file", text, 11);
+            assert_eq!(tree.errors, plain.errors);
+            assert_eq!(
+                tree.root()
+                    .leaves()
+                    .map(|n| n.text())
+                    .collect::<alloc::string::String>(),
+                text
+            );
+            let root = plain.root.unwrap();
+            assert!(
+                tree.root()
+                    .find_rule("file")
+                    .unwrap()
+                    .walk()
+                    .filter(|n| !matches!(n.element().kind, RuleNodeKind::Trivia { .. }))
+                    .map(|n| (n.element().kind, n.span(), n.text()))
+                    .eq(root.walk().map(|n| (n.kind, n.span, n.text)))
+            );
+        }
+        assert_eq!(
+            parser.parse_repetition("item", "1 ?", 5),
+            parser.parse_syntax("item", "1 ?", 5)
+        );
+    }
+
+    #[test]
+    fn editing_layer_only_replaces_complete_repairs_in_skipped_runs() {
+        let g = CompiledGrammar::compile_named(
+            "base",
+            parse_grammar_source(
+                "rule file = item*
+             rule item = `(` digit `)` => make()
+             rule digit = [0-9]",
+            ),
+        );
+        let mut parser = g.parser();
+        let valid = parser.parse_repetition_with("file", "(1)", 0, || panic!("valid input"));
+        assert!(valid.errors.is_empty());
+
+        let input = "(?)  (1) (?) ! (2) (x) (3) (?)";
+        let tree = parser.parse_repetition_with("file", input, 7, || {
+            parse_grammar_source_full(
+                "grammar editing extends base
+             rule digit := [0-9] | damaged | `x`
+             rule damaged @recover=digit = `?`
+             end",
+            )
+        });
+        assert_eq!(tree.errors.len(), 4);
+        let root = tree.root();
+        assert_eq!(
+            root.leaves()
+                .map(|n| n.text())
+                .collect::<alloc::string::String>(),
+            input
+        );
+        let damaged = root
+            .walk()
+            .filter(|n| n.element().kind == RuleNodeKind::RecoveryError)
+            .map(|n| n.text())
+            .collect::<Vec<_>>();
+        assert_eq!(damaged, ["?", "(?) ! ", "(x) ", "?"]);
+        let items = root
+            .walk()
+            .filter(|n| n.is_rule("item"))
+            .collect::<Vec<_>>();
+        assert_eq!(items.len(), 5);
+        assert!(items.iter().all(|n| n.action(&g).is_some()));
+        assert_eq!(items[0].find_rule("digit").unwrap().element().origin, None);
+        assert!(
+            items[1]
+                .find_rule("digit")
+                .unwrap()
+                .element()
+                .origin
+                .is_some()
+        );
+        for n in root.walk() {
+            assert_eq!(root.text_at(n.span()), Some(n.text()));
         }
     }
 
