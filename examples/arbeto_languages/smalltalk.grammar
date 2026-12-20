@@ -1,11 +1,12 @@
 grammar smalltalk
 // One method in the browser, before any file-out encoding.
 rule trivia raw = [\s]+ | `"` [^"]* `"`
-rule method = pattern pragma* (temporaries pragma*)? statements?
+rule method = pattern body
+rule body = pragma* (temporaries pragma*)? statements?
 rule pattern = keyword-pattern | binary-pattern | unary-pattern
 rule unary-pattern = selector:identifier => method(selector: selector)
-rule binary-pattern = selector:operator variable => method(selector: selector)
-rule keyword-pattern = (part:keyword variable)+ => method(selector: part*)
+rule binary-pattern = selector:operator variable => method(selector: selector, arguments: variable*)
+rule keyword-pattern = (part:keyword variable)+ => method(selector: part*, arguments: variable*)
 rule pragma = `<` (identifier | (keyword (literal | identifier))+) `>`
 rule temporaries = `|` variable* `|`
 rule statements = (expression `.`)* (return | expression)?
@@ -17,8 +18,8 @@ rule keyword-expression = binary-expression keyword-send?
 rule binary-expression = unary-expression binary-send*
 rule unary-expression = primary unary-send*
 rule unary-send = selector:identifier => send(selector: selector)
-rule binary-send = selector:operator unary-expression => send(selector: selector)
-rule keyword-send = (part:keyword binary-expression)+ => send(selector: part*)
+rule binary-send = selector:operator unary-expression => send(selector: selector, arguments: unary-expression*)
+rule keyword-send = (part:keyword binary-expression)+ => send(selector: part*, arguments: binary-expression*)
 rule primary = variable | literal | block | dynamic-array | `(` expression `)`
 rule block = `[` ((`:` variable)+ `|`)? temporaries? statements? `]`
 rule dynamic-array = `{` (expression (`.` expression)* `.`?)? `}`
