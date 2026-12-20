@@ -4,9 +4,7 @@ mod ast;
 #[cfg(test)]
 mod pharo;
 
-use arbeto::{
-    CompiledGrammar, ExpectedFragment, interpret_region_lossless, interpret_rule_error_compiled,
-};
+use arbeto::{CompiledGrammar, ExpectedFragment, SyntaxTree, interpret_rule_error_compiled};
 use ast::Method;
 
 pub const SAMPLE: &str = include_str!("../select.st");
@@ -14,29 +12,33 @@ pub const DAMAGED: &str = include_str!("../recover.st");
 const GRAMMAR: &str = include_str!("../smalltalk.arbeto");
 
 fn method<'s>(grammar: &CompiledGrammar<'static>, source: &'s str) -> Result<Method<'s>, String> {
-    let parse = interpret_region_lossless(grammar, "method", source, 0).map_err(|error| {
-        // Only pay for farthest-failure tracking after an unsuccessful parse.
-        let detail = interpret_rule_error_compiled(grammar, "method", source, 0, 0);
-        let error = if detail.span.start > error.span.start {
-            detail
-        } else {
-            error
-        };
-        let label = if error.expected.contains(&ExpectedFragment::Rule("primary")) {
-            Some("an expression")
-        } else if error.expected == [ExpectedFragment::NegativeLookahead] {
-            Some("end of method")
-        } else {
-            None
-        };
-        super::diagnostic(source, &error, label)
-    })?;
-    Method::lower(grammar, parse.root)
+    let tree = grammar
+        .parser()
+        .parse_syntax("method", source, 0)
+        .into_result()
+        .map_err(|error| {
+            // Only pay for farthest-failure tracking after an unsuccessful parse.
+            let detail = interpret_rule_error_compiled(grammar, "method", source, 0, 0);
+            let error = if detail.span.start > error.span.start {
+                detail
+            } else {
+                error
+            };
+            let label = if error.expected.contains(&ExpectedFragment::Rule("primary")) {
+                Some("an expression")
+            } else if error.expected == [ExpectedFragment::NegativeLookahead] {
+                Some("end of method")
+            } else {
+                None
+            };
+            super::diagnostic(source, &error, label)
+        })?;
+    Method::lower(grammar, tree)
 }
 
 pub fn round_trip(source: &str) -> Result<String, String> {
     let method = method(&super::compile(GRAMMAR, &[]), source)?;
-    Ok(method.syntax.leaves().map(|n| n.text).collect())
+    Ok(method.syntax.root().leaves().map(|n| n.text()).collect())
 }
 
 pub fn parse(source: &str) -> Result<String, String> {
@@ -104,7 +106,7 @@ fn shape(grammar: &CompiledGrammar<'static>, name: &str) -> Result<Shape, String
         .map_err(|_| format!("invalid Smalltalk selector {name:?}"))?;
     Ok(if name.ends_with(':') {
         Shape::Keyword(name.matches(':').count())
-    } else if tree.find_rule("operator-text").is_some() {
+    } else if tree.root().find_rule("operator-text").is_some() {
         Shape::Binary
     } else {
         Shape::Unary
@@ -135,6 +137,22 @@ fn parses_methods_and_assembles_selectors() {
 }
 
 #[test]
+fn chained_assignment_folds_to_the_right_and_keeps_each_target_span() {
+    use ast::Kind;
+    let m = method(&super::compile(GRAMMAR, &[]), "set a := b := 42").unwrap();
+    let Kind::Assign { target, value } = &m.body[0].kind else {
+        panic!("outer assignment")
+    };
+    assert_eq!(m.text(*target), "a");
+    assert_eq!(m.text(value.span), "b := 42");
+    let Kind::Assign { target, value } = &value.kind else {
+        panic!("inner assignment")
+    };
+    assert_eq!(m.text(*target), "b");
+    assert_eq!(m.text(value.span), "42");
+}
+
+#[test]
 fn diagnostics_point_to_missing_operands_inside_optional_statements() {
     assert_eq!(
         parse("bad ^ [ :x | x + ]").unwrap_err(),
@@ -155,14 +173,19 @@ fn comments_and_selector_parts_refer_to_the_original_bytes() {
     let source = "\"π\"\r\nat: i \"middle\" put: v\r\n  ^ { '\"'. $\". v }\r\n\"end\"  ";
     let m = method(&super::compile(GRAMMAR, &[]), source).unwrap();
     assert_eq!(
-        m.syntax.leaves().map(|n| n.text).collect::<String>(),
+        m.syntax
+            .root()
+            .leaves()
+            .map(|n| n.text())
+            .collect::<String>(),
         source
     );
     let comments = m
         .syntax
+        .root()
         .leaves()
-        .filter(|n| n.alternative_name == Some("comment"))
-        .map(|n| n.text);
+        .filter(|n| n.element().alternative_name == Some("comment"))
+        .map(|n| n.text());
     assert!(comments.eq(["\"π\"", "\"middle\"", "\"end\""]));
     assert!(
         m.header
@@ -238,9 +261,9 @@ fn rename_requires_a_valid_matching_selector_with_the_same_shape() {
     assert!(rename("bad ^ [", "bad", "good").is_err());
 }
 
-pub fn recover(source: &str) -> arbeto::RecoveryReport<'static, '_> {
+pub fn recover(source: &str) -> SyntaxTree<'static, '_> {
     let g = super::compile(GRAMMAR, &[include_str!("../smalltalk-recover.arbeto")]);
-    arbeto::inspect_region_lossless(&g, "method", source, 0).with_recovery(&g)
+    g.parser().parse_recovering("method", source, 0)
 }
 
 #[test]
@@ -248,16 +271,16 @@ fn damaged_expression_retains_following_send_and_return() {
     let text = "example\n x := 'a.b' + . self next. ^x";
     let recovery = recover(text);
     assert_eq!(recovery.errors.len(), 1);
-    let tree = recovery.root.unwrap();
-    assert_eq!(tree.find_rule("unary-send").unwrap().text, "next");
-    assert_eq!(tree.find_rule("return").unwrap().text, "^x");
-    assert_eq!(tree.leaves().map(|n| n.text).collect::<String>(), text);
+    let tree = recovery.root();
+    assert_eq!(tree.find_rule("unary-send").unwrap().text(), "next");
+    assert_eq!(tree.find_rule("return").unwrap().text(), "^x");
+    assert_eq!(tree.leaves().map(|n| n.text()).collect::<String>(), text);
 }
 
 #[test]
 fn multiple_errors_stay_local_to_the_method_block_and_array() {
     let report = recover(DAMAGED);
-    let tree = report.root.unwrap();
+    let tree = report.root();
     let failures = report
         .errors
         .iter()
@@ -267,23 +290,23 @@ fn multiple_errors_stay_local_to_the_method_block_and_array() {
         failures,
         ["1 + .", "record: .", "2 + ."].map(|s| DAMAGED.find(s).unwrap() + s.len() - 1)
     );
-    let damaged = |n: &arbeto::RuleNode| {
+    let damaged = |n: arbeto::SyntaxCursor<'_, '_, '_>| {
         n.walk()
-            .filter(|n| n.kind == arbeto::RuleNodeKind::RecoveryError)
+            .filter(|n| n.element().kind == arbeto::RuleNodeKind::RecoveryError)
             .count()
     };
-    assert_eq!(damaged(&tree), 3);
+    assert_eq!(damaged(tree), 3);
     assert_eq!(damaged(tree.find_rule("block").unwrap()), 1);
     assert_eq!(damaged(tree.find_rule("dynamic-array").unwrap()), 1);
     assert_eq!(
-        tree.find_rules("unary-send")
-            .iter()
-            .map(|n| n.text)
+        tree.walk()
+            .filter(|n| n.is_rule("unary-send"))
+            .map(|n| n.text())
             .collect::<Vec<_>>(),
         ["price", "flush"]
     );
-    assert_eq!(tree.find_rule("return").unwrap().text, "^prices");
-    assert_eq!(tree.leaves().map(|n| n.text).collect::<String>(), DAMAGED);
+    assert_eq!(tree.find_rule("return").unwrap().text(), "^prices");
+    assert_eq!(tree.leaves().map(|n| n.text()).collect::<String>(), DAMAGED);
 }
 
 #[test]
@@ -291,12 +314,12 @@ fn missing_return_operand_recovers_at_the_closing_bracket_or_eof() {
     let text = "broken [ ^ ] value. self flush. ^";
     let report = recover(text);
     assert_eq!(report.errors.len(), 2);
-    let tree = report.root.unwrap();
+    let tree = report.root();
     assert!(
-        tree.find_rules("unary-send")
-            .iter()
-            .any(|n| n.text == "flush")
+        tree.walk()
+            .filter(|n| n.is_rule("unary-send"))
+            .any(|n| n.text() == "flush")
     );
-    assert_eq!(tree.leaves().map(|n| n.text).collect::<String>(), text);
+    assert_eq!(tree.leaves().map(|n| n.text()).collect::<String>(), text);
     assert!(recover(SAMPLE).errors.is_empty());
 }

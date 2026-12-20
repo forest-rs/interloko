@@ -30,6 +30,7 @@ fn fetch(package: &str, class: &str) -> String {
 #[ignore = "downloads pinned Pharo 15 sources with curl"]
 fn pharo_methods_keep_file_coordinates() {
     let grammar = crate::compile(GRAMMAR, &[TONEL]);
+    let mut parser = grammar.parser();
     let mut nodes = 0;
     let mut parts = 0;
     let mut messages = 0;
@@ -59,13 +60,14 @@ fn pharo_methods_keep_file_coordinates() {
             let start = file.len() - region.len();
             let end = start + region.find("\n]\n").expect("method terminator") + 2;
             let input = &file[start..end];
-            let tree = interpret_region_lossless(&grammar, "in-file", input, start)
-                .unwrap_or_else(|error| panic!("{class} at {start}: {error:?}"))
-                .root;
-            assert_eq!(tree.span, Span::new(start, end));
-            let method = Method::lower(&grammar, tree).unwrap();
-            let tree = &method.syntax;
-            assert_eq!(tree.leaves().map(|n| n.text).collect::<String>(), input);
+            let syntax = parser
+                .parse_syntax("in-file", input, start)
+                .into_result()
+                .unwrap_or_else(|error| panic!("{class} at {start}: {error:?}"));
+            let method = Method::lower(&grammar, syntax).unwrap();
+            let tree = method.syntax.root();
+            assert_eq!(tree.span(), Span::new(start, end));
+            assert_eq!(tree.leaves().map(|n| n.text()).collect::<String>(), input);
             let header = input.split_once(" [").unwrap().0;
             let words = header.split_whitespace();
             let first = words.clone().next().unwrap();
@@ -82,7 +84,12 @@ fn pharo_methods_keep_file_coordinates() {
                 .collect();
             assert_eq!(selector, expected_name, "{class} >> {header}");
 
-            let owned = tree.to_owned_tree();
+            // Keep the recursive reader as an independent reference only in
+            // this test. Semantic lowering above consumes indexed syntax.
+            let owned = interpret_region_lossless(&grammar, "in-file", input, start)
+                .unwrap()
+                .root
+                .to_owned_tree();
             assert_eq!(
                 owned.leaves().map(|n| n.text.as_str()).collect::<String>(),
                 input
@@ -90,23 +97,24 @@ fn pharo_methods_keep_file_coordinates() {
             let mut retained = owned.walk();
             for node in tree.walk() {
                 let copy = retained.next().unwrap();
-                assert_eq!(&file[node.span.start..node.span.end], node.text);
-                assert_eq!(copy.span, node.span);
-                assert_eq!(copy.text, node.text);
+                assert_eq!(&file[node.span().start..node.span().end], node.text());
+                assert_eq!(copy.span, node.span());
+                assert_eq!(copy.text, node.text());
                 assert_eq!(copy.name(), node.name());
-                assert_eq!(copy.binding_name.as_deref(), node.binding_name);
-                assert_eq!(copy.alternative_name.as_deref(), node.alternative_name);
+                assert_eq!(copy.binding_name.as_deref(), node.element().binding_name);
+                assert_eq!(
+                    copy.alternative_name.as_deref(),
+                    node.element().alternative_name
+                );
                 assert_eq!(copy.action(&grammar), node.action(&grammar));
-                assert!(
-                    node.children
-                        .iter()
-                        .all(|child| node.span.contains_span(child.span))
-                );
-                assert!(
-                    node.children
-                        .windows(2)
-                        .all(|pair| pair[0].span.end <= pair[1].span.start)
-                );
+                let mut next = node.span().start;
+                for child in node.children() {
+                    assert_eq!(next, child.span().start);
+                    next = child.span().end;
+                }
+                if node.children().next().is_some() {
+                    assert_eq!(next, node.span().end);
+                }
                 nodes += 1;
             }
             assert!(retained.next().is_none());
@@ -115,20 +123,20 @@ fn pharo_methods_keep_file_coordinates() {
                 .filter_map(|node| node.action(&grammar).map(|a| (node, a)));
             method.visit_messages(|message| {
                 let (node, action) = actions.next().unwrap();
-                assert_eq!(message.span, node.span);
+                assert_eq!(message.span, node.span());
                 assert!(
                     message.arguments.iter().map(|e| e.span).eq(node
                         .captures(action, "arguments")
                         .into_iter()
                         .flatten()
-                        .map(|n| n.span))
+                        .map(|n| n.span()))
                 );
                 assert!(
                     message
                         .selector
                         .iter()
                         .copied()
-                        .eq(node.captures(action, "selector").unwrap().map(|n| n.span))
+                        .eq(node.captures(action, "selector").unwrap().map(|n| n.span()))
                 );
                 for part in &message.selector {
                     assert!(

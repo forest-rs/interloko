@@ -1,6 +1,6 @@
 //! Expand top-level comma and semicolon shorthand while preserving RDF terms.
 
-use arbeto::{RuleNode, Span};
+use arbeto::{Span, SyntaxTree};
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
@@ -16,7 +16,7 @@ fn grammar() -> arbeto::CompiledGrammar<'static> {
 // Preserve the relationship between expanded triples and their shared
 // source statement. A term points to its complete original spelling.
 struct Document<'s> {
-    syntax: RuleNode<'static, 's>,
+    syntax: SyntaxTree<'static, 's>,
     items: Vec<Item>,
 }
 
@@ -36,7 +36,7 @@ fn document(source: &str) -> Result<Document<'_>, String> {
     let tree = super::recognize(&grammar, "document", source)?;
     let mut items = Vec::new();
     let mut prefixes = BTreeSet::new();
-    for node in tree.walk() {
+    for node in tree.root().walk() {
         let Some(action) = node.action(&grammar) else {
             continue;
         };
@@ -47,38 +47,41 @@ fn document(source: &str) -> Result<Document<'_>, String> {
                     .captures(action, "prefix")
                     .ok_or("expected prefix capture")?
                 {
-                    prefixes.insert(prefix.text);
+                    prefixes.insert(prefix.text());
                 }
-                items.push(Item::Directive(node.span));
+                items.push(Item::Directive(node.span()));
             }
             "use" => {
                 let prefix = node
                     .captures(action, "prefix")
                     .and_then(|mut c| c.next())
                     .ok_or("missing prefix")?;
-                if !prefixes.contains(prefix.text) {
+                if !prefixes.contains(prefix.text()) {
                     return Err(format!(
                         "undeclared prefix {} at byte {}",
-                        prefix.text, prefix.span.start
+                        prefix.text(),
+                        prefix.span().start
                     ));
                 }
             }
             "iri-escape" | "string-scalar" => {
                 // The grammar checks the backslash, escape kind and digit count.
-                let scalar = u32::from_str_radix(&node.text[2..], 16)
+                let scalar = u32::from_str_radix(&node.text()[2..], 16)
                     .ok()
                     .and_then(char::from_u32)
                     .ok_or_else(|| {
                         format!(
                             "invalid Unicode escape {} at byte {}",
-                            node.text, node.span.start
+                            node.text(),
+                            node.span().start
                         )
                     })?;
                 if action.name == "iri-escape" && (scalar <= ' ' || r#"<>"{}|^\`"#.contains(scalar))
                 {
                     return Err(format!(
                         "forbidden IRI character {} at byte {}",
-                        node.text, node.span.start
+                        node.text(),
+                        node.span().start
                     ));
                 }
             }
@@ -90,15 +93,15 @@ fn document(source: &str) -> Result<Document<'_>, String> {
                     .ok_or("missing subject")?;
                 // Repeating an anonymous subject would allocate a different
                 // blank node for each property. Keep its source intact.
-                if subject.text.starts_with(['[', '(']) {
-                    items.push(Item::Anonymous(node.span));
+                if subject.text().starts_with(['[', '(']) {
+                    items.push(Item::Anonymous(node.span()));
                     continue;
                 }
                 let properties = node
                     .captures(action, "properties")
                     .and_then(|mut c| c.next())
                     .ok_or("missing properties")?;
-                for pair in &properties.children {
+                for pair in properties.named_children() {
                     let Some(link) = pair.action(&grammar) else {
                         continue;
                     };
@@ -111,10 +114,10 @@ fn document(source: &str) -> Result<Document<'_>, String> {
                         .ok_or("expected object captures")?
                     {
                         items.push(Item::Triple {
-                            statement: node.span,
-                            subject: subject.span,
-                            predicate: predicate.span,
-                            object: object.span,
+                            statement: node.span(),
+                            subject: subject.span(),
+                            predicate: predicate.span(),
+                            object: object.span(),
                         });
                     }
                 }
@@ -129,13 +132,18 @@ fn document(source: &str) -> Result<Document<'_>, String> {
 }
 
 pub fn round_trip(source: &str) -> Result<String, String> {
-    Ok(document(source)?.syntax.leaves().map(|n| n.text).collect())
+    Ok(document(source)?
+        .syntax
+        .root()
+        .leaves()
+        .map(|n| n.text())
+        .collect())
 }
 
 pub fn parse(source: &str) -> Result<String, String> {
     let doc = document(source)?;
     let mut out = String::new();
-    let text = |span| doc.syntax.text_at(span).expect("term in document");
+    let text = |span| doc.syntax.root().text_at(span).expect("term in document");
     for item in doc.items {
         match item {
             Item::Directive(span) => writeln!(out, "{}", text(span)),
@@ -252,7 +260,8 @@ fn restrict_and_restore_directives() {
     assert!(grammar.pop_layer());
     let tree = super::recognize(&grammar, "document", sparql).unwrap();
     assert_eq!(
-        tree.find_rule("directive")
+        tree.root()
+            .find_rule("directive")
             .unwrap()
             .action(&grammar)
             .unwrap()
@@ -281,33 +290,34 @@ fn expanded_triples_share_source_locations_and_keep_comments() {
     assert_eq!(terms.len(), 3);
     let (statement, subject, predicate, object) = terms[0];
     assert_eq!(
-        doc.syntax.text_at(statement),
+        doc.syntax.root().text_at(statement),
         Some("<s> <p> \"π#1\", # next\r\n  <o2>; <q> <o3>")
     );
-    assert_eq!(doc.syntax.text_at(object), Some("\"π#1\""));
+    assert_eq!(doc.syntax.root().text_at(object), Some("\"π#1\""));
     assert_eq!(terms[1].0, statement);
     assert_eq!(terms[1].1, subject);
     assert_eq!(terms[1].2, predicate);
     assert_eq!(terms[2].1, subject);
     assert_ne!(terms[2].2, predicate);
-    assert_eq!(doc.syntax.text_at(terms[1].3), Some("<o2>"));
+    assert_eq!(doc.syntax.root().text_at(terms[1].3), Some("<o2>"));
     assert!(
         doc.syntax
+            .root()
             .leaves()
-            .filter(|n| n.alternative_name == Some("comment"))
-            .map(|n| n.text)
+            .filter(|n| n.element().alternative_name == Some("comment"))
+            .map(|n| n.text())
             .eq(["# source", "# next"])
     );
     assert_eq!(round_trip(input).unwrap(), input);
 }
 
-pub fn recover(source: &str) -> arbeto::RecoveryReport<'static, '_> {
+pub fn recover(source: &str) -> SyntaxTree<'static, '_> {
     let mut g = grammar();
     g.push_layer(arbeto::parse_grammar_source_full(include_str!(
         "../turtle-recover.arbeto"
     )))
     .expect("valid editing layer");
-    arbeto::inspect_region_lossless(&g, "document", source, 0).with_recovery(&g)
+    g.parser().parse_recovering("document", source, 0)
 }
 
 #[test]
@@ -315,10 +325,10 @@ fn damaged_triple_does_not_end_at_a_dot_inside_a_literal() {
     let text = "<s> <p> 'x.y' , . # comment\n <s> <p> <o> .";
     let recovery = recover(text);
     assert_eq!(recovery.errors.len(), 1);
-    let tree = recovery.root.unwrap();
+    let tree = recovery.root();
     assert_eq!(
-        tree.find_rule("triple-statement").unwrap().text,
+        tree.find_rule("triple-statement").unwrap().text(),
         "<s> <p> <o> ."
     );
-    assert_eq!(tree.leaves().map(|n| n.text).collect::<String>(), text);
+    assert_eq!(tree.leaves().map(|n| n.text()).collect::<String>(), text);
 }

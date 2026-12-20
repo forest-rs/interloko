@@ -1,13 +1,13 @@
 //! Smalltalk syntax after resolving message precedence. All spans index
 //! the original file, including when only a method region was parsed.
 
-use arbeto::{CompiledGrammar, RuleNode, Span};
+use arbeto::{CompiledGrammar, Span, SyntaxCursor, SyntaxTree};
 
-type Node<'s> = RuleNode<'static, 's>;
+type Node<'a, 's> = SyntaxCursor<'a, 'static, 's>;
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub(super) struct Method<'s> {
-    pub syntax: Node<'s>,
+    pub syntax: SyntaxTree<'static, 's>,
     pub header: Message,
     pub body: Vec<Expr>,
 }
@@ -55,13 +55,20 @@ pub(super) enum Kind {
 }
 
 impl<'s> Method<'s> {
-    pub fn lower(grammar: &CompiledGrammar<'static>, syntax: Node<'s>) -> Result<Self, String> {
+    pub fn lower(
+        grammar: &CompiledGrammar<'static>,
+        syntax: SyntaxTree<'static, 's>,
+    ) -> Result<Self, String> {
         let builder = Builder(grammar);
-        let pattern = syntax
-            .find_rule("pattern")
-            .ok_or("missing method pattern")?;
-        let header = builder.message(named(pattern).next().ok_or("missing method selector")?)?;
-        let body = builder.body(syntax.find_rule("body").ok_or("missing method body")?)?;
+        let root = syntax.root();
+        let pattern = root.find_rule("pattern").ok_or("missing method pattern")?;
+        let header = builder.message(
+            pattern
+                .named_children()
+                .next()
+                .ok_or("missing method selector")?,
+        )?;
+        let body = builder.body(root.find_rule("body").ok_or("missing method body")?)?;
         Ok(Self {
             syntax,
             header,
@@ -70,7 +77,10 @@ impl<'s> Method<'s> {
     }
 
     pub fn text(&self, span: Span) -> &'s str {
-        self.syntax.text_at(span).expect("span within this method")
+        self.syntax
+            .root()
+            .text_at(span)
+            .expect("span within this method")
     }
 
     /// Visit the declaration, then sends in source order of their first part.
@@ -117,19 +127,15 @@ impl Message {
     }
 }
 
-fn named<'a, 's>(node: &'a Node<'s>) -> impl DoubleEndedIterator<Item = &'a Node<'s>> {
-    node.children.iter().filter(|child| child.is_named())
-}
-
 struct Builder<'a>(&'a CompiledGrammar<'static>);
 
 impl Builder<'_> {
-    fn message(&self, node: &Node<'_>) -> Result<Message, String> {
+    fn message(&self, node: Node<'_, '_>) -> Result<Message, String> {
         let action = node.action(self.0).ok_or("missing message action")?;
         let selector: Vec<_> = node
             .captures(action, "selector")
             .ok_or("missing selector capture")?
-            .map(|part| part.span)
+            .map(|part| part.span())
             .collect();
         if selector.is_empty() {
             return Err("empty selector".into());
@@ -141,18 +147,18 @@ impl Builder<'_> {
             .map(|arg| self.expr(arg))
             .collect::<Result<_, _>>()?;
         Ok(Message {
-            span: node.span,
+            span: node.span(),
             selector,
             arguments,
         })
     }
 
-    fn body(&self, node: &Node<'_>) -> Result<Vec<Expr>, String> {
+    fn body(&self, node: Node<'_, '_>) -> Result<Vec<Expr>, String> {
         let mut result = Vec::new();
-        for child in named(node) {
+        for child in node.named_children() {
             match child.name() {
                 Some("statements") => {
-                    for item in named(child) {
+                    for item in child.named_children() {
                         result.push(self.expr(item)?);
                     }
                 }
@@ -163,22 +169,30 @@ impl Builder<'_> {
         Ok(result)
     }
 
-    fn expr(&self, node: &Node<'_>) -> Result<Expr, String> {
-        let mut children = named(node);
+    fn expr(&self, node: Node<'_, '_>) -> Result<Expr, String> {
+        let mut children = node.named_children();
         let mut first = || children.next().ok_or("missing expression");
         let kind = match node.name() {
             Some("variable") => Kind::Variable,
             Some("literal") => Kind::Literal,
             Some("pragma") => Kind::Pragma,
-            Some("temporaries") => Kind::Temporaries(children.map(|v| v.span).collect()),
+            Some("temporaries") => Kind::Temporaries(children.map(|v| v.span()).collect()),
             Some("return") => Kind::Return(Box::new(self.expr(first()?)?)),
             Some("expression") => {
-                let mut value = self.expr(children.next_back().ok_or("missing value")?)?;
-                for target in children.rev() {
+                // Assignment associates right. Keep only the target spans
+                // while visiting children in source order.
+                let mut targets = Vec::new();
+                let mut rhs = first()?;
+                for next in children {
+                    targets.push(rhs.span());
+                    rhs = next;
+                }
+                let mut value = self.expr(rhs)?;
+                for target in targets.into_iter().rev() {
                     value = Expr {
-                        span: target.span.cover(value.span),
+                        span: target.cover(value.span),
                         kind: Kind::Assign {
-                            target: target.span,
+                            target,
                             value: Box::new(value),
                         },
                     };
@@ -195,7 +209,7 @@ impl Builder<'_> {
             Some("block") => Kind::Block {
                 parameters: children
                     .filter(|c| c.is_rule("variable"))
-                    .map(|v| v.span)
+                    .map(|v| v.span())
                     .collect(),
                 body: self.body(node)?,
             },
@@ -211,17 +225,18 @@ impl Builder<'_> {
             }
             Some("cascade") => {
                 let mut receiver = self.expr(first()?)?;
-                let mut initial = named(first()?);
-                let last = initial.next_back().ok_or("empty cascade")?;
+                let mut initial = first()?.named_children();
+                let mut last = initial.next().ok_or("empty cascade")?;
                 // In 'stream contents size; printString', both messages
                 // target the result of 'stream contents'.
                 for send in initial {
-                    receiver = receiver.send(self.message(send)?);
+                    receiver = receiver.send(self.message(last)?);
+                    last = send;
                 }
                 let mut arms = vec![vec![self.message(last)?]];
                 for arm in children {
                     arms.push(
-                        named(arm)
+                        arm.named_children()
                             .map(|m| self.message(m))
                             .collect::<Result<_, _>>()?,
                     );
@@ -234,7 +249,7 @@ impl Builder<'_> {
             other => return Err(format!("unexpected Smalltalk expression {other:?}")),
         };
         Ok(Expr {
-            span: node.span,
+            span: node.span(),
             kind,
         })
     }

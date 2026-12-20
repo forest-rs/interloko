@@ -10,8 +10,9 @@ cargo run -q -p arbeto_languages -- turtle
 printf 'twice: x ^ x + x' | cargo run -q -p arbeto_languages -- smalltalk -
 ```
 
-Both hosts keep a lossless syntax tree with grammar-labeled comment and
-whitespace leaves. Pass `--round-trip` to rebuild the input from those
+Both hosts read indexed, lossless syntax through Arbeto cursors. A cursor
+resolves actions from the winning declaration and reads captures directly
+from the child bindings. Comments and whitespace remain labeled leaves. Pass `--round-trip` to rebuild the input from those
 leaves after constructing the semantic objects. From the workspace root,
 these comparisons should produce no output.
 

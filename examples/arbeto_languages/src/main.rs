@@ -3,7 +3,7 @@
 use std::io::{self, Read};
 use std::{env, fs, process::ExitCode};
 
-use arbeto::{CompiledGrammar, RuleNode, interpret_region_lossless, parse_grammar_source_full};
+use arbeto::{CompiledGrammar, SyntaxTree, parse_grammar_source_full};
 
 mod smalltalk;
 mod turtle;
@@ -56,20 +56,20 @@ fn run() -> Result<(), String> {
             "smalltalk" => smalltalk::recover(&input),
             _ => turtle::recover(&input),
         };
-        let root = report.root.unwrap();
+        let root = report.root();
         for node in root.walk().filter(|n| {
             n.is_rule("unary-send")
                 || n.is_rule("keyword")
                 || n.is_rule("triple-statement")
                 || n.is_rule("return")
-                || n.kind == arbeto::RuleNodeKind::RecoveryError
+                || n.element().kind == arbeto::RuleNodeKind::RecoveryError
         }) {
             println!(
                 "{}..{} {} {:?}",
-                node.span.start,
-                node.span.end,
+                node.span().start,
+                node.span().end,
                 node.name().unwrap_or("error"),
-                node.text
+                node.text()
             );
         }
         if !report.errors.is_empty() {
@@ -112,9 +112,11 @@ fn recognize<'s>(
     grammar: &CompiledGrammar<'static>,
     root: &'static str,
     source: &'s str,
-) -> Result<RuleNode<'static, 's>, String> {
-    interpret_region_lossless(grammar, root, source, 0)
-        .map(|parse| parse.root)
+) -> Result<SyntaxTree<'static, 's>, String> {
+    grammar
+        .parser()
+        .parse_syntax(root, source, 0)
+        .into_result()
         .map_err(|error| diagnostic(source, &error, None))
 }
 
