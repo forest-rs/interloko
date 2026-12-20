@@ -4086,3 +4086,54 @@ fn region_replay_preserves_ordered_expectations_and_offsets() {
         ]
     );
 }
+
+#[test]
+fn event_output_matches_the_tree_without_emitting_speculation() {
+    let g = CompiledGrammar::compile(parse_grammar_source(
+        "rule trivia raw = [ ]+ #space | [!] #comment\nrule root = child `x` | part:child empty #chosen\nrule child = i`cat`\nrule empty = ![0-9]",
+    ));
+    let source = "! CaT !";
+    let tree = interpret_region_lossless(&g, "root", source, 30)
+        .unwrap()
+        .root;
+    let mut nodes = tree.walk();
+    let mut depth = 0;
+    let mut output = alloc::string::String::new();
+    visit_region_lossless(&g, "root", source, 30, |event| {
+        let item = match event {
+            SyntaxEvent::Start(e) => {
+                depth += 1;
+                e
+            }
+            SyntaxEvent::Token(e) => {
+                output.push_str(e.text);
+                e
+            }
+            SyntaxEvent::Finish => {
+                assert!(depth > 0);
+                depth -= 1;
+                return;
+            }
+        };
+        let n = nodes.next().unwrap();
+        assert_eq!(
+            item,
+            SyntaxElement {
+                kind: n.kind,
+                span: n.span,
+                text: n.text,
+                alternative_name: n.alternative_name,
+                binding_name: n.binding_name
+            }
+        );
+    })
+    .unwrap();
+    assert_eq!(depth, 0);
+    assert!(nodes.next().is_none());
+    assert_eq!(output, source);
+    for bad in ["dog", "cat ?"] {
+        assert!(
+            visit_region_lossless(&g, "root", bad, 30, |_| panic!("premature output")).is_err()
+        );
+    }
+}

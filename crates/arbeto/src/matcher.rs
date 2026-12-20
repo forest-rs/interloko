@@ -4,7 +4,9 @@
 //! expression evaluation, direct left-recursion seed-and-grow matching,
 //! top-level repetition recovery, and the public interpretation entry points.
 
+mod events;
 mod lossless;
+pub use events::{SyntaxElement, SyntaxEvent, visit_region_lossless};
 pub use lossless::{inspect_region_lossless, interpret_region_lossless};
 
 use alloc::vec;

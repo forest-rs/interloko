@@ -365,6 +365,29 @@ assert!(interpret_region_compiled(&compiled, "pair", "// nope\nalpha: beta", 0).
 
 ### Lossless syntax trees
 
+Hosts that own a syntax tree can call [`visit_region_lossless`] instead of
+building a [`RuleNode`] first. This is an additive API. Existing callers can
+keep their tree and traversal code. A builder receives balanced start and
+finish events plus tokens, including trivia. Events carry byte spans,
+grammar metadata and the actual source spelling. Failed parses emit nothing.
+
+```rust
+use arbeto::{CompiledGrammar, SyntaxEvent, parse_grammar_source, visit_region_lossless};
+
+let rules = parse_grammar_source(r"
+    rule word = i`example`
+");
+
+let grammar = CompiledGrammar::compile(rules);
+let mut text = String::new();
+visit_region_lossless(&grammar, "word", " Example ", 40, |event| {
+    if let SyntaxEvent::Token(token) = event {
+        text.push_str(token.text);
+    }
+}).unwrap();
+assert_eq!(text, " Example ");
+```
+
 Use [`interpret_region_lossless`] to keep whitespace and comments. The
 region wrapper contains the original rule and any leading and trailing
 trivia. Interior trivia appears between children. Prefer named captures
