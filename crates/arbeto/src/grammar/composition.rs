@@ -197,6 +197,9 @@ impl<'g> CompiledGrammar<'g> {
         if effective.trivia == super::TriviaMode::Default {
             effective.trivia = inherited.trivia;
         }
+        if effective.shape == super::RuleShape::Node {
+            effective.shape = inherited.shape;
+        }
         effective.local |= inherited.local;
         Edit {
             effective,

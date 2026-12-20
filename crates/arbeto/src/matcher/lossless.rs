@@ -74,7 +74,9 @@ pub fn inspect_region_lossless<'g, 's>(
 
 impl<'g, 's> ParseContext<'_, 'g, 's> {
     fn restore_trivia(&mut self, node: &mut RuleNode<'g, 's>) {
-        if node.children.is_empty() && (!node.is_named() || node.span.is_empty()) {
+        if node.children.is_empty()
+            && (!matches!(node.kind, RuleNodeKind::Rule { .. }) || node.span.is_empty())
+        {
             return;
         }
         let mut cursor = node.span.start;

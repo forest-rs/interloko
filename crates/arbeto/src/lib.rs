@@ -23,7 +23,7 @@ pub use expr::{
 pub use grammar::{
     AlternativeChange, AlternativeChangeKind, AlternativeExplanation, CompiledGrammar,
     EffectiveRule, EffectiveRuleResolution, NamedAlternative, OverriddenRule, RuleAnnotation,
-    RuleDefinitionKind, SourceAuthoredRule, TRIVIA_RULE_NAME, TriviaMode, TriviaPolicy,
+    RuleDefinitionKind, RuleShape, SourceAuthoredRule, TRIVIA_RULE_NAME, TriviaMode, TriviaPolicy,
 };
 pub use matcher::{
     SyntaxElement, SyntaxEvent, inspect_region, inspect_region_compiled, inspect_region_lossless,

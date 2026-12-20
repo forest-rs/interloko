@@ -22,9 +22,11 @@ pub struct SyntaxElement<'g, 's> {
 /// One step in a lossless traversal of a completed match.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SyntaxEvent<'g, 's> {
-    /// Open a region or named rule, including an empty one.
+    /// Open a region or retained branch, including an empty one.
     Start(SyntaxElement<'g, 's>),
-    /// Emit a terminal or trivia. Concatenating these reconstructs the input.
+    /// Emit a terminal, named token or trivia. Concatenating the text of
+    /// these events reconstructs the input. A `token` rule emits just this
+    /// event, with its name, span and any binding or alternative label.
     Token(SyntaxElement<'g, 's>),
     /// Close the most recent unmatched start.
     Finish,

@@ -104,9 +104,7 @@ pub enum GrammarSourceDiagnosticCode {
     UnknownAlternative,
     /// Subtraction would remove every alternative from a rule.
     EmptyChoice,
-    /// A `rule` line carried an unrecognized modifier token between the
-    /// name and the `=`. Recognized modifier tokens are `raw`, `local`, `@name`, and
-    /// `@name=value`.
+    /// A rule modifier was invalid or more than one tree shape was given.
     UnknownRuleModifier,
     /// A formal parameter is missing, malformed or repeated.
     InvalidParameters,
@@ -166,7 +164,7 @@ impl GrammarSourceDiagnosticCode {
             Self::EmptyChoice => "subtraction must leave at least one alternative",
             Self::InvalidAlternative => "expected a top-level alternative followed by #name",
             Self::UnknownRuleModifier => {
-                "unrecognized rule modifier; expected `raw`, `local`, `@name`, `@name=value`, or nothing"
+                "invalid rule modifiers. Use `raw`, `local`, annotations and at most one of `inline`, `collapse` or `token`"
             }
             Self::InvalidParameters => "formal parameters must be distinct nonempty names",
             Self::InvalidExpression => "malformed rule expression or missing operand",

@@ -113,6 +113,54 @@ rule string-literal raw = `"` until(`"`) `"`
 end
 ```
 
+### Choosing which rules appear in the tree
+
+Use at most one shape modifier per rule. It controls the syntax that a
+successful call contributes to its parent. Recognition, trivia policy and
+source coordinates stay the same.
+
+```rust
+use arbeto::{CompiledGrammar, interpret_region_lossless, parse_grammar_source};
+
+let grammar = CompiledGrammar::compile(parse_grammar_source(
+    "grammar expressions
+     rule line = sum `;`
+     rule sum collapse = atom (`+` atom)*
+     rule atom inline = word | number
+     rule word raw token = [a-z]+
+     rule number raw token = [0-9]+
+     end",
+));
+let simple = interpret_region_lossless(&grammar, "line", "foo;", 0).unwrap();
+assert!(simple.root.find_rule("sum").is_none());
+assert_eq!(simple.root.find_rule("word").unwrap().text, "foo");
+
+let text = "foo + 1;";
+let parsed = interpret_region_lossless(&grammar, "line", text, 0).unwrap();
+assert_eq!(parsed.root.find_rule("sum").unwrap().text, "foo + 1");
+assert_eq!(parsed.root.leaves().map(|n| n.text).collect::<String>(), text);
+```
+
+- `inline` passes the matched children through in source order. A binding on
+  the call applies to each child, as it does for a grouped expression.
+- `collapse` reuses a single unbound child if it covers the entire match.
+  Operators, delimiters and additional children keep the branch visible.
+- `token` emits one [named leaf](RuleNodeKind::Token). It keeps its spelling,
+  span and rule metadata. Its interior is opaque, including any bindings
+  and trivia. Use `raw` separately to disable implicit trivia skipping.
+
+The requested root keeps its name. A winning label, action or rule annotation
+also preserves a branch that would otherwise disappear. An edit with `+=` or
+`-=` inherits the shape unless the edit supplies one. A replacement with
+`:=` chooses its own shape.
+
+Existing grammars keep their trees. In Rust, prefer [`SourceAuthoredRule::new`]
+or add `shape: RuleShape::Node` to existing struct literals. Event consumers
+receive a [`SyntaxEvent::Token`] for a named token, with no surrounding
+start or finish events.
+
+### Rule annotations
+
 The same rule-header position also accepts inert annotations. Annotations are
 preserved on [`SourceAuthoredRule`] for callers and tools, but the grammar
 kernel does not interpret them while matching.

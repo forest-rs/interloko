@@ -15,7 +15,7 @@ use crate::expr::{
     GrammarAction, GrammarActionArg, GrammarActionTerm, RuleExpression, TransformOutput,
 };
 use crate::grammar::{
-    RuleAnnotation, RuleDefinitionKind, RuleLookup, SourceAuthoredRule, TriviaMode,
+    RuleAnnotation, RuleDefinitionKind, RuleLookup, RuleShape, SourceAuthoredRule, TriviaMode,
 };
 
 /// Parses the small line-oriented grammar source format.
@@ -187,7 +187,7 @@ fn parse_grammar_source_inner(
             ));
             continue;
         }
-        let Some((trivia, local, annotations)) = parse_rule_modifiers(modifier_remainder) else {
+        let Some(modifiers) = parse_rule_modifiers(modifier_remainder) else {
             diagnostics.push(GrammarSourceDiagnostic::new(
                 trimmed_span,
                 GrammarSourceDiagnosticCode::UnknownRuleModifier,
@@ -238,10 +238,11 @@ fn parse_grammar_source_inner(
             expression: parsed,
             action,
             excluded_text: Vec::new(),
-            annotations,
+            annotations: modifiers.annotations,
             source_span: trimmed_span,
-            trivia,
-            local,
+            trivia: modifiers.trivia,
+            shape: modifiers.shape,
+            local: modifiers.local,
             params,
             definition_kind,
         });
@@ -326,21 +327,34 @@ fn split_rule_definition(input: &str) -> Option<(&str, RuleDefinitionKind, &str)
     compact
 }
 
-fn parse_rule_modifiers(input: &str) -> Option<(TriviaMode, bool, Vec<RuleAnnotation<'_>>)> {
-    let mut trivia = TriviaMode::Default;
-    let mut local = false;
-    let mut annotations = Vec::new();
+#[derive(Default)]
+struct RuleModifiers<'g> {
+    trivia: TriviaMode,
+    local: bool,
+    shape: RuleShape,
+    annotations: Vec<RuleAnnotation<'g>>,
+}
+
+fn parse_rule_modifiers(input: &str) -> Option<RuleModifiers<'_>> {
+    let mut result = RuleModifiers::default();
     for modifier in split_whitespace_top_level(input) {
-        if modifier == "raw" {
-            trivia = TriviaMode::Raw;
-        } else if modifier == "local" {
-            local = true;
-        } else {
-            let annotation = parse_rule_annotation(modifier)?;
-            annotations.push(annotation);
+        match modifier {
+            "raw" => result.trivia = TriviaMode::Raw,
+            "local" => result.local = true,
+            "inline" | "collapse" | "token" => {
+                if result.shape != RuleShape::Node {
+                    return None;
+                }
+                result.shape = match modifier {
+                    "inline" => RuleShape::Inline,
+                    "collapse" => RuleShape::Collapse,
+                    _ => RuleShape::Token,
+                };
+            }
+            _ => result.annotations.push(parse_rule_annotation(modifier)?),
         }
     }
-    Some((trivia, local, annotations))
+    Some(result)
 }
 
 fn parse_rule_annotation(input: &str) -> Option<RuleAnnotation<'_>> {

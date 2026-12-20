@@ -19,8 +19,8 @@ use crate::class::character_class_contains;
 use crate::error::{ExpectedFragment, ParseError};
 use crate::expr::RuleExpression;
 use crate::grammar::{
-    CompiledGrammar, Origin, ResolvedRule, RuleId, RuleLookup, SourceAuthoredRule, TriviaMode,
-    TriviaPolicy,
+    CompiledGrammar, Origin, ResolvedRule, RuleId, RuleLookup, RuleShape, SourceAuthoredRule,
+    TriviaMode, TriviaPolicy,
 };
 use crate::tree::{Parse, ParseMetrics, ParseReport, RecoveryReport, RuleNode, RuleNodeKind};
 
@@ -65,6 +65,8 @@ type NodeId = usize;
 /// One node matched during a parse, before materialization as a
 /// [`RuleNode`].
 struct MatchNode<'g> {
+    /// Inline groups with multiple children share a run of links on memo hits.
+    inline: bool,
     alternative_name: Option<&'g str>,
     kind: RuleNodeKind<'g>,
     /// Region-relative matched byte range.
@@ -93,6 +95,9 @@ struct ChildLink<'g> {
 /// [`RuleNode`] tree is materialized once, from the final root.
 struct MatchArena<'g> {
     nodes: Vec<MatchNode<'g>>,
+    /// Direct terminals of a token have no independent syntax. Nested rule
+    /// calls still build their own memoizable result for other alternatives.
+    in_token: bool,
     /// Children of finished nodes and memoized parametric applications.
     links: Vec<ChildLink<'g>>,
     /// Children of in-progress matches, innermost last. A successful
@@ -105,6 +110,7 @@ impl<'g> MatchArena<'g> {
     const fn new() -> Self {
         Self {
             nodes: Vec::new(),
+            in_token: false,
             links: Vec::new(),
             pending: Vec::new(),
         }
@@ -112,30 +118,82 @@ impl<'g> MatchArena<'g> {
 
     /// Records a childless node and pushes it as a pending child.
     fn push_leaf(&mut self, kind: RuleNodeKind<'g>, start: usize, end: usize) {
+        if self.in_token {
+            return;
+        }
         let node = self.record(kind, start, end, 0..0, None);
         self.push_child(node);
     }
 
     fn push_child(&mut self, node: NodeId) {
-        self.pending.push(ChildLink {
-            node,
-            binding: None,
-        });
+        self.push_bound_child(node, None);
     }
 
-    /// Records a node whose children are the pending links above
-    /// `children_from`, removing them from the pending stack.
+    fn push_bound_child(&mut self, node: NodeId, binding: Option<&'g str>) {
+        if self.nodes[node].inline {
+            let from = self.pending.len();
+            self.push_stored_links(self.nodes[node].children.clone());
+            if binding.is_some() {
+                for link in &mut self.pending[from..] {
+                    link.binding = binding;
+                }
+            }
+        } else {
+            self.pending.push(ChildLink { node, binding });
+        }
+    }
+
+    /// Seal a rule at the point where its children and metadata are known.
+    /// Returning an existing child also makes memo hits reuse its node ID.
     fn finish(
         &mut self,
-        kind: RuleNodeKind<'g>,
+        rule: &SourceAuthoredRule<'g>,
+        shape: RuleShape,
         start: usize,
-        end: usize,
-        children_from: usize,
-        alternative_name: Option<&'g str>,
+        from: usize,
+        matched: ExpressionMatch<'g>,
     ) -> NodeId {
-        let children = self.store_links(children_from);
-        self.pending.truncate(children_from);
-        self.record(kind, start, end, children, alternative_name)
+        let ExpressionMatch {
+            end,
+            alternative_name,
+            action_layer,
+            ..
+        } = matched;
+        let name = rule.name;
+        if shape == RuleShape::Token {
+            self.pending.truncate(from);
+            return self.record(
+                RuleNodeKind::Token { name, action_layer },
+                start,
+                end,
+                0..0,
+                alternative_name,
+            );
+        }
+        let elide = shape != RuleShape::Node
+            && alternative_name.is_none()
+            && action_layer.is_none()
+            && rule.annotations.is_empty();
+        if elide
+            && let [child] = self.pending[from..]
+            && child.binding.is_none()
+            && self.nodes[child.node].start == start
+            && self.nodes[child.node].end == end
+        {
+            self.pending.truncate(from);
+            return child.node;
+        }
+        let children = self.store_links(from);
+        self.pending.truncate(from);
+        let node = self.record(
+            RuleNodeKind::Rule { name, action_layer },
+            start,
+            end,
+            children,
+            alternative_name,
+        );
+        self.nodes[node].inline = elide && shape == RuleShape::Inline;
+        node
     }
 
     /// Pushes a stored run of [`Self::links`] back as pending children.
@@ -160,6 +218,7 @@ impl<'g> MatchArena<'g> {
     ) -> NodeId {
         let id = self.nodes.len();
         self.nodes.push(MatchNode {
+            inline: false,
             alternative_name,
             kind,
             start,
@@ -217,7 +276,7 @@ struct ParseContext<'a, 'g, 's> {
     failures: Vec<ParseFailure<'g>>,
     metrics: ParseMetrics,
     // Region matching first tests the grammar without allocating expectations.
-    // Diagnostic and recovery calls always collect them.
+    // Recovery also defers them until a skipped region needs a diagnostic.
     collect_expected: bool,
     /// The failure that got farthest into the source, when the parse
     /// tracks it; see [`Self::tracking_farthest`].
@@ -304,7 +363,7 @@ impl<'a, 'g, 's> ParseContext<'a, 'g, 's> {
         let mut current = position;
         while current < self.source.len() {
             let step_pending = self.arena.pending.len();
-            let matched = interpret_rule(self, self.root_lookup, rule_name, current);
+            let matched = interpret_rule(self, self.root_lookup, rule_name, current, RuleUse::Root);
             self.arena.pending.truncate(step_pending);
             match matched {
                 Ok(node) => {
@@ -597,7 +656,7 @@ pub fn inspect_region_compiled<'g, 's>(
 ///
 /// A required first item is checked even at EOF. Only consuming matches can
 /// resynchronize the parser. For other root shapes, including unapplied
-/// parameterized rules and rules with whole-text exclusions, this falls back to
+/// parameterized rules, tokens and rules with whole-text exclusions, this falls back to
 /// [`inspect_region_compiled`] and wraps the result in a
 /// [`RecoveryReport`] — the report's root may be missing if the root
 /// rule itself failed to match at all.
@@ -625,7 +684,7 @@ pub fn interpret_region_recovering<'g, 's>(
     else {
         return fallback();
     };
-    if !rule.params.is_empty() || !rule.excluded_text.is_empty() {
+    if !rule.params.is_empty() || !rule.excluded_text.is_empty() || rule.shape == RuleShape::Token {
         return fallback();
     }
     let [branch] = rule.expression.alternatives() else {
@@ -668,7 +727,7 @@ pub fn interpret_region_recovering<'g, 's>(
         // Only the first failure in a skipped region needs diagnostic storage.
         // It gets a fresh tracking parse below.
         context.collect_expected = false;
-        let result = interpret_rule(&mut context, lookup, item, position);
+        let result = interpret_rule(&mut context, lookup, item, position, RuleUse::Child);
         context.collect_expected = true;
         if let Ok(node) = result
             && (context.node_end(node) > position || position == source.len())
@@ -681,7 +740,16 @@ pub fn interpret_region_recovering<'g, 's>(
                     context.arena.nodes[node].start,
                 ));
             }
-            children.push(context.rule_node(node));
+            let item = &context.arena.nodes[node];
+            if item.inline {
+                children.extend(
+                    context.arena.links[item.children.clone()]
+                        .iter()
+                        .map(|&link| context.arena.materialize(link, source, source_offset)),
+                );
+            } else {
+                children.push(context.rule_node(node));
+            }
             position = context.node_end(node);
             continue;
         }
@@ -781,7 +849,7 @@ fn match_region<'g>(
         .rule(root_rule)
         .is_some_and(|rule| matches!(rule.trivia, TriviaMode::Raw));
     context.collect_expected = false;
-    let result = interpret_rule(context, lookup, root_rule, 0);
+    let result = interpret_rule(context, lookup, root_rule, 0, RuleUse::Root);
     context.collect_expected = true;
     let root = match result {
         Ok(id) => id,
@@ -789,7 +857,7 @@ fn match_region<'g>(
             let metrics = context.finish_metrics();
             *context = ParseContext::new(context.source, context.source_offset, lookup);
             context.metrics = metrics;
-            let error = interpret_rule(context, lookup, root_rule, 0)
+            let error = interpret_rule(context, lookup, root_rule, 0, RuleUse::Root)
                 .expect_err("diagnostics preserve matching")
                 .into_error(context.source_offset);
             return (None, Some(error));
@@ -866,7 +934,8 @@ fn interpret_rule_error_with<'g>(
         .is_some_and(|rule| matches!(rule.trivia, TriviaMode::Raw));
     let position = source.floor_char_boundary(position);
     let mut context = ParseContext::tracking_farthest(source, source_offset, entry);
-    let Err(failure) = interpret_rule(&mut context, lookup, rule_name, position) else {
+    let Err(failure) = interpret_rule(&mut context, lookup, rule_name, position, RuleUse::Root)
+    else {
         return context
             .expected_at_source(position, ExpectedFragment::Rule(rule_name), raw)
             .into_error(source_offset);
@@ -882,24 +951,34 @@ fn interpret_rule_error_with<'g>(
         .into_error(source_offset)
 }
 
+// Region roots and individual trivia matches need their own name and span.
+// Only a call inside another rule can splice children into a parent.
+#[derive(Clone, Copy)]
+enum RuleUse {
+    Root,
+    Child,
+}
+
 fn interpret_rule<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     lookup: RuleLookup<'_, 'g>,
     name: &'g str,
     position: usize,
+    usage: RuleUse,
 ) -> Result<NodeId, ParseFailure<'g>> {
     let Some(target) = lookup.resolve_rule(name) else {
         context.metrics.rule_attempts = context.metrics.rule_attempts.saturating_add(1);
         let in_trivia = context.in_trivia();
         return Err(context.expected_at_source(position, ExpectedFragment::Rule(name), in_trivia));
     };
-    interpret_resolved_rule(context, target, position)
+    interpret_resolved_rule(context, target, position, usage)
 }
 
 fn interpret_resolved_rule<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     target: ResolvedRule<'_, 'g>,
     position: usize,
+    usage: RuleUse,
 ) -> Result<NodeId, ParseFailure<'g>> {
     context.metrics.rule_attempts = context.metrics.rule_attempts.saturating_add(1);
     let ResolvedRule { id, rule, .. } = target;
@@ -930,11 +1009,14 @@ fn interpret_resolved_rule<'g>(
     }
     context.metrics.memo_misses = context.metrics.memo_misses.saturating_add(1);
     let slot = context.memo.insert(position, key, RuleMatch::Active);
-    // A raw rule is one token to callers. Suppress internal expectations.
-    let token = matches!(rule.trivia, TriviaMode::Raw);
-    context.lookahead_depth += usize::from(token);
-    let result = interpret_rule_definition(context, target, position);
-    context.lookahead_depth -= usize::from(token);
+    // Only raw controls diagnostics. A token independently controls syntax.
+    let raw = matches!(rule.trivia, TriviaMode::Raw);
+    context.lookahead_depth += usize::from(raw);
+    let outer_token =
+        core::mem::replace(&mut context.arena.in_token, rule.shape == RuleShape::Token);
+    let result = interpret_rule_definition(context, target, position, usage);
+    context.arena.in_token = outer_token;
+    context.lookahead_depth -= usize::from(raw);
     context.memo.entries[slot].value = match &result {
         Ok(node) => RuleMatch::Matched(*node),
         Err(_) if !context.collect_expected => RuleMatch::Rejected,
@@ -955,8 +1037,14 @@ fn interpret_rule_definition<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     target: ResolvedRule<'_, 'g>,
     position: usize,
+    usage: RuleUse,
 ) -> Result<NodeId, ParseFailure<'g>> {
     let calls = target.linked_choice();
+    let shape = if matches!(usage, RuleUse::Root) && target.rule.shape != RuleShape::Token {
+        RuleShape::Node
+    } else {
+        target.rule.shape
+    };
     let ResolvedRule {
         owner: lookup,
         rule,
@@ -974,7 +1062,7 @@ fn interpret_rule_definition<'g>(
         let node = interpret_left_recursive_choice(
             context,
             lookup,
-            (name, lookup.action_layer(rule)),
+            (rule, shape, lookup.action_layer(rule)),
             start,
             raw,
             &rule.expression,
@@ -1001,7 +1089,7 @@ fn interpret_rule_definition<'g>(
             .iter()
             .find_map(|&index| {
                 let target = context.root_lookup.resolve_call(index, Some(input))?;
-                interpret_resolved_rule(context, target, start).ok()
+                interpret_resolved_rule(context, target, start, RuleUse::Child).ok()
             })
             .ok_or_else(|| ParseFailure::rejected(start))?;
         context.arena.push_child(node);
@@ -1019,16 +1107,9 @@ fn interpret_rule_definition<'g>(
         context.arena.pending.truncate(children_from);
         return Err(context.expected_at_source(start, ExpectedFragment::Rule(name), raw));
     }
-    Ok(context.arena.finish(
-        RuleNodeKind::Rule {
-            name,
-            action_layer: matched.action_layer,
-        },
-        start,
-        end,
-        children_from,
-        matched.alternative_name,
-    ))
+    Ok(context
+        .arena
+        .finish(rule, shape, start, children_from, matched))
 }
 
 /// Labels and transforms do not change the shape used to recognize
@@ -1113,12 +1194,13 @@ fn peel_self_reference<'g>(expr: &RuleExpression<'g>, rule_name: &str) -> Option
 fn interpret_left_recursive_choice<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
     lookup: RuleLookup<'_, 'g>,
-    (name, action_layer): (&'g str, Option<NonZeroU32>),
+    (rule, shape, action_layer): (&SourceAuthoredRule<'g>, RuleShape, Option<NonZeroU32>),
     start: usize,
     raw: bool,
     expression: &RuleExpression<'g>,
     origins: &[Origin],
 ) -> Result<NodeId, ParseFailure<'g>> {
+    let name = rule.name;
     let (RuleExpression::Choice(alternatives), label) = match_input(expression) else {
         unreachable!("left recursion requires a choice");
     };
@@ -1137,7 +1219,7 @@ fn interpret_left_recursive_choice<'g>(
             interpret_left_recursive_choice(
                 context,
                 owner,
-                (name, action_at(index)),
+                (rule, shape, action_at(index)),
                 start,
                 raw,
                 alt,
@@ -1146,14 +1228,15 @@ fn interpret_left_recursive_choice<'g>(
         } else {
             interpret_expression(context, owner, None, alt, start, raw).map(|matched| {
                 context.arena.finish(
-                    RuleNodeKind::Rule {
-                        name,
-                        action_layer: action_at(index),
-                    },
+                    rule,
+                    shape,
                     start,
-                    matched.end,
                     children_from,
-                    label.or(matched.alternative_name),
+                    ExpressionMatch {
+                        action_layer: action_at(index),
+                        alternative_name: label.or(matched.alternative_name),
+                        ..matched
+                    },
                 )
             })
         };
@@ -1184,10 +1267,7 @@ fn interpret_left_recursive_choice<'g>(
             let Some((binding, tail)) = lr_alternative_tail(alt, name) else {
                 continue;
             };
-            context.arena.pending.push(ChildLink {
-                node: current_node,
-                binding,
-            });
+            context.arena.push_bound_child(current_node, binding);
             match interpret_sequence(
                 context,
                 lookup.branch(origins, index),
@@ -1199,14 +1279,15 @@ fn interpret_left_recursive_choice<'g>(
                 Ok(matched) if matched.end > current_end => {
                     current_end = matched.end;
                     current_node = context.arena.finish(
-                        RuleNodeKind::Rule {
-                            name,
-                            action_layer: action_at(index),
-                        },
+                        rule,
+                        shape,
                         start,
-                        current_end,
                         children_from,
-                        label.or(match_input(alt).1),
+                        ExpressionMatch {
+                            action_layer: action_at(index),
+                            alternative_name: label.or(match_input(alt).1),
+                            ..matched
+                        },
                     );
                     continue 'grow;
                 }
@@ -1339,11 +1420,13 @@ fn interpret_reference<'g>(
             // already cleared the flag on success, and we deliberately drop
             // it on failure too.
             let lookup = lookup.dispatch(context.root_lookup, name);
-            let node = interpret_rule(context, lookup, name, position).map_err(|mut failure| {
-                failure.committed = false;
-                context.note_rule_failure(name, position, failure.position(), raw);
-                failure
-            })?;
+            let node = interpret_rule(context, lookup, name, position, RuleUse::Child).map_err(
+                |mut failure| {
+                    failure.committed = false;
+                    context.note_rule_failure(name, position, failure.position(), raw);
+                    failure
+                },
+            )?;
             context.arena.push_child(node);
             Ok(ExpressionMatch::at(context.node_end(node)))
         }
@@ -1361,8 +1444,8 @@ fn interpret_reference<'g>(
                     raw,
                 ));
             };
-            let node =
-                interpret_rule(context, parent_lookup, name, position).map_err(|mut failure| {
+            let node = interpret_rule(context, parent_lookup, name, position, RuleUse::Child)
+                .map_err(|mut failure| {
                     failure.committed = false;
                     failure
                 })?;
@@ -1730,9 +1813,14 @@ fn interpret_application<'g>(
         context.skip_trivia(position)
     };
     context.lookahead_depth += usize::from(raw);
+    let outer_token = core::mem::replace(
+        &mut context.arena.in_token,
+        target.shape == RuleShape::Token,
+    );
     let result = interpret_body(context, active, Some(&frame), target, start, raw);
+    context.arena.in_token = outer_token;
     context.lookahead_depth -= usize::from(raw);
-    // A label or action needs a node even for an empty application.
+    // Plain applications splice their children unless metadata needs a node.
     let result = match result {
         Ok(matched)
             if target
@@ -1743,17 +1831,14 @@ fn interpret_application<'g>(
             Err(context.expected_at_source(start, ExpectedFragment::Rule(rule), raw))
         }
         Ok(matched) => {
-            if matched.alternative_name.is_some() || matched.action_layer.is_some() {
-                let node = context.arena.finish(
-                    RuleNodeKind::Rule {
-                        name: rule,
-                        action_layer: matched.action_layer,
-                    },
-                    start,
-                    matched.end,
-                    children_from,
-                    matched.alternative_name,
-                );
+            if matched.alternative_name.is_some()
+                || matched.action_layer.is_some()
+                || matches!(target.shape, RuleShape::Token | RuleShape::Collapse)
+            {
+                let node =
+                    context
+                        .arena
+                        .finish(target, target.shape, start, children_from, matched);
                 context.arena.push_child(node);
             }
             Ok(ExpressionMatch::at(matched.end))
@@ -1787,6 +1872,21 @@ fn repeat_expression<'g>(
     raw: bool,
 ) -> usize {
     let mut end = position;
+    // A token needs only the end of a character run. Resolve a raw helper
+    // once per run, respecting local bindings and the active dialect.
+    if context.arena.in_token
+        && !context.collect_expected
+        && params.is_none()
+        && let Some(class) = repeated_class(item, lookup, context.root_lookup)
+    {
+        for ch in context.source[position..].chars() {
+            if !character_class_contains(class, ch) {
+                break;
+            }
+            end += ch.len_utf8();
+        }
+        return end;
+    }
     loop {
         let children_from = context.arena.pending.len();
         match interpret_expression(context, lookup, params, item, end, raw) {
@@ -1799,6 +1899,29 @@ fn repeat_expression<'g>(
             }
             Err(_) => return end,
         }
+    }
+}
+
+fn repeated_class<'g>(
+    item: &RuleExpression<'g>,
+    lookup: RuleLookup<'_, 'g>,
+    entry: RuleLookup<'_, 'g>,
+) -> Option<&'g str> {
+    let expression = if let RuleExpression::Rule(name) = item {
+        let target = lookup.dispatch(entry, name).resolve_rule(name)?.rule;
+        if target.trivia != TriviaMode::Raw
+            || !target.params.is_empty()
+            || !target.excluded_text.is_empty()
+        {
+            return None;
+        }
+        &target.expression
+    } else {
+        item
+    };
+    match expression {
+        RuleExpression::CharacterClass(class) => Some(class),
+        _ => None,
     }
 }
 

@@ -33,6 +33,27 @@ use crate::source::{GrammarSourceHeader, ParsedGrammarSource};
 /// overrides the policy explicitly via [`CompiledGrammar::with_trivia_policy`].
 pub const TRIVIA_RULE_NAME: &str = "trivia";
 
+/// How a successful rule contributes to the syntax tree.
+///
+/// Independent of trivia skipping and the language recognized. A requested
+/// root stays addressable. Labels, actions and recovery annotations retain
+/// their enclosing rule even when it could otherwise be elided.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum RuleShape {
+    /// Keep the normal rule boundary. Plain parametric applications splice
+    /// their children as before.
+    #[default]
+    Node,
+    /// Splice the children into the caller in source order (`inline`).
+    Inline,
+    /// Elide a wrapper around one unbound child covering its span (`collapse`).
+    Collapse,
+    /// Emit a single named leaf containing the full matched text (`token`).
+    /// The interior, including any internal trivia or bindings, is opaque.
+    Token,
+}
+
 /// Whether a rule participates in grammar trivia skipping.
 ///
 /// [`SourceAuthoredRule::trivia`] selects between skipping trivia according to
@@ -303,6 +324,8 @@ pub struct SourceAuthoredRule<'g> {
     pub annotations: Vec<RuleAnnotation<'g>>,
     /// Source span in the grammar source.
     pub source_span: Span,
+    /// Syntax contributed by this rule on a successful match.
+    pub shape: RuleShape,
     /// Per-rule trivia policy. See [`TriviaMode`].
     pub trivia: TriviaMode,
     /// A `local` helper is bound in the grammar that wrote the call.
@@ -335,6 +358,7 @@ impl<'g> SourceAuthoredRule<'g> {
             excluded_text: Vec::new(),
             annotations: Vec::new(),
             source_span: Span::default(),
+            shape: RuleShape::Node,
             trivia: TriviaMode::Default,
             local: false,
             params: Vec::new(),
@@ -352,6 +376,7 @@ impl<'g> SourceAuthoredRule<'g> {
             excluded_text: self.excluded_text.clone(),
             annotations: self.annotations.clone(),
             source_span: self.source_span,
+            shape: self.shape,
             trivia: self.trivia,
             local: self.local,
             params: self.params.clone(),
