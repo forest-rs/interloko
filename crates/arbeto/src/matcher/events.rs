@@ -1,6 +1,6 @@
 //! Emit only the winning derivation. The consumer owns the output format.
 
-use super::{ChildLink, ParseContext, match_region};
+use super::{ChildLink, NodeId, ParseContext, match_region};
 use crate::{CompiledGrammar, ParseError, ParseMetrics, RuleNodeKind, Span};
 
 /// Metadata shared by branch starts and tokens. Text borrows the input,
@@ -55,35 +55,68 @@ pub(super) fn visit<'g, 's>(
     root_rule: &'g str,
     mut emit: impl FnMut(SyntaxEvent<'g, 's>),
 ) -> Result<ParseMetrics, ParseError<'g>> {
-    let source = context.source;
-    let source_offset = context.source_offset;
     let (root, error) = match_region(context, root_rule);
     if let Some(error) = error {
         return Err(error);
     }
-    let root = root.expect("successful region");
-    let span = Span::new(source_offset, source_offset + source.len());
-    emit(SyntaxEvent::Start(SyntaxElement {
-        kind: RuleNodeKind::Region,
-        span,
-        text: source,
-        alternative_name: None,
-        binding_name: None,
-    }));
-    let end = context.arena.nodes[root].end;
-    context.visit_child(
-        ChildLink {
-            node: root,
-            binding: None,
-        },
-        span.start,
-        &mut emit,
-    );
-    context.trivia_between(source_offset + end, span.end, |t| {
-        emit(SyntaxEvent::Token(t))
-    });
-    emit(SyntaxEvent::Finish);
+    emit_region(context, root, None, |event, _| emit(event));
     Ok(context.finish_metrics())
+}
+
+/// The stream API emits only complete regions. Tree builders also retain
+/// failed regions, with a single leaf for any unparsed suffix. The second
+/// callback argument hints at the child count before trivia is restored.
+pub(super) fn emit_region<'g, 's>(
+    context: &mut ParseContext<'_, 'g, 's>,
+    root: Option<NodeId>,
+    error: Option<&ParseError<'g>>,
+    mut emit: impl FnMut(SyntaxEvent<'g, 's>, usize),
+) {
+    let source = context.source;
+    let start = context.source_offset;
+    let end = start + source.len();
+    emit(
+        SyntaxEvent::Start(SyntaxElement {
+            kind: RuleNodeKind::Region,
+            span: Span::new(start, end),
+            text: source,
+            alternative_name: None,
+            binding_name: None,
+        }),
+        1,
+    );
+    let mut cursor = start;
+    if let Some(node) = root {
+        cursor = context.visit_child(
+            ChildLink {
+                node,
+                binding: None,
+            },
+            start,
+            &mut emit,
+        );
+    }
+    // A failed root owns no prefix. In particular, leading whitespace
+    // before the first mismatch belongs to the error leaf in that case.
+    let suffix = match (root, error) {
+        (None, _) => start,
+        (_, Some(error)) => error.span.start,
+        _ => end,
+    };
+    context.trivia_between(cursor, suffix, |t| emit(SyntaxEvent::Token(t), 0));
+    if error.is_some() {
+        emit(
+            SyntaxEvent::Token(SyntaxElement {
+                kind: RuleNodeKind::RecoveryError,
+                span: Span::new(suffix, end),
+                text: &source[suffix - start..],
+                alternative_name: None,
+                binding_name: None,
+            }),
+            0,
+        );
+    }
+    emit(SyntaxEvent::Finish, 0);
 }
 
 impl<'g, 's> ParseContext<'_, 'g, 's> {
@@ -91,7 +124,7 @@ impl<'g, 's> ParseContext<'_, 'g, 's> {
         &mut self,
         link: ChildLink<'g>,
         cursor: usize,
-        emit: &mut impl FnMut(SyntaxEvent<'g, 's>),
+        emit: &mut impl FnMut(SyntaxEvent<'g, 's>, usize),
     ) -> usize {
         let node = &self.arena.nodes[link.node];
         let children = node.children.clone();
@@ -106,17 +139,17 @@ impl<'g, 's> ParseContext<'_, 'g, 's> {
             alternative_name: node.alternative_name,
             binding_name: link.binding,
         };
-        self.trivia_between(cursor, span.start, |t| emit(SyntaxEvent::Token(t)));
+        self.trivia_between(cursor, span.start, |t| emit(SyntaxEvent::Token(t), 0));
         if matches!(element.kind, RuleNodeKind::Rule { .. }) {
-            emit(SyntaxEvent::Start(element));
+            emit(SyntaxEvent::Start(element), children.len());
             let mut next = span.start;
             for i in children {
                 next = self.visit_child(self.arena.links[i], next, emit);
             }
-            self.trivia_between(next, span.end, |t| emit(SyntaxEvent::Token(t)));
-            emit(SyntaxEvent::Finish);
+            self.trivia_between(next, span.end, |t| emit(SyntaxEvent::Token(t), 0));
+            emit(SyntaxEvent::Finish, 0);
         } else {
-            emit(SyntaxEvent::Token(element));
+            emit(SyntaxEvent::Token(element), 0);
         }
         span.end
     }

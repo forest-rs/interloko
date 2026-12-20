@@ -3,7 +3,7 @@
 
 use alloc::vec::Vec;
 
-use super::{MemoKey, ParseContext, RuleMatch, SyntaxElement, inspect_region_with, recovery_node};
+use super::{MemoKey, ParseContext, RuleMatch, SyntaxElement, SyntaxEvent, events, match_region};
 use crate::{
     CompiledGrammar, Parse, ParseError, ParseReport, RuleNode, RuleNodeKind, Span, TriviaPolicy,
 };
@@ -51,78 +51,35 @@ pub(super) fn inspect<'g, 's>(
     context: &mut ParseContext<'_, 'g, 's>,
     root_rule: &'g str,
 ) -> ParseReport<'g, 's> {
-    let source = context.source;
-    let source_offset = context.source_offset;
-    let mut report = inspect_region_with(context, root_rule);
-    let mut children = Vec::new();
-    if let Some(root) = report.root.take() {
-        children.push(root);
-    }
-    if let Some(error) = &report.error {
-        // A failed root has no committed prefix. After a successful root,
-        // EndOfRegion points at the first unconsumed non-trivia byte.
-        let start = if children.is_empty() {
-            0
-        } else {
-            error.span.start - source_offset
+    let (root, error) = match_region(context, root_rule);
+    let mut open = Vec::<RuleNode>::new();
+    events::emit_region(context, root, error.as_ref(), |event, capacity| {
+        let node = match event {
+            SyntaxEvent::Start(element) | SyntaxEvent::Token(element) => RuleNode {
+                kind: element.kind,
+                span: element.span,
+                text: element.text,
+                alternative_name: element.alternative_name,
+                binding_name: element.binding_name,
+                children: Vec::with_capacity(capacity),
+            },
+            SyntaxEvent::Finish => open.pop().expect("balanced region"),
         };
-        children.push(recovery_node(source, source_offset, start, source.len()));
+        if matches!(event, SyntaxEvent::Start(_)) || open.is_empty() {
+            open.push(node);
+        } else {
+            open.last_mut().unwrap().children.push(node);
+        }
+    });
+    debug_assert_eq!(open.len(), 1);
+    ParseReport {
+        root: open.pop(),
+        error,
+        metrics: context.finish_metrics(),
     }
-    let mut root = RuleNode {
-        kind: RuleNodeKind::Region,
-        span: Span::new(source_offset, source_offset + source.len()),
-        text: source,
-        children,
-        alternative_name: None,
-        binding_name: None,
-    };
-    context.restore_trivia(&mut root);
-    report.root = Some(root);
-    report.metrics = context.finish_metrics();
-    report
 }
 
 impl<'g, 's> ParseContext<'_, 'g, 's> {
-    fn restore_trivia(&mut self, node: &mut RuleNode<'g, 's>) {
-        if node.children.is_empty()
-            && (!matches!(node.kind, RuleNodeKind::Rule { .. }) || node.span.is_empty())
-        {
-            return;
-        }
-        let mut cursor = node.span.start;
-        let mut gaps = false;
-        for child in &mut node.children {
-            self.restore_trivia(child);
-            gaps |= cursor < child.span.start;
-            cursor = child.span.end;
-        }
-        if !gaps && cursor == node.span.end {
-            return;
-        }
-        let mut children = Vec::with_capacity(node.children.len() + 1);
-        cursor = node.span.start;
-        for child in node.children.drain(..) {
-            self.append_trivia(cursor, child.span.start, &mut children);
-            cursor = child.span.end;
-            children.push(child);
-        }
-        self.append_trivia(cursor, node.span.end, &mut children);
-        node.children = children;
-    }
-
-    fn append_trivia(&mut self, start: usize, end: usize, children: &mut Vec<RuleNode<'g, 's>>) {
-        self.trivia_between(start, end, |t| {
-            children.push(RuleNode {
-                kind: t.kind,
-                span: t.span,
-                text: t.text,
-                alternative_name: t.alternative_name,
-                binding_name: None,
-                children: Vec::new(),
-            })
-        });
-    }
-
     pub(super) fn trivia_between(
         &mut self,
         start: usize,
