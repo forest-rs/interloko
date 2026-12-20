@@ -19,12 +19,12 @@ Parse a tiny grammar, match a source region, and inspect the parse tree:
 ```rust
 use arbeto::{Span, interpret_region, parse_grammar_source};
 
-let grammar = "\
-grammar records
-rule field = name `:` type-name
-rule name = [A-Za-z_]+
-rule type-name = `<` name `>`
-end
+let grammar = r"
+    grammar records
+        rule field = name `:` type-name
+        rule name = [A-Za-z_]+
+        rule type-name = `<` name `>`
+    end
 ";
 
 let rules = parse_grammar_source(grammar);
@@ -187,13 +187,24 @@ to read the direct children selected by a named argument. Argument order
 doesn't matter.
 
 ```rust
-use arbeto::{CompiledGrammar, GrammarActionTerm, interpret_region_compiled, parse_grammar_source_full};
+use arbeto::{
+    CompiledGrammar, GrammarActionTerm, interpret_region_compiled,
+    parse_grammar_source_full,
+};
 
-let source = parse_grammar_source_full(
-    "grammar example\nrule send = (part:keyword word)+ => send(public: true, selector: part*)\nrule keyword = [a-z]+ `:`\nrule word = [a-z]+",
-);
+let source = parse_grammar_source_full(r"
+    grammar example
+        // Each repetition captures one keyword in source order.
+        rule send = (part:keyword word)+ => send(public: true, selector: part*)
+        rule keyword = [a-z]+ `:`
+        rule word = [a-z]+
+    end
+");
+
 let grammar = CompiledGrammar::compose(source, []).unwrap();
-let node = interpret_region_compiled(&grammar, "send", "at: i put: value", 0).unwrap().root;
+let node = interpret_region_compiled(&grammar, "send", "at: i put: value", 0)
+    .unwrap()
+    .root;
 let action = node.action(&grammar).unwrap();
 assert_eq!(action.argument("public"), Some(&GrammarActionTerm::Bool(true)));
 let parts = node.captures(action, "selector").unwrap();
@@ -209,8 +220,18 @@ cannot run a discarded branch's effects.
 ```rust
 use arbeto::{CompiledGrammar, interpret_region_compiled, parse_grammar_source_full};
 
-let base = parse_grammar_source_full("grammar base\nrule value = [0-9]+ => integer()");
-let words = parse_grammar_source_full("grammar words extends base\nrule value += [a-z]+ => word()");
+let base = parse_grammar_source_full(r"
+    grammar base
+        rule value = [0-9]+ => integer()
+    end
+");
+
+let words = parse_grammar_source_full(r"
+    grammar words extends base
+        rule value += [a-z]+ => word()
+    end
+");
+
 let grammar = CompiledGrammar::compose(base, [words]).unwrap();
 for (text, expected) in [("12", "integer"), ("hello", "word")] {
     let node = interpret_region_compiled(&grammar, "value", text, 0).unwrap().root;
@@ -232,12 +253,12 @@ use arbeto::{
     RuleNodeRole, Span, interpret_region, parse_grammar_source,
 };
 
-let rules = parse_grammar_source("\
-grammar fields
-rule field = name `:` type-name
-rule name = [A-Za-z_]+
-rule type-name = `<` name `>`
-end
+let rules = parse_grammar_source(r"
+    grammar fields
+        rule field = name `:` type-name
+        rule name = [A-Za-z_]+
+        rule type-name = `<` name `>`
+    end
 ");
 
 let parse = interpret_region(&rules, "field", "radius: <integer>", 100)
@@ -273,7 +294,12 @@ use arbeto::{
     ExpectedFragment, Span, interpret_region, parse_grammar_source,
 };
 
-let rules = parse_grammar_source("grammar digits\nrule digits = [0-9]+\nend\n");
+let rules = parse_grammar_source(r"
+    grammar digits
+        rule digits = [0-9]+
+    end
+");
+
 let error = interpret_region(&rules, "digits", "", 30)
     .expect_err("empty source is not digits");
 
@@ -287,7 +313,12 @@ matched but complete-region parsing failed on trailing input:
 ```rust
 use arbeto::{Span, inspect_region, parse_grammar_source};
 
-let rules = parse_grammar_source("grammar one\nrule root = `ok`\nend\n");
+let rules = parse_grammar_source(r"
+    grammar one
+        rule root = `ok`
+    end
+");
+
 let report = inspect_region(&rules, "root", "ok nope", 5);
 
 assert!(!report.is_success());
@@ -296,23 +327,23 @@ assert_eq!(report.error.as_ref().map(|error| error.span), Some(Span::new(8, 12))
 ```
 
 `inspect_region` and recovering parse reports also expose [`ParseMetrics`].
-These counters are observational: they let callers see packrat memo hits,
-misses, final memo-table size, and how many memo entries lookups compared
-for one parse without changing matching semantics. The memo is indexed by
-input position, so `memo_probes` stays proportional to the number of
-lookups rather than to the input size. Matched nodes are recorded once per
-parse and memo hits share them, so `nodes_recorded` measures matching work
-rather than copies of reused subtrees.
+The counters show memo hits, misses and entries compared during lookups.
+Each lookup searches only the entries for one input position. A memo hit
+shares the recorded match. If the root fails, the parser repeats the match
+to collect expectations. Work counters include both passes, and
+`memo_entries` describes the final table.
 
 ```rust
 use arbeto::{inspect_region, parse_grammar_source};
 
-let rules = parse_grammar_source(
-    "grammar tiny\n\
-     rule root = item `x` | item `y`\n\
-     rule item = [a]\n\
-     end\n",
-);
+let rules = parse_grammar_source(r"
+    grammar tiny
+        // Both alternatives request item at the same input byte.
+        rule root = item `x` | item `y`
+        rule item = [a]
+    end
+");
+
 let report = inspect_region(&rules, "root", "ay", 0);
 
 assert!(report.is_success());
@@ -338,12 +369,12 @@ use arbeto::{
     CompiledGrammar, TriviaPolicy, interpret_region_compiled, parse_grammar_source,
 };
 
-let grammar = "\
-grammar hash_lang
-rule trivia raw = [\\s] | `#` [^\\n]*
-rule pair = name `:` name
-rule name = [A-Za-z_]+
-end
+let grammar = r"
+    grammar hash_lang
+        rule trivia raw = [\s] | `#` [^\n]*
+        rule pair = name `:` name
+        rule name = [A-Za-z_]+
+    end
 ";
 
 let compiled = CompiledGrammar::compile(parse_grammar_source(grammar));
@@ -399,15 +430,18 @@ their own labels.
 ```rust
 use arbeto::{CompiledGrammar, RuleNodeRole, interpret_region_lossless, parse_grammar_source};
 
-let rules = parse_grammar_source(
-    r"rule trivia raw = [\s]+ #space | `#` [^\r\n]* #comment
-rule pair = word `+` word
-rule word = [a-z]+",
-);
+let rules = parse_grammar_source(r"
+    rule trivia raw = [\s]+ #space | `#` [^\r\n]* #comment
+    rule pair = word `+` word
+    rule word = [a-z]+
+");
+
 let grammar = CompiledGrammar::compile(rules);
 let source = "# π\r\nx + y  ";
 let region = interpret_region_lossless(&grammar, "pair", source, 20).unwrap().root;
-let comment = region.leaves().find(|n| n.alternative_name == Some("comment")).unwrap();
+let comment = region.leaves()
+    .find(|n| n.alternative_name == Some("comment"))
+    .unwrap();
 assert_eq!(comment.role(), RuleNodeRole::Trivia);
 assert_eq!(region.text_at(comment.span), Some("# π"));
 assert_eq!(region.leaves().map(|n| n.text).collect::<String>(), source);
@@ -470,9 +504,25 @@ calls resolve within the shared namespace.
 ```rust
 use arbeto::{CompiledGrammar, interpret_region_compiled, parse_grammar_source_full};
 
-let base = parse_grammar_source_full("grammar base\nrule value = [0-9] #digit | `nil` #nil");
-let flags = parse_grammar_source_full("grammar flags extends base\nrule value += `yes` #yes");
-let strict = parse_grammar_source_full("grammar strict extends base\nrule value -= nil");
+let base = parse_grammar_source_full(r"
+    grammar base
+        rule value = [0-9] #digit | `nil` #nil
+    end
+");
+
+let flags = parse_grammar_source_full(r"
+    grammar flags extends base
+        rule value += `yes` #yes
+    end
+");
+
+let strict = parse_grammar_source_full(r"
+    grammar strict extends base
+        // Remove the named alternative inherited from base.
+        rule value -= nil
+    end
+");
+
 let plain = CompiledGrammar::compose(&base, []).unwrap();
 let grammar = CompiledGrammar::compose(&base, [&flags, &strict]).unwrap();
 assert_eq!(grammar.header().extends, Some("base"));
@@ -508,15 +558,32 @@ that label and looks up the final branch only if the label survived.
 ```rust
 use arbeto::{AlternativeChangeKind::*, CompiledGrammar, parse_grammar_source_full};
 
-let turtle = parse_grammar_source_full("grammar Turtle\nrule command = `forward` #forward | `wait` #wait");
-let color = parse_grammar_source_full("grammar Color extends Turtle\nrule command += `color` #color");
-let print = parse_grammar_source_full("grammar Print extends Turtle\nrule command -= wait");
+let turtle = parse_grammar_source_full(r"
+    grammar Turtle
+        rule command = `forward` #forward | `wait` #wait
+    end
+");
+
+let color = parse_grammar_source_full(r"
+    grammar Color extends Turtle
+        rule command += `color` #color
+    end
+");
+
+let print = parse_grammar_source_full(r"
+    grammar Print extends Turtle
+        rule command -= wait
+    end
+");
+
 let mut grammar = CompiledGrammar::compose(&turtle, [&color]).unwrap();
 grammar.push_layer(&print).unwrap();
 
 let wait = grammar.explain_alternative("command", "wait").unwrap();
-assert_eq!(wait.changes.iter().map(|c| (c.kind, c.owner_grammar)).collect::<Vec<_>>(),
-           [(Defined, Some("Turtle")), (Removed, Some("Print"))]);
+let changes = wait.changes.iter()
+    .map(|change| (change.kind, change.owner_grammar))
+    .collect::<Vec<_>>();
+assert_eq!(changes, [(Defined, Some("Turtle")), (Removed, Some("Print"))]);
 assert!(wait.active.is_none());
 
 let color = grammar.explain_alternative("command", "color").unwrap();
@@ -644,13 +711,18 @@ To extend the operands, give them a separate rule.
 ```rust
 use arbeto::{CompiledGrammar, interpret_region_compiled, parse_grammar_source};
 
-let base = CompiledGrammar::compile(parse_grammar_source(
-    "rule expr = expr `+` atom #sum | atom\nrule atom = [0-9] #number",
-));
-let grammar = CompiledGrammar::try_compile_with_parent(
-    parse_grammar_source("rule atom += [x] #variable"),
-    &base,
-).unwrap();
+let rules = parse_grammar_source(r"
+    rule expr = expr `+` atom #sum | atom
+    rule atom = [0-9] #number
+");
+
+let variables = parse_grammar_source(r"
+    // Add a new operand without changing the recursive choice.
+    rule atom += [x] #variable
+");
+
+let base = CompiledGrammar::compile(rules);
+let grammar = CompiledGrammar::try_compile_with_parent(variables, &base).unwrap();
 let parsed = interpret_region_compiled(&grammar, "expr", "x+1", 0).unwrap();
 assert_eq!(parsed.root.alternative_name, Some("sum"));
 ```
@@ -678,18 +750,19 @@ use arbeto::{
     parse_grammar_source_full,
 };
 
-let base = parse_grammar_source_full("\
-grammar base
-rule expr = number | ident
-rule number = [0-9]+
-rule ident = [a-z]+
-end
+let base = parse_grammar_source_full(r"
+    grammar base
+        rule expr = number | ident
+        rule number = [0-9]+
+        rule ident = [a-z]+
+    end
 ");
-let extended = parse_grammar_source_full("\
-grammar hex_ext extends base
-rule expr += hex
-rule hex raw = `0` [x] [0-9a-fA-F]+
-end
+
+let extended = parse_grammar_source_full(r"
+    grammar hex_ext extends base
+        rule expr += hex
+        rule hex raw = `0` [x] [0-9a-fA-F]+
+    end
 ");
 
 let compiled = CompiledGrammar::resolve_target(&[base, extended], "hex_ext")
@@ -724,8 +797,13 @@ use arbeto::{
     ExpectedFragment, Span, interpret_region, parse_grammar_source,
 };
 
-let rules = parse_grammar_source("grammar names\nrule name = [A-Za-z]+\nend\n")
-    .into_iter()
+let names = parse_grammar_source(r"
+    grammar names
+        rule name = [A-Za-z]+
+    end
+");
+
+let rules = names.into_iter()
     .map(|rule| rule.with_excluded_text(vec!["define"]))
     .collect::<Vec<_>>();
 
