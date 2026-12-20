@@ -3,7 +3,7 @@
 
 use alloc::vec::Vec;
 
-use super::{MemoKey, ParseContext, SyntaxElement, inspect_region_with, recovery_node};
+use super::{MemoKey, ParseContext, RuleMatch, SyntaxElement, inspect_region_with, recovery_node};
 use crate::{
     CompiledGrammar, Parse, ParseError, ParseReport, RuleNode, RuleNodeKind, Span, TriviaPolicy,
 };
@@ -129,21 +129,20 @@ impl<'g, 's> ParseContext<'_, 'g, 's> {
                 TriviaPolicy::Rule(name) => {
                     // The skip loop already memoized each positive step in
                     // trivia mode. Read the winning label without re-parsing.
-                    let (_, scope, _) = self
+                    let target = self
                         .root_lookup
                         .resolve_rule(name)
                         .expect("matched trivia rule");
                     let key = MemoKey {
-                        scope: scope.memo_scope(),
-                        name,
+                        id: target.id,
                         in_trivia: true,
                     };
-                    let id = self
-                        .memo
-                        .get(pos, &key, &mut self.metrics.memo_probes)
-                        .and_then(|result| result.as_ref().ok())
-                        .expect("matched trivia");
-                    let node = &self.arena.nodes[*id];
+                    let Some(&RuleMatch::Matched(id)) =
+                        self.memo.get(pos, &key, &mut self.metrics.memo_probes)
+                    else {
+                        unreachable!("matched trivia")
+                    };
+                    let node = &self.arena.nodes[id];
                     (node.end, Some(name), node.alternative_name)
                 }
                 TriviaPolicy::None => unreachable!("trivia disabled"),

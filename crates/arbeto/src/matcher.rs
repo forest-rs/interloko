@@ -19,7 +19,8 @@ use crate::class::character_class_contains;
 use crate::error::{ExpectedFragment, ParseError};
 use crate::expr::RuleExpression;
 use crate::grammar::{
-    CompiledGrammar, Origin, RuleLookup, SourceAuthoredRule, TriviaMode, TriviaPolicy,
+    CompiledGrammar, Origin, ResolvedRule, RuleId, RuleLookup, SourceAuthoredRule, TriviaMode,
+    TriviaPolicy,
 };
 use crate::tree::{Parse, ParseMetrics, ParseReport, RecoveryReport, RuleNode, RuleNodeKind};
 
@@ -209,10 +210,11 @@ struct ParseContext<'a, 'g, 's> {
     /// even inside rules inherited from an ancestor grammar.
     root_lookup: RuleLookup<'a, 'g>,
     arena: MatchArena<'g>,
-    memo: PositionMemo<MemoKey<'g>, Result<NodeId, ParseFailure<'g>>>,
+    memo: PositionMemo<MemoKey, RuleMatch>,
     apply_memo: PositionMemo<ApplyMemoKey<'g>, Result<ApplyMatch<'g>, ParseFailure<'g>>>,
     next_frame_id: usize,
-    active_rules: Vec<(usize, MemoKey<'g>)>,
+    // Only diagnostic passes retain detailed failures.
+    failures: Vec<ParseFailure<'g>>,
     metrics: ParseMetrics,
     // Region matching first tests the grammar without allocating expectations.
     // Diagnostic and recovery calls always collect them.
@@ -245,7 +247,7 @@ impl<'a, 'g, 's> ParseContext<'a, 'g, 's> {
             memo: PositionMemo::new(),
             apply_memo: PositionMemo::new(),
             next_frame_id: 0,
-            active_rules: Vec::new(),
+            failures: Vec::new(),
             metrics: ParseMetrics::default(),
             collect_expected: true,
             farthest: None,
@@ -334,11 +336,7 @@ impl<'a, 'g, 's> ParseContext<'a, 'g, 's> {
         raw: bool,
     ) -> ParseFailure<'g> {
         if !self.collect_expected {
-            return ParseFailure {
-                span: Span::new(position, position),
-                expected: Vec::new(),
-                committed: false,
-            };
+            return ParseFailure::rejected(position);
         }
         let span = self.unexpected_fragment_span(position, raw);
         ParseFailure {
@@ -477,7 +475,7 @@ impl<K: PartialEq, V> PositionMemo<K, V> {
 
     /// Records `value` for `key` at `position`. Callers look the key up
     /// first, so a position never holds two entries for one key.
-    fn insert(&mut self, position: usize, key: K, value: V) {
+    fn insert(&mut self, position: usize, key: K, value: V) -> usize {
         if position >= self.heads.len() {
             self.heads.resize(position + 1, Self::NO_ENTRY);
         }
@@ -488,15 +486,25 @@ impl<K: PartialEq, V> PositionMemo<K, V> {
             next: self.heads[position],
         });
         self.heads[position] = index;
+        index
     }
 }
 
 /// Rule-memo key within one position of a [`PositionMemo`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct MemoKey<'g> {
-    scope: usize,
-    name: &'g str,
+struct MemoKey {
+    id: RuleId,
     in_trivia: bool,
+}
+
+/// Reserve the slot before descending, so re-entry at the same byte
+/// detects an unsupported cycle without walking the active call stack.
+#[derive(Clone, Copy)]
+enum RuleMatch {
+    Active,
+    Matched(NodeId),
+    Rejected,
+    Diagnostic(usize),
 }
 
 /// Parametric-application memo key within one position of a
@@ -609,7 +617,12 @@ pub fn interpret_region_recovering<'g, 's>(
             source_offset,
         ))
     };
-    let Some((rule, lookup, _)) = entry.resolve_rule(root_rule) else {
+    let Some(ResolvedRule {
+        rule,
+        owner: lookup,
+        ..
+    }) = entry.resolve_rule(root_rule)
+    else {
         return fallback();
     };
     if !rule.params.is_empty() || !rule.excluded_text.is_empty() {
@@ -652,7 +665,11 @@ pub fn interpret_region_recovering<'g, 's>(
         if position == source.len() && !needs_first {
             break;
         }
+        // Only the first failure in a skipped region needs diagnostic storage.
+        // It gets a fresh tracking parse below.
+        context.collect_expected = false;
         let result = interpret_rule(&mut context, lookup, item, position);
+        context.collect_expected = true;
         if let Ok(node) = result
             && (context.node_end(node) > position || position == source.len())
         {
@@ -873,70 +890,54 @@ fn interpret_rule<'g>(
 ) -> Result<NodeId, ParseFailure<'g>> {
     context.metrics.rule_attempts = context.metrics.rule_attempts.saturating_add(1);
     let in_trivia = context.in_trivia();
-    if let Some((rule, active, left_recursive)) = lookup.resolve_rule(name) {
-        if !rule.params.is_empty() {
-            return Err(context.expected_at_source(
-                position,
-                ExpectedFragment::Rule(name),
-                in_trivia,
-            ));
-        }
-        let key = MemoKey {
-            scope: active.memo_scope(),
-            name,
-            in_trivia,
-        };
-        if let Some(result) = context
-            .memo
-            .get(position, &key, &mut context.metrics.memo_probes)
-        {
-            context.metrics.memo_hits = context.metrics.memo_hits.saturating_add(1);
-            return result.clone();
-        }
-        // Direct left recursion is handled by seed/grow below. Other cycles
-        // at the same input position have no supported growing interpretation;
-        // reject that path instead of overflowing the host stack.
-        if context.active_rules.contains(&(position, key)) {
-            return Err(context.expected_at_source(
-                position,
-                ExpectedFragment::Rule(name),
-                in_trivia,
-            ));
-        }
-        context.metrics.memo_misses = context.metrics.memo_misses.saturating_add(1);
-        // `resolve_rule` switches to the rule's authoring grammar so
-        // `super` references inside an inherited rule resolve against
-        // that rule's own parent chain, not against whichever grammar
-        // the lookup started in.
-        context.active_rules.push((position, key));
-        // A raw rule is one token to its callers: where inside it a
-        // character failed is not what the source was expected to hold.
-        let token = matches!(rule.trivia, TriviaMode::Raw);
-        context.lookahead_depth += usize::from(token);
-        let result = interpret_rule_definition(context, active, rule, left_recursive, position);
-        context.lookahead_depth -= usize::from(token);
-        context.active_rules.pop();
-        context.memo.insert(position, key, result.clone());
-        return result;
-    }
-    // Rule not found: we have no per-rule trivia context, so report the
-    // unexpected fragment using the default (trivia-skipping) heuristic
-    // unless currently evaluating custom trivia.
-    let key = MemoKey {
-        scope: lookup.memo_scope(),
-        name,
-        in_trivia,
+    let Some(ResolvedRule {
+        id,
+        rule,
+        owner,
+        left_recursive,
+    }) = lookup.resolve_rule(name)
+    else {
+        return Err(context.expected_at_source(position, ExpectedFragment::Rule(name), in_trivia));
     };
-    if let Some(result) = context
+    if !rule.params.is_empty() {
+        return Err(context.expected_at_source(position, ExpectedFragment::Rule(name), in_trivia));
+    }
+    let key = MemoKey { id, in_trivia };
+    if let Some(&cached) = context
         .memo
         .get(position, &key, &mut context.metrics.memo_probes)
     {
+        let result = match cached {
+            RuleMatch::Active => {
+                return Err(context.expected_at_source(
+                    position,
+                    ExpectedFragment::Rule(name),
+                    in_trivia,
+                ));
+            }
+            RuleMatch::Matched(node) => Ok(node),
+            RuleMatch::Diagnostic(index) => Err(context.failures[index].clone()),
+            RuleMatch::Rejected => Err(ParseFailure::rejected(position)),
+        };
         context.metrics.memo_hits = context.metrics.memo_hits.saturating_add(1);
-        return result.clone();
+        return result;
     }
     context.metrics.memo_misses = context.metrics.memo_misses.saturating_add(1);
-    let result = Err(context.expected_at_source(position, ExpectedFragment::Rule(name), in_trivia));
-    context.memo.insert(position, key, result.clone());
+    let slot = context.memo.insert(position, key, RuleMatch::Active);
+    // A raw rule is one token to callers. Suppress internal expectations.
+    let token = matches!(rule.trivia, TriviaMode::Raw);
+    context.lookahead_depth += usize::from(token);
+    let result = interpret_rule_definition(context, owner, rule, left_recursive, position);
+    context.lookahead_depth -= usize::from(token);
+    context.memo.entries[slot].value = match &result {
+        Ok(node) => RuleMatch::Matched(*node),
+        Err(_) if !context.collect_expected => RuleMatch::Rejected,
+        Err(failure) => {
+            let index = context.failures.len();
+            context.failures.push(failure.clone());
+            RuleMatch::Diagnostic(index)
+        }
+    };
     result
 }
 
@@ -1638,7 +1639,11 @@ fn interpret_application<'g>(
     let RuleExpression::Apply { rule, args } = expression else {
         unreachable!("expression dispatched to the matching interpreter");
     };
-    let Some((target, active, _)) = lookup
+    let Some(ResolvedRule {
+        rule: target,
+        owner: active,
+        ..
+    }) = lookup
         .dispatch(context.root_lookup, rule)
         .resolve_rule(rule)
     else {
@@ -1771,6 +1776,14 @@ fn repeat_expression<'g>(
 impl<'g> ParseFailure<'g> {
     const fn position(&self) -> usize {
         self.span.start
+    }
+
+    fn rejected(position: usize) -> Self {
+        Self {
+            span: Span::new(position, position),
+            expected: Vec::new(),
+            committed: false,
+        }
     }
 
     fn into_error(self, source_offset: usize) -> ParseError<'g> {

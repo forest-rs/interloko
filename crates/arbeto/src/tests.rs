@@ -194,6 +194,29 @@ fn packrat_memo_keys_inherited_rules_by_authoring_scope() {
 }
 
 #[test]
+fn packrat_memo_distinguishes_overrides_at_the_same_declaration_index() {
+    let base = CompiledGrammar::compile(parse_grammar_source(
+        "grammar base
+         rule item = [a]
+         end",
+    ));
+    let child = CompiledGrammar::compile_with_parent(
+        parse_grammar_source(
+            "grammar child extends base
+             rule item := [b]
+             rule root = item | super.item
+             end",
+        ),
+        &base,
+    );
+
+    // The rejected override must not mask the parent's match at byte zero.
+    let report = inspect_region_compiled(&child, "root", "a", 0);
+    assert!(report.is_success());
+    assert_eq!(report.metrics.memo_entries, 3);
+}
+
+#[test]
 fn packrat_memo_reuses_parametric_application() {
     // Both alternatives invoke the same `list-of<digit, `,`>` apply
     // at byte 0. The first alternative then fails on `x`; the second
