@@ -24,7 +24,10 @@ pub(super) fn parse_file(
     source_file: SourceFileId,
     source: &str,
 ) -> BaseLokoParseOutput {
-    let report = arbeto::interpret_region_recovering(grammar, "source-file", source, 0);
+    let mut report = arbeto::interpret_region_recovering(grammar, "source-file", source, 0);
+    if !report.errors.is_empty() {
+        recover_bindings(grammar, &mut report);
+    }
     // On malformed input ask this grammar once which fragments can start
     // a statement. This includes expression alternatives added by the host
     // as well as the body's let and local forms.
@@ -69,6 +72,46 @@ pub(super) fn parse_file(
             }
         }
     }
+}
+
+// Reparse only rejected definitions. A partial repair must never hide
+// the top-level error or replace a valid definition from the strict pass.
+fn recover_bindings(grammar: &CompiledGrammar, report: &mut arbeto::RecoveryReport<'static, '_>) {
+    let Some(root) = &mut report.root else { return };
+    let mut editing = grammar.clone();
+    if editing
+        .push_layer(arbeto::parse_grammar_source_full(include_str!(
+            "../../grammars/recover_loko.grammar"
+        )))
+        .is_err()
+    {
+        // A host may replace the body grammar or use these helper names.
+        return;
+    }
+    let mut errors = core::mem::take(&mut report.errors).into_iter();
+    for node in &mut root.children {
+        if node.kind != arbeto::RuleNodeKind::RecoveryError {
+            continue;
+        }
+        let Some(original) = errors.next() else { break };
+        let attempt =
+            arbeto::inspect_region_compiled(&editing, "definition", node.text, node.span.start);
+        report.metrics.rule_attempts += attempt.metrics.rule_attempts;
+        report.metrics.memo_hits += attempt.metrics.memo_hits;
+        report.metrics.memo_misses += attempt.metrics.memo_misses;
+        report.metrics.memo_probes += attempt.metrics.memo_probes;
+        report.metrics.nodes_recorded += attempt.metrics.nodes_recorded;
+        if attempt.is_success() {
+            let nested = attempt.with_recovery(&editing);
+            if !nested.errors.is_empty() {
+                *node = nested.root.expect("complete definition");
+                report.errors.extend(nested.errors);
+                continue;
+            }
+        }
+        report.errors.push(original);
+    }
+    report.errors.extend(errors);
 }
 
 /// Reports every name, type-name word, or number that the lexer split

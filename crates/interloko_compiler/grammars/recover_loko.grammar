@@ -1,0 +1,15 @@
+grammar editing-loko
+
+// Only rejected definitions are retried here. Prefer every valid statement,
+// including host extensions, and preserve the body's final expression.
+rule body := (body-statement | damaged-let)* expression?
+
+// A leading let and a closing semicolon bound the repair. The compiler
+// retries the original let-statement on those bytes to locate the error.
+rule damaged-let @recover=let-statement = `let` binding-piece* `;`
+
+// Leave a following declaration or clause to its enclosing rule. Strings
+// consume their own semicolons and the inherited trivia skips comments.
+rule binding-piece = !binding-boundary (string-piece | name | [^";\s])
+rule binding-boundary = `let` | `define` | `end` | `else` | `elseif` | `cleanup` | `exception`
+end
