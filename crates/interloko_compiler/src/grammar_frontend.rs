@@ -4623,6 +4623,36 @@ mod tests {
     }
 
     #[test]
+    fn calculator_binary_spans_include_operand_parentheses_in_file_coordinates() {
+        let source = "// π\r\n// grammar-activate: calculator\r\n\
+                      // staged-loko: calculator\r\n\
+                      main = (1 + 2) * (3 + 4) * 5\r\n\
+                      // end-staged-loko\r\n";
+        let report = parse_file(SourceFileId::from_path("groups.loko"), source);
+        let form = &report.staged_regions[0].forms[0];
+        let FrontendFormKind::Function(function) = &form.kind else {
+            panic!("expected a function")
+        };
+        let FrontendExpression::Binary {
+            lhs, source_span, ..
+        } = &function.body
+        else {
+            panic!("expected product")
+        };
+        let FrontendExpression::Binary {
+            source_span: inner, ..
+        } = lhs.as_ref()
+        else {
+            panic!("expected first product")
+        };
+        assert_eq!(&source[inner.start..inner.end], "(1 + 2) * (3 + 4)");
+        assert_eq!(
+            &source[source_span.start..source_span.end],
+            "(1 + 2) * (3 + 4) * 5"
+        );
+    }
+
+    #[test]
     fn calculator_preserves_argument_order_in_nested_calls() {
         let source = "// grammar-activate: calculator\n\
                       // staged-loko: calculator\n\

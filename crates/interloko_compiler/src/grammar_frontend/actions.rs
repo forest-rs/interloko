@@ -131,7 +131,7 @@ pub(super) fn evaluate_rule_action(
                     )
                     .with_arg("op")
                 })?,
-                span: Span::new(op.span.start, expr_span(&rhs).end),
+                span: node.span.into(),
                 rhs,
             })
         })(),
@@ -321,7 +321,9 @@ fn evaluate_fold_binary(
 ) -> Result<FrontendExpression, GrammarActionError> {
     let mut lhs = action_expression_arg(rules, node, action, "lhs")?;
     for tail in action_binary_tails_arg(rules, node, action, "tails")? {
-        let source_span = Span::new(expr_span(&lhs).start, expr_span(&tail.rhs).end);
+        // Lowered operands lose their grouping parentheses. Each fold
+        // covers the original prefix up to the end of this tail.
+        let source_span = Span::new(node.span.start, tail.span.end);
         lhs = FrontendExpression::Binary {
             op: tail.op,
             lhs: alloc::boxed::Box::new(lhs),
@@ -558,17 +560,6 @@ fn binary_op_from_text(text: &str) -> Option<FrontendBinaryOp> {
         "*" => Some(FrontendBinaryOp::Mul),
         "/" => Some(FrontendBinaryOp::Div),
         _ => None,
-    }
-}
-
-fn expr_span(expression: &FrontendExpression) -> Span {
-    match expression {
-        FrontendExpression::Integer { source_span, .. }
-        | FrontendExpression::Float { source_span, .. }
-        | FrontendExpression::Negate { source_span, .. }
-        | FrontendExpression::Name { source_span, .. }
-        | FrontendExpression::Call { source_span, .. }
-        | FrontendExpression::Binary { source_span, .. } => *source_span,
     }
 }
 
