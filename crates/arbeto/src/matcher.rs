@@ -20,7 +20,9 @@ use crate::Span;
 use crate::class::character_class_contains;
 use crate::error::{ExpectedFragment, ParseError};
 use crate::expr::RuleExpression;
-use crate::grammar::program::{Body, Call, Guard, Op, Program, Terminal};
+use crate::grammar::program::{
+    Application, Arm, Body, Call, CutTarget, Group, Guard, Op, Program, Terminal, match_input,
+};
 use crate::grammar::{
     CompiledGrammar, DeclarationId, First, Origin, ResolvedRule, RuleLookup, RuleShape,
     SourceAuthoredRule, TriviaMode, TriviaPolicy,
@@ -30,7 +32,7 @@ use crate::tree::{Parse, ParseMetrics, ParseReport, RecoveryReport, RuleNode, Ru
 /// Successful expression match.
 ///
 /// The match's children are not stored here: they are the links that
-/// [`interpret_expression`] left on [`MatchArena::pending`] above the
+/// [`execute_body`] left on [`MatchArena::pending`] above the
 /// pending length the caller observed before the call.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct ExpressionMatch<'g> {
@@ -57,8 +59,8 @@ impl ExpressionMatch<'_> {
 /// Memoized result of a parametric application: the match plus its
 /// children, stored as a run of [`MatchArena::links`].
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct ApplyMatch<'g> {
-    matched: ExpressionMatch<'g>,
+struct ApplyMatch {
+    end: usize,
     children: Range<usize>,
 }
 
@@ -104,7 +106,7 @@ struct MatchArena<'g> {
     /// Children of finished nodes and memoized parametric applications.
     links: Vec<ChildLink<'g>>,
     /// Children of in-progress matches, innermost last. A successful
-    /// [`interpret_expression`] leaves its children on top; a failed one
+    /// [`execute_body`] leaves its children on top; a failed one
     /// leaves the stack as it found it.
     pending: Vec<ChildLink<'g>>,
 }
@@ -286,7 +288,7 @@ struct ParseStorage<'g> {
 
 struct MemoTables<'g> {
     rules: PositionMemo<MemoKey, RuleMatch>,
-    applications: PositionMemo<ApplyMemoKey<'g>, Result<ApplyMatch<'g>, ParseFailure<'g>>>,
+    applications: PositionMemo<ApplyMemoKey, Result<ApplyMatch, ParseFailure<'g>>>,
     // Only diagnostic passes retain detailed failures.
     failures: Vec<ParseFailure<'g>>,
     /// End of a custom trivia run by byte position, or usize::MAX if uncached.
@@ -655,11 +657,11 @@ enum RuleMatch {
 /// Parametric-application memo key within one position of a
 /// [`PositionMemo`].
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct ApplyMemoKey<'g> {
-    scope: usize,
-    caller_scope: usize,
-    name: &'g str,
-    args: Vec<RuleExpression<'g>>,
+struct ApplyMemoKey {
+    target: DeclarationId,
+    caller_scope: NonZeroU32,
+    program: NonZeroU32,
+    arguments: usize,
     caller_frame: Option<usize>,
     in_trivia: bool,
 }
@@ -1071,7 +1073,7 @@ fn call_rule<'g>(
     // local or super call can still dispatch back into the entry grammar.
     if !context.collect_expected
         && target.first != First::ANY
-        && lookup.memo_scope() == context.root_lookup.memo_scope()
+        && lookup.layer_id() == context.root_lookup.layer_id()
     {
         let start = if target.rule.trivia == TriviaMode::Raw {
             position
@@ -1155,13 +1157,17 @@ fn interpret_rule_definition<'g>(
     position: usize,
     shape: RuleShape,
 ) -> Result<NodeId, ParseFailure<'g>> {
-    let program = target.program();
+    let (program, definition) = target.program();
     let ResolvedRule {
         owner: lookup,
         rule,
-        left_recursive,
         ..
     } = target;
+    let env = Environment {
+        owner: lookup,
+        program,
+        bindings: None,
+    };
     let name = rule.name;
     let raw = matches!(rule.trivia, TriviaMode::Raw) || context.in_trivia();
     let start = if raw {
@@ -1169,14 +1175,14 @@ fn interpret_rule_definition<'g>(
     } else {
         context.skip_trivia(position)
     };
-    if left_recursive.unwrap_or_else(|| has_direct_left_recursion(rule)) {
-        let node = interpret_left_recursive_choice(
+    if let Some(group) = &definition.growth {
+        let node = grow_choice(
             context,
-            lookup,
+            env,
             (rule, shape, lookup.action_layer(rule)),
             start,
             raw,
-            &rule.expression,
+            group,
             lookup.origins(rule),
         )?;
         // Exclusions apply to the complete rule, after all groups have grown.
@@ -1190,15 +1196,8 @@ fn interpret_rule_definition<'g>(
         return Ok(node);
     }
     let children_from = context.arena.pending.len();
-    let matched = if let Some((program, body)) = program {
-        let matched = execute_body(context, lookup, program, body, start, raw)?;
-        ExpressionMatch {
-            action_layer: matched.action_layer.or_else(|| lookup.action_layer(rule)),
-            ..matched
-        }
-    } else {
-        interpret_body(context, lookup, None, rule, start, raw)?
-    };
+    let mut matched = execute_body(context, env, &definition.body, start, raw)?;
+    matched.action_layer = matched.action_layer.or_else(|| lookup.action_layer(rule));
     let end = matched.end;
     if rule
         .excluded_text
@@ -1219,17 +1218,49 @@ struct Checkpoint {
     on_failure: Guard,
 }
 
+/// Code stays in the layer that compiled it. The lexical owner can change
+/// within an edited choice, independently of the application bindings.
+#[derive(Clone, Copy)]
+struct Environment<'a, 'g> {
+    owner: RuleLookup<'a, 'g>,
+    program: &'a Program<'g>,
+    bindings: Option<&'a CallFrame<'a, 'g>>,
+}
+
+struct CallFrame<'a, 'g> {
+    id: usize,
+    position: usize,
+    site: &'a Application,
+    caller: Environment<'a, 'g>,
+}
+
+fn commit(checkpoints: &mut [Checkpoint], target: CutTarget, committed: &mut bool) {
+    match target {
+        CutTarget::Choice(offset) => {
+            let index = checkpoints.len() - 1 - offset;
+            checkpoints[index].on_failure = Guard::Committed;
+        }
+        CutTarget::Return => *committed = true,
+        CutTarget::Ignore => {}
+    }
+}
+
 /// Backtracking belongs to the current body. Calls still cross the
 /// ordinary memoized rule boundary and can re-enter with checkpoints
 /// already on the stack. Never pop the caller's checkpoint.
 fn execute_body<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
-    owner: RuleLookup<'_, 'g>,
-    program: &Program<'g>,
+    env: Environment<'_, 'g>,
     body: &Body,
     start: usize,
     raw: bool,
 ) -> Result<ExpressionMatch<'g>, ParseFailure<'g>> {
+    let Environment {
+        owner,
+        program,
+        bindings,
+    } = env;
+    let mut committed = false;
     let mut author = owner;
     let mut action_layer = None;
     let mut alternative_name = None;
@@ -1255,6 +1286,42 @@ fn execute_body<'g>(
                 Err(context.expected_at_source(pos, ExpectedFragment::Rule(name), raw))
             }
             Op::Call(call) => execute_call(context, author, call, pos, raw),
+            Op::Apply(index) => {
+                let site = program.application(index);
+                pc = site.end;
+                apply(
+                    context,
+                    Environment {
+                        owner: author,
+                        ..env
+                    },
+                    site,
+                    pos,
+                )
+            }
+            Op::Parameter(parameter) => {
+                let (index, scope) = program.parameter(parameter);
+                let frame = bindings.expect("parameter outside application");
+                // Substitution crosses lexical environments, not a rule
+                // boundary. A cut in the argument can commit this choice.
+                let result = execute_body(context, frame.caller, &frame.site.args[index], pos, raw);
+                let (end, cut) = match result {
+                    Ok(matched) => {
+                        if scope.forward_label {
+                            alternative_name = matched.alternative_name;
+                        }
+                        (Ok(matched.end), matched.committed)
+                    }
+                    Err(mut error) => {
+                        let cut = core::mem::take(&mut error.committed);
+                        (Err(error), cut)
+                    }
+                };
+                if cut {
+                    commit(&mut context.checkpoints[depth..], scope.cut, &mut committed);
+                }
+                end
+            }
             Op::Label(name) => {
                 alternative_name = Some(name);
                 continue;
@@ -1297,12 +1364,8 @@ fn execute_body<'g>(
                 });
                 continue;
             }
-            Op::Cut(offset) => {
-                // Keep the checkpoint for normal success and child rollback.
-                // On failure, unwind past this choice instead of retrying.
-                let target = context.checkpoints.len() - 1 - offset;
-                debug_assert!(target >= depth);
-                context.checkpoints[target].on_failure = Guard::Committed;
+            Op::Cut(target) => {
+                commit(&mut context.checkpoints[depth..], target, &mut committed);
                 continue;
             }
             Op::Commit(dest) => {
@@ -1349,7 +1412,10 @@ fn execute_body<'g>(
         match next {
             Ok(end) => pos = end,
             Err(error) => {
-                (pc, pos) = unwind(context, depth, from, error)?;
+                (pc, pos) = unwind(context, depth, from, error).map_err(|mut failure| {
+                    failure.committed = committed;
+                    failure
+                })?;
             }
         }
     }
@@ -1357,7 +1423,8 @@ fn execute_body<'g>(
     Ok(ExpressionMatch {
         action_layer,
         alternative_name,
-        ..ExpressionMatch::at(pos)
+        committed,
+        end: pos,
     })
 }
 
@@ -1427,121 +1494,39 @@ fn execute_call<'g>(
     Ok(context.node_end(node))
 }
 
-/// Labels and transforms do not change the shape used to recognize
-/// repeated roots or direct left recursion.
-fn match_input<'r, 'g>(
-    mut expression: &'r RuleExpression<'g>,
-) -> (&'r RuleExpression<'g>, Option<&'g str>) {
-    let mut label = None;
-    loop {
-        match expression {
-            RuleExpression::Transform { input, .. } => expression = input,
-            RuleExpression::Alternative { name, inner } => {
-                label = Some(*name);
-                expression = inner;
-            }
-            _ => return (expression, label),
-        }
-    }
-}
-
-pub(crate) fn has_direct_left_recursion(rule: &SourceAuthoredRule<'_>) -> bool {
-    recursive_choice(&rule.expression, rule.name)
-}
-
-fn recursive_choice(expression: &RuleExpression<'_>, name: &str) -> bool {
-    matches!(match_input(expression).0, RuleExpression::Choice(items)
-        if items.iter().any(|alt| lr_alternative_tail(alt, name).is_some()
-            || recursive_choice(alt, name)))
-}
-
-type LrTail<'r, 'g> = (Option<&'g str>, &'r [RuleExpression<'g>]);
-
-/// Detects whether `alt` is a left-recursive alternative for
-/// `rule_name`. Returns `(binding, tail)` where `binding` carries the
-/// `name:expr` label applied to the leading self-reference (if any) and
-/// `tail` is the rest of the sequence after that self-reference.
-///
-/// Shapes recognized as LR:
-/// - bare `Rule(self)` → `(None, [])`
-/// - `Named { name, inner: Rule(self) }` → `(Some(name), [])`
-/// - `Sequence([Rule(self), tail...])` → `(None, [tail...])`
-/// - `Sequence([Named { name, inner: Rule(self) }, tail...])`
-///   → `(Some(name), [tail...])`
-///
-/// Other shapes — including a `Named` wrapper around an entire
-/// sequence whose first item is the self-reference — fall through so
-/// the caller treats them as non-LR. Those forms are rare and the
-/// binding semantics are ambiguous; users who hit them should rewrite
-/// to one of the supported shapes.
-fn lr_alternative_tail<'r, 'g>(
-    alt: &'r RuleExpression<'g>,
-    rule_name: &str,
-) -> Option<LrTail<'r, 'g>> {
-    let (alt, _) = match_input(alt);
-    if let Some(binding) = peel_self_reference(alt, rule_name) {
-        return Some((binding, &[]));
-    }
-    let items = match alt {
-        RuleExpression::Sequence(items) => items.as_slice(),
-        _ => return None,
-    };
-    let first = items.first()?;
-    let binding = peel_self_reference(first, rule_name)?;
-    Some((binding, &items[1..]))
-}
-
-/// Returns `Some(binding_name)` when `expr` is `Rule(rule_name)` or a
-/// `Named { inner: Rule(rule_name) }` wrapper around it. `binding_name`
-/// is `None` for the bare reference and `Some(name)` for the
-/// `name:expr` wrapper.
-fn peel_self_reference<'g>(expr: &RuleExpression<'g>, rule_name: &str) -> Option<Option<&'g str>> {
-    match expr {
-        RuleExpression::Rule(name) if *name == rule_name => Some(None),
-        RuleExpression::Named { name, inner } => match inner.as_ref() {
-            RuleExpression::Rule(inner_name) if *inner_name == rule_name => Some(Some(*name)),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn interpret_left_recursive_choice<'g>(
+fn grow_choice<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
-    lookup: RuleLookup<'_, 'g>,
+    env: Environment<'_, 'g>,
     (rule, shape, action_layer): (&SourceAuthoredRule<'g>, RuleShape, Option<NonZeroU32>),
     start: usize,
     raw: bool,
-    expression: &RuleExpression<'g>,
+    group: &Group<'g>,
     origins: &[Origin],
 ) -> Result<NodeId, ParseFailure<'g>> {
     let name = rule.name;
-    let (RuleExpression::Choice(alternatives), label) = match_input(expression) else {
-        unreachable!("left recursion requires a choice");
-    };
+    let alternatives = &group.arms;
+    let label = group.label;
     let children_from = context.arena.pending.len();
     let action_at = |index: usize| origins.get(index).map_or(action_layer, |o| o.action_layer);
     let mut accumulated = None;
     let mut seed = None;
     for (index, alt) in alternatives.iter().enumerate() {
-        if lr_alternative_tail(alt, name).is_some() {
-            continue;
-        }
-        let owner = lookup.branch(origins, index);
-        // A labeled group stays one branch when another layer edits the
-        // choice. Grow the group in its own scope before using it as a seed.
-        let result = if recursive_choice(alt, name) {
-            interpret_left_recursive_choice(
+        let branch = Environment {
+            owner: env.owner.branch(origins, index),
+            ..env
+        };
+        let result = match alt {
+            Arm::Tail { .. } => continue,
+            Arm::Nested(inner) => grow_choice(
                 context,
-                owner,
+                branch,
                 (rule, shape, action_at(index)),
                 start,
                 raw,
-                alt,
+                inner,
                 &[],
-            )
-        } else {
-            interpret_expression(context, owner, None, alt, start, raw).map(|matched| {
+            ),
+            Arm::Seed(body) => execute_body(context, branch, body, start, raw).map(|matched| {
                 context.arena.finish(
                     rule,
                     shape,
@@ -1553,7 +1538,7 @@ fn interpret_left_recursive_choice<'g>(
                         ..matched
                     },
                 )
-            })
+            }),
         };
         match result {
             Ok(node) => {
@@ -1579,18 +1564,20 @@ fn interpret_left_recursive_choice<'g>(
     let mut current_end = context.node_end(seed);
     'grow: loop {
         for (index, alt) in candidates.iter().enumerate() {
-            let Some((binding, tail)) = lr_alternative_tail(alt, name) else {
+            let Arm::Tail {
+                binding,
+                label: tail_label,
+                body,
+            } = alt
+            else {
                 continue;
             };
-            context.arena.push_bound_child(current_node, binding);
-            match interpret_sequence(
-                context,
-                lookup.branch(origins, index),
-                None,
-                tail,
-                current_end,
-                raw,
-            ) {
+            context.arena.push_bound_child(current_node, *binding);
+            let branch = Environment {
+                owner: env.owner.branch(origins, index),
+                ..env
+            };
+            match execute_body(context, branch, body, current_end, raw) {
                 Ok(matched) if matched.end > current_end => {
                     current_end = matched.end;
                     current_node = context.arena.finish(
@@ -1600,7 +1587,7 @@ fn interpret_left_recursive_choice<'g>(
                         children_from,
                         ExpressionMatch {
                             action_layer: action_at(index),
-                            alternative_name: label.or(match_input(alt).1),
+                            alternative_name: label.or(*tail_label),
                             ..matched
                         },
                     );
@@ -1624,152 +1611,6 @@ fn interpret_left_recursive_choice<'g>(
         break;
     }
     Ok(current_node)
-}
-
-/// One lexical environment per application. A memo key needs only its
-/// parse-local ID, even when several parameters forward the same environment.
-struct CallFrame<'a, 'g> {
-    id: usize,
-    position: usize,
-    call: &'a RuleExpression<'g>,
-    names: &'a [&'g str],
-    args: &'a [RuleExpression<'g>],
-    caller_lookup: RuleLookup<'a, 'g>,
-    caller: Bindings<'a, 'g>,
-}
-
-type Bindings<'a, 'g> = Option<&'a CallFrame<'a, 'g>>;
-
-/// Matches `expression` at `position`.
-///
-/// On success the match's children are left on top of
-/// [`MatchArena::pending`]; on failure the pending stack is restored to
-/// the length it had on entry, so callers never see a failed attempt's
-/// children.
-fn interpret_expression<'g>(
-    context: &mut ParseContext<'_, 'g, '_>,
-    lookup: RuleLookup<'_, 'g>,
-    params: Bindings<'_, 'g>,
-    expression: &RuleExpression<'g>,
-    position: usize,
-    raw: bool,
-) -> Result<ExpressionMatch<'g>, ParseFailure<'g>> {
-    let children_from = context.arena.pending.len();
-    let result = match_expression(context, lookup, params, expression, position, raw);
-    if let Err(failure) = &result {
-        context.arena.pending.truncate(children_from);
-        context.note_failure(failure);
-    }
-    result
-}
-
-// Keep recursive dispatch small: a single match containing every interpreter
-// operation reserves a large debug-build stack frame even for leaf rules.
-fn match_expression<'g>(
-    context: &mut ParseContext<'_, 'g, '_>,
-    lookup: RuleLookup<'_, 'g>,
-    params: Bindings<'_, 'g>,
-    expression: &RuleExpression<'g>,
-    position: usize,
-    raw: bool,
-) -> Result<ExpressionMatch<'g>, ParseFailure<'g>> {
-    match expression {
-        RuleExpression::Rule(_) | RuleExpression::Super(_) => {
-            interpret_reference(context, lookup, params, expression, position, raw)
-        }
-        RuleExpression::Literal(_)
-        | RuleExpression::AsciiCaselessLiteral(_)
-        | RuleExpression::CharacterClass(_)
-        | RuleExpression::UntilLiteral(_) => {
-            let terminal = Terminal::from_expression(expression).expect("terminal");
-            match_terminal(context, terminal, None, position, raw)
-        }
-        RuleExpression::Sequence(items) => {
-            interpret_sequence(context, lookup, params, items, position, raw)
-        }
-        RuleExpression::Choice(items) => {
-            interpret_choice(context, lookup, params, items, &[], position, raw)
-        }
-        RuleExpression::Optional(_)
-        | RuleExpression::OneOrMore(_)
-        | RuleExpression::ZeroOrMore(_) => {
-            interpret_repetition(context, lookup, params, expression, position, raw)
-        }
-        RuleExpression::Transform { .. }
-        | RuleExpression::Alternative { .. }
-        | RuleExpression::And(_)
-        | RuleExpression::Not(_)
-        | RuleExpression::Cut(_)
-        | RuleExpression::Named { .. } => {
-            interpret_modifier(context, lookup, params, expression, position, raw)
-        }
-        RuleExpression::Apply { .. } => {
-            interpret_application(context, lookup, params, expression, position, raw)
-        }
-    }
-}
-
-fn interpret_reference<'g>(
-    context: &mut ParseContext<'_, 'g, '_>,
-    lookup: RuleLookup<'_, 'g>,
-    params: Bindings<'_, 'g>,
-    expression: &RuleExpression<'g>,
-    position: usize,
-    raw: bool,
-) -> Result<ExpressionMatch<'g>, ParseFailure<'g>> {
-    match expression {
-        RuleExpression::Rule(name) => {
-            // Substitution returns to the caller's lexical environment.
-            if let Some(frame) = params
-                && let Some(index) = frame.names.iter().position(|param| param == name)
-            {
-                return interpret_expression(
-                    context,
-                    frame.caller_lookup,
-                    frame.caller,
-                    &frame.args[index],
-                    position,
-                    raw,
-                );
-            }
-            // Cut commits never cross rule boundaries; the rule's own choice
-            // already cleared the flag on success, and we deliberately drop
-            // it on failure too.
-            let lookup = lookup.dispatch(context.root_lookup, name);
-            let node = interpret_rule(context, lookup, name, position, RuleUse::Child).map_err(
-                |mut failure| {
-                    failure.committed = false;
-                    context.note_rule_failure(name, position, failure.position(), raw);
-                    failure
-                },
-            )?;
-            context.arena.push_child(node);
-            Ok(ExpressionMatch::at(context.node_end(node)))
-        }
-        RuleExpression::Super(name) => {
-            // Walk one level up from the *active* grammar and let the
-            // normal rule lookup take over. Because `interpret_rule`
-            // routes to the rule's authoring ancestor, `super.foo`
-            // here always reaches the foo that the active grammar's
-            // immediate parent would match — including the case
-            // where that foo is itself inherited from further up.
-            let Some(parent_lookup) = lookup.parent() else {
-                return Err(context.expected_at_source(
-                    position,
-                    ExpectedFragment::Rule(name),
-                    raw,
-                ));
-            };
-            let node = interpret_rule(context, parent_lookup, name, position, RuleUse::Child)
-                .map_err(|mut failure| {
-                    failure.committed = false;
-                    failure
-                })?;
-            context.arena.push_child(node);
-            Ok(ExpressionMatch::at(context.node_end(node)))
-        }
-        _ => unreachable!("expression dispatched to the matching interpreter"),
-    }
 }
 
 fn match_terminal<'g>(
@@ -1847,258 +1688,44 @@ fn match_terminal<'g>(
     }
 }
 
-fn interpret_sequence<'g>(
+fn apply<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
-    lookup: RuleLookup<'_, 'g>,
-    params: Bindings<'_, 'g>,
-    items: &[RuleExpression<'g>],
+    caller: Environment<'_, 'g>,
+    site: &Application,
     position: usize,
-    raw: bool,
-) -> Result<ExpressionMatch<'g>, ParseFailure<'g>> {
-    let mut end = position;
-    let mut committed = false;
-    for item in items {
-        match interpret_expression(context, lookup, params, item, end, raw) {
-            Ok(matched) => {
-                committed |= matched.committed;
-                end = matched.end;
-            }
-            Err(mut failure) => {
-                failure.committed |= committed;
-                return Err(failure);
-            }
-        }
-    }
-    Ok(ExpressionMatch {
-        end,
-        committed,
-        action_layer: None,
-        alternative_name: None,
-    })
-}
-
-// Only a composed rule's outer choice crosses authoring scopes. A nested
-// choice stays in its branch's scope and retains its own cut boundary.
-fn interpret_body<'g>(
-    context: &mut ParseContext<'_, 'g, '_>,
-    lookup: RuleLookup<'_, 'g>,
-    params: Bindings<'_, 'g>,
-    rule: &SourceAuthoredRule<'g>,
-    start: usize,
-    raw: bool,
-) -> Result<ExpressionMatch<'g>, ParseFailure<'g>> {
-    let mut matched = if let RuleExpression::Choice(items) = &rule.expression {
-        interpret_choice(
-            context,
-            lookup,
-            params,
-            items,
-            lookup.origins(rule),
-            start,
-            raw,
-        )
-    } else {
-        interpret_expression(context, lookup, params, &rule.expression, start, raw)
-    }?;
-    matched.action_layer = matched.action_layer.or_else(|| lookup.action_layer(rule));
-    Ok(matched)
-}
-
-fn interpret_choice<'g>(
-    context: &mut ParseContext<'_, 'g, '_>,
-    lookup: RuleLookup<'_, 'g>,
-    params: Bindings<'_, 'g>,
-    items: &[RuleExpression<'g>],
-    origins: &[Origin],
-    position: usize,
-    raw: bool,
-) -> Result<ExpressionMatch<'g>, ParseFailure<'g>> {
-    let mut failure = None;
-    for (index, item) in items.iter().enumerate() {
-        let owner = lookup.branch(origins, index);
-        // Argument positions and the caller stay fixed. Each layer can
-        // choose its own names for those positions.
-        let scoped;
-        let params = if let Some(frame) = params
-            && !origins.is_empty()
-            && let RuleExpression::Apply { rule, .. } = frame.call
-        {
-            let names = &owner.rule(rule).expect("branch declaration").params;
-            // Unchecked compilation can retain an incompatible signature.
-            if names.len() != frame.args.len() {
-                continue;
-            }
-            scoped = CallFrame { names, ..*frame };
-            Some(&scoped)
-        } else {
-            params
-        };
-        match interpret_expression(context, owner, params, item, position, raw) {
-            Ok(matched) => {
-                return Ok(ExpressionMatch {
-                    committed: false,
-                    action_layer: origins.get(index).and_then(|origin| origin.action_layer),
-                    ..matched
-                });
-            }
-            Err(error) if error.committed => {
-                return Err(ParseFailure {
-                    committed: false,
-                    ..error
-                });
-            }
-            Err(error) => merge_failure(&mut failure, error),
-        }
-    }
-    Err(failure
-        .unwrap_or_else(|| context.expected_at_source(position, ExpectedFragment::Choice, raw)))
-}
-
-fn interpret_repetition<'g>(
-    context: &mut ParseContext<'_, 'g, '_>,
-    lookup: RuleLookup<'_, 'g>,
-    params: Bindings<'_, 'g>,
-    expression: &RuleExpression<'g>,
-    position: usize,
-    raw: bool,
-) -> Result<ExpressionMatch<'g>, ParseFailure<'g>> {
-    match expression {
-        RuleExpression::Optional(item) => {
-            // Cut commits bounded by the innermost choice; an Optional
-            // contains the commit, on both the matched and skipped paths.
-            match interpret_expression(context, lookup, params, item, position, raw) {
-                Ok(mut matched) => {
-                    matched.committed = false;
-                    Ok(matched)
-                }
-                Err(_) => Ok(ExpressionMatch::at(position)),
-            }
-        }
-        RuleExpression::OneOrMore(item) => {
-            // A repetition boundary contains any inner cut commit. Both the
-            // required first match and later successful iterations have
-            // their committed flag cleared before propagating outward.
-            let first = interpret_expression(context, lookup, params, item, position, raw)
-                .map_err(|mut failure| {
-                    failure.committed = false;
-                    failure
-                })?;
-            let end = repeat_expression(context, lookup, params, item, first.end, raw);
-            Ok(ExpressionMatch::at(end))
-        }
-        RuleExpression::ZeroOrMore(item) => {
-            // Repetition boundary contains the cut commit; iteration
-            // failures are silently swallowed by the loop, so only success
-            // propagation needs the explicit clear.
-            let end = repeat_expression(context, lookup, params, item, position, raw);
-            Ok(ExpressionMatch::at(end))
-        }
-        _ => unreachable!("expression dispatched to the matching interpreter"),
-    }
-}
-
-fn interpret_modifier<'g>(
-    context: &mut ParseContext<'_, 'g, '_>,
-    lookup: RuleLookup<'_, 'g>,
-    params: Bindings<'_, 'g>,
-    expression: &RuleExpression<'g>,
-    position: usize,
-    raw: bool,
-) -> Result<ExpressionMatch<'g>, ParseFailure<'g>> {
-    let children_from = context.arena.pending.len();
-    match expression {
-        RuleExpression::Alternative { name, inner } => {
-            let mut matched = interpret_expression(context, lookup, params, inner, position, raw)?;
-            matched.alternative_name = Some(name);
-            Ok(matched)
-        }
-        RuleExpression::Transform { input, .. } => {
-            interpret_expression(context, lookup, params, input, position, raw)
-        }
-        RuleExpression::And(inner) => {
-            // Lookahead is non-consuming inspection; an inner cut commit
-            // must not extend out to the enclosing choice scope.
-            context.lookahead_depth += 1;
-            let inspected = interpret_expression(context, lookup, params, inner, position, raw);
-            context.lookahead_depth -= 1;
-            inspected.map_err(|mut failure| {
-                failure.committed = false;
-                failure
-            })?;
-            context.arena.pending.truncate(children_from);
-            Ok(ExpressionMatch::at(position))
-        }
-        RuleExpression::Not(inner) => {
-            context.lookahead_depth += 1;
-            let inspected = interpret_expression(context, lookup, params, inner, position, raw);
-            context.lookahead_depth -= 1;
-            match inspected {
-                Ok(_) => Err(context.expected_at_source(
-                    position,
-                    ExpectedFragment::NegativeLookahead,
-                    raw,
-                )),
-                Err(_) => Ok(ExpressionMatch::at(position)),
-            }
-        }
-        RuleExpression::Cut(inner) => {
-            let mut matched = interpret_expression(context, lookup, params, inner, position, raw)?;
-            matched.committed = true;
-            Ok(matched)
-        }
-        RuleExpression::Named { name, inner } => {
-            let matched = interpret_expression(context, lookup, params, inner, position, raw)?;
-            context.arena.bind_children(children_from, name);
-            Ok(matched)
-        }
-        _ => unreachable!("expression dispatched to the matching interpreter"),
-    }
-}
-
-fn interpret_application<'g>(
-    context: &mut ParseContext<'_, 'g, '_>,
-    lookup: RuleLookup<'_, 'g>,
-    params: Bindings<'_, 'g>,
-    expression: &RuleExpression<'g>,
-    position: usize,
-    raw: bool,
-) -> Result<ExpressionMatch<'g>, ParseFailure<'g>> {
-    let RuleExpression::Apply { rule, args } = expression else {
-        unreachable!("expression dispatched to the matching interpreter");
-    };
-    let Some(ResolvedRule {
-        rule: target,
-        owner: active,
-        ..
-    }) = lookup
-        .dispatch(context.root_lookup, rule)
-        .resolve_rule(rule)
-    else {
-        return Err(context.expected_at_source(position, ExpectedFragment::Rule(rule), raw));
-    };
+) -> Result<usize, ParseFailure<'g>> {
+    let (scope, index) = site
+        .call
+        .target(context.root_lookup, caller.owner)
+        .expect("bound application");
+    let resolved = scope.resolve_call(index).expect("bound rule");
+    let (program, definition) = resolved.program();
+    let target = resolved.rule;
+    let active = resolved.owner;
+    let rule = target.name;
     let raw = matches!(target.trivia, TriviaMode::Raw) || context.in_trivia();
-    if target.params.len() != args.len() {
+    if target.params.len() != site.args.len() {
         return Err(context.expected_at_source(position, ExpectedFragment::Rule(rule), raw));
     }
     // The same application site cannot expand itself again without progress,
     // even if each expansion wraps the arguments in a new expression.
     // Following lexical callers permits finite nesting such as id<id<digit>>.
-    let mut ancestor = params;
+    let mut ancestor = caller.bindings;
     while let Some(frame) = ancestor {
         if frame.position != position {
             break;
         }
-        if core::ptr::eq(frame.call, expression) {
+        if core::ptr::eq(frame.site, site) {
             return Err(context.expected_at_source(position, ExpectedFragment::Rule(rule), raw));
         }
-        ancestor = frame.caller;
+        ancestor = frame.caller.bindings;
     }
     let key = ApplyMemoKey {
-        scope: active.memo_scope(),
-        caller_scope: lookup.memo_scope(),
-        name: rule,
-        args: args.clone(),
-        caller_frame: params.map(|frame| frame.id),
+        target: resolved.id,
+        caller_scope: caller.owner.layer_id(),
+        program: site.layer,
+        arguments: site.key,
+        caller_frame: caller.bindings.map(|frame| frame.id),
         in_trivia: context.in_trivia(),
     };
     if let Some(result) =
@@ -2110,17 +1737,14 @@ fn interpret_application<'g>(
         context.metrics.memo_hits = context.metrics.memo_hits.saturating_add(1);
         let applied = result.as_ref().map_err(Clone::clone)?;
         context.arena.push_stored_links(applied.children.clone());
-        return Ok(applied.matched);
+        return Ok(applied.end);
     }
     context.metrics.memo_misses = context.metrics.memo_misses.saturating_add(1);
     let frame = CallFrame {
         id: context.next_frame_id,
         position,
-        call: expression,
-        names: &target.params,
-        args,
-        caller_lookup: lookup,
-        caller: params,
+        site,
+        caller,
     };
     context.next_frame_id += 1;
     let children_from = context.arena.pending.len();
@@ -2134,7 +1758,15 @@ fn interpret_application<'g>(
         &mut context.arena.in_token,
         target.shape == RuleShape::Token,
     );
-    let result = interpret_body(context, active, Some(&frame), target, start, raw);
+    let env = Environment {
+        owner: active,
+        program,
+        bindings: Some(&frame),
+    };
+    let result = execute_body(context, env, &definition.body, start, raw).map(|mut matched| {
+        matched.action_layer = matched.action_layer.or_else(|| active.action_layer(target));
+        matched
+    });
     context.arena.in_token = outer_token;
     context.lookahead_depth -= usize::from(raw);
     // Plain applications splice their children unless metadata needs a node.
@@ -2158,7 +1790,7 @@ fn interpret_application<'g>(
                         .finish(target, target.shape, start, children_from, matched);
                 context.arena.push_child(node);
             }
-            Ok(ExpressionMatch::at(matched.end))
+            Ok(matched.end)
         }
         Err(mut failure) => {
             failure.committed = false;
@@ -2167,50 +1799,14 @@ fn interpret_application<'g>(
         }
     };
     let memoized = match &result {
-        Ok(matched) => Ok(ApplyMatch {
-            matched: *matched,
+        Ok(end) => Ok(ApplyMatch {
+            end: *end,
             children: context.arena.store_links(children_from),
         }),
         Err(failure) => Err(failure.clone()),
     };
     context.memo.applications.insert(position, key, memoized);
     result
-}
-
-/// Matches `item` repeatedly from `position` until it fails or stops
-/// consuming input, leaving each consuming iteration's children pending.
-/// Returns the end of the last consuming iteration.
-fn repeat_expression<'g>(
-    context: &mut ParseContext<'_, 'g, '_>,
-    lookup: RuleLookup<'_, 'g>,
-    params: Bindings<'_, 'g>,
-    item: &RuleExpression<'g>,
-    position: usize,
-    raw: bool,
-) -> usize {
-    let mut end = position;
-    // A token needs only the end of a character run. Resolve a raw helper
-    // once per run, respecting local bindings and the active dialect.
-    if context.arena.in_token
-        && !context.collect_expected
-        && params.is_none()
-        && let Some(class) = repeated_class(item, lookup, context.root_lookup)
-    {
-        return scan_class(context.source, position, class);
-    }
-    loop {
-        let children_from = context.arena.pending.len();
-        match interpret_expression(context, lookup, params, item, end, raw) {
-            Ok(matched) if matched.end != end => end = matched.end,
-            Ok(_) => {
-                // A non-consuming iteration ends the repetition and
-                // contributes no children.
-                context.arena.pending.truncate(children_from);
-                return end;
-            }
-            Err(_) => return end,
-        }
-    }
 }
 
 fn scan_class(source: &str, mut position: usize, class: &str) -> usize {
@@ -2221,20 +1817,6 @@ fn scan_class(source: &str, mut position: usize, class: &str) -> usize {
         position += ch.len_utf8();
     }
     position
-}
-
-fn repeated_class<'g>(
-    item: &RuleExpression<'g>,
-    lookup: RuleLookup<'_, 'g>,
-    entry: RuleLookup<'_, 'g>,
-) -> Option<&'g str> {
-    match item {
-        RuleExpression::Rule(name) => {
-            raw_class(lookup.dispatch(entry, name).resolve_rule(name)?.rule)
-        }
-        RuleExpression::CharacterClass(class) => Some(class),
-        _ => None,
-    }
 }
 
 fn raw_class<'g>(rule: &SourceAuthoredRule<'g>) -> Option<&'g str> {

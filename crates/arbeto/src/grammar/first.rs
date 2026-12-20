@@ -1,6 +1,6 @@
 //! Reject impossible calls before building memo entries. This analysis
 //! only narrows the set when a successful match requires a particular
-//! leading character. Unknown cases use the full interpreter.
+//! leading character. Unknown cases run the rule normally.
 
 use alloc::vec;
 

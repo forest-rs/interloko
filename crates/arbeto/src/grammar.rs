@@ -518,8 +518,6 @@ struct RuleSlot<'g> {
     name: &'g str,
     depth: u32,
     index: usize,
-    // Computed on the effective choice once, including additions and removals.
-    left_recursive: bool,
     first: First,
 }
 
@@ -547,7 +545,6 @@ impl<'g> RuleSlot<'g> {
             name: rule.name,
             depth: 0,
             index,
-            left_recursive: crate::matcher::has_direct_left_recursion(rule),
             first: First::ANY,
         }
     }
@@ -1428,14 +1425,13 @@ pub(crate) struct ResolvedRule<'a, 'g> {
     pub first: First,
     pub rule: &'a SourceAuthoredRule<'g>,
     pub owner: RuleLookup<'a, 'g>,
-    pub left_recursive: Option<bool>,
 }
 
 impl<'a, 'g> ResolvedRule<'a, 'g> {
-    pub(crate) fn program(&self) -> Option<(&'a Program<'g>, &'a program::Body)> {
-        let program = self.owner.program?;
+    pub(crate) fn program(&self) -> (&'a Program<'g>, &'a program::Definition<'g>) {
+        let program = self.owner.program.expect("matching requires a program");
         let first = self.owner.grammar.map_or(0, |g| g.first_id);
-        Some((program, program.body(self.id.0 - first)?))
+        (program, program.definition(self.id.0 - first))
     }
 }
 
@@ -1508,9 +1504,7 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
     /// Bind the name in its authoring grammar. Only local helpers retain
     /// that binding. Ordinary calls dispatch through the composed grammar.
     pub(crate) fn dispatch(self, entry: Self, name: &str) -> Self {
-        if self.memo_scope() == entry.memo_scope()
-            || self.rule(name).is_some_and(|rule| !rule.local)
-        {
+        if self.layer_id() == entry.layer_id() || self.rule(name).is_some_and(|rule| !rule.local) {
             entry
         } else {
             self
@@ -1541,7 +1535,6 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
                     first: First::ANY,
                     rule,
                     owner: self,
-                    left_recursive: None,
                 },
             );
         };
@@ -1552,7 +1545,6 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
             first: slot.first,
             rule,
             owner: owner.lookup(),
-            left_recursive: Some(slot.left_recursive),
         })
     }
 
@@ -1599,10 +1591,8 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
         });
     }
 
-    pub(crate) fn memo_scope(self) -> usize {
-        self.grammar.map_or_else(
-            || self.rules.as_ptr().cast::<()>() as usize,
-            |grammar| core::ptr::from_ref(grammar).cast::<()>() as usize,
-        )
+    /// Unique within a parse, which always uses a single inheritance chain.
+    pub(crate) fn layer_id(self) -> NonZeroU32 {
+        self.grammar.map_or(NonZeroU32::MIN, |g| g.layer)
     }
 }
