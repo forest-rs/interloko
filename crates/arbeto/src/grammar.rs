@@ -416,6 +416,9 @@ pub struct CompiledGrammar<'g> {
     // One-based from the base, so pushing another layer leaves existing
     // action references valid. The rule name identifies the declaration.
     layer: NonZeroU32,
+    /// Each layer appends a disjoint range of declaration IDs. Overriding a
+    /// slot changes its ID, while inheriting it preserves the author's ID.
+    first_id: usize,
     /// Declared dependency, independent of the previous composition state.
     header: GrammarSourceHeader<'g>,
     /// Authored rules, in source order. Only edits need a separate resolved body.
@@ -550,6 +553,7 @@ impl<'g> CompiledGrammar<'g> {
             .collect();
         Self {
             layer: NonZeroU32::MIN,
+            first_id: 0,
             header,
             direct: rules,
             sorted_indices: sorted_indices(&slots),
@@ -647,6 +651,7 @@ impl<'g> CompiledGrammar<'g> {
         }
         let child = Self {
             layer,
+            first_id: parent.first_id + parent.direct.len(),
             header,
             direct: rules,
             sorted_indices: sorted_indices(&slots),
@@ -1249,6 +1254,18 @@ pub(crate) struct RuleLookup<'a, 'g> {
     trivia_policy: TriviaPolicy<'g>,
 }
 
+/// One declaration in a compiled stack, or an index in the sole rule slice.
+/// The layer belongs to the author, even when reached through a child.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct RuleId(usize);
+
+pub(crate) struct ResolvedRule<'a, 'g> {
+    pub id: RuleId,
+    pub rule: &'a SourceAuthoredRule<'g>,
+    pub owner: RuleLookup<'a, 'g>,
+    pub left_recursive: Option<bool>,
+}
+
 impl<'a, 'g> RuleLookup<'a, 'g> {
     pub(crate) fn from_slice(rules: &'a [SourceAuthoredRule<'g>]) -> Self {
         Self {
@@ -1317,19 +1334,30 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
 
     /// Looks up the body, authoring scope and compiled left-recursion flag.
     /// Slice lookups defer the scan until a memo miss needs the body.
-    pub(crate) fn resolve_rule(
-        self,
-        name: &str,
-    ) -> Option<(&'a SourceAuthoredRule<'g>, RuleLookup<'a, 'g>, Option<bool>)> {
+    pub(crate) fn resolve_rule(self, name: &str) -> Option<ResolvedRule<'a, 'g>> {
         let Some(grammar) = self.grammar else {
-            // Slice matching has no inherited choice to subtract from.
-            let rule = self.rule(name)?;
-            return (rule.definition_kind != RuleDefinitionKind::Subtract)
-                .then_some((rule, self, None));
+            let (index, rule) = self
+                .rules
+                .iter()
+                .enumerate()
+                .find(|(_, r)| r.name == name)?;
+            return (rule.definition_kind != RuleDefinitionKind::Subtract).then_some(
+                ResolvedRule {
+                    id: RuleId(index),
+                    rule,
+                    owner: self,
+                    left_recursive: None,
+                },
+            );
         };
         let slot = grammar.slots[grammar.slot_index(name)?];
         let (rule, owner) = grammar.resolve_slot(slot);
-        Some((rule, owner.lookup(), Some(slot.left_recursive)))
+        Some(ResolvedRule {
+            id: RuleId(owner.first_id + slot.index),
+            rule,
+            owner: owner.lookup(),
+            left_recursive: Some(slot.left_recursive),
+        })
     }
 
     pub(crate) fn validate_references(
