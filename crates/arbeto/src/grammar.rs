@@ -458,6 +458,8 @@ pub struct CompiledGrammar<'g> {
     choices: Vec<Box<[usize]>>,
     /// Name prefixes and slot indices, sorted by full name then slot index.
     sorted_indices: Vec<(u64, usize)>,
+    /// One candidate per bucket. Collisions use the sorted name index.
+    direct_index: Vec<usize>,
     /// Previous composition state. Each branch uses its authoring
     /// layer for `local` helpers and `super`. Ordinary calls dispatch
     /// through the entry grammar.
@@ -517,6 +519,23 @@ fn name_prefix(name: &str) -> u64 {
     let len = bytes.len().min(8);
     prefix[..len].copy_from_slice(&bytes[..len]);
     u64::from_be_bytes(prefix)
+}
+
+fn bucket(name: &str, len: usize) -> usize {
+    let hash = name.bytes().fold(0usize, |n, b| {
+        n.wrapping_mul(31).wrapping_add(usize::from(b))
+    });
+    hash & (len - 1)
+}
+
+fn direct_index(slots: &[RuleSlot<'_>]) -> Vec<usize> {
+    let size = (slots.len() * 2).next_power_of_two();
+    let mut index = vec![usize::MAX; size];
+    // Earlier declarations win for unchecked duplicates.
+    for (i, slot) in slots.iter().enumerate().rev() {
+        index[bucket(slot.name, size)] = i;
+    }
+    index
 }
 
 fn sorted_indices(slots: &[RuleSlot<'_>]) -> Vec<(u64, usize)> {
@@ -602,6 +621,7 @@ impl<'g> CompiledGrammar<'g> {
             header,
             direct: rules,
             sorted_indices: sorted_indices(&slots),
+            direct_index: direct_index(&slots),
             choices: Vec::new(),
             slots,
             parent: None,
@@ -703,6 +723,7 @@ impl<'g> CompiledGrammar<'g> {
             header,
             direct: rules,
             sorted_indices: sorted_indices(&slots),
+            direct_index: direct_index(&slots),
             choices: Vec::new(),
             slots,
             parent: None,
@@ -1176,6 +1197,14 @@ impl<'g> CompiledGrammar<'g> {
     }
 
     fn slot_index(&self, name: &str) -> Option<usize> {
+        let candidate = self.direct_index[bucket(name, self.direct_index.len())];
+        if self
+            .slots
+            .get(candidate)
+            .is_some_and(|slot| slot.name == name)
+        {
+            return Some(candidate);
+        }
         let key = name_prefix(name);
         let position = self.sorted_indices.partition_point(|&(prefix, index)| {
             prefix < key || (prefix == key && self.slots[index].name < name)
