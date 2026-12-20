@@ -274,6 +274,69 @@ fn linked_choice_uses_overridden_prefixes_and_the_entry_trivia_policy() {
 }
 
 #[test]
+fn linked_pairs_preserve_grouping_backtracking_and_empty_iterations() {
+    let rules = parse_grammar_source(
+        "grammar arithmetic
+         rule root = sum plus
+         rule sum collapse = power (plus power)*
+         rule power collapse = digit (caret power)?
+         rule digit token = [0-9]
+         rule plus token = `+`
+         rule caret token = `^`
+         rule repeated = digit (empty empty)*
+         rule optional = digit (empty empty)?
+         rule empty = ``
+         end",
+    );
+    let grammar = CompiledGrammar::compile(rules.clone());
+    // The last plus belongs to root. The failed pair must leave no child
+    // in sum, and the recursive power must retain its right grouping.
+    let parse = interpret_region_compiled(&grammar, "root", "1+2^3^4+", 0).unwrap();
+    let sum = &parse.root.children[0];
+    assert_eq!(sum.children.len(), 3);
+    assert_eq!(sum.children[2].span, Span::new(2, 7));
+    assert_eq!(sum.children[2].children[2].span, Span::new(4, 7));
+    for (root, text) in [
+        ("root", "1+2^3^4+"),
+        ("root", "1 + 2 + 3 +"),
+        ("root", "1+2^"),
+        ("root", ""),
+        ("repeated", "1"),
+        ("optional", "1"),
+    ] {
+        assert_eq!(
+            interpret_region_compiled(&grammar, root, text, 7),
+            interpret_region(&rules, root, text, 7)
+        );
+    }
+}
+
+#[test]
+fn linked_pairs_apply_each_overrides_trivia_policy() {
+    let base = CompiledGrammar::compile(parse_grammar_source(
+        "grammar base
+         rule root = item (op item)*
+         rule item = [a]
+         rule op = `+`
+         end",
+    ));
+    let child = CompiledGrammar::compile_with_parent(
+        parse_grammar_source(
+            "grammar child extends base
+             rule op raw := `-`
+             rule item := [b]
+             rule trivia raw = [_]+
+             end",
+        ),
+        &base,
+    );
+    let parse = interpret_region_compiled(&child, "root", "b-_b", 5).unwrap();
+    assert_eq!(parse.root.children[2].span, Span::new(8, 9));
+    assert!(interpret_region_compiled(&child, "root", "b_-b", 5).is_err());
+    assert!(interpret_region_compiled(&base, "root", "a + a", 5).is_ok());
+}
+
+#[test]
 fn linked_choices_preserve_order_empty_literals_and_diagnostics() {
     let rules = parse_grammar_source(
         "grammar words

@@ -19,7 +19,7 @@ use crate::class::character_class_contains;
 use crate::error::{ExpectedFragment, ParseError};
 use crate::expr::RuleExpression;
 use crate::grammar::{
-    CompiledGrammar, First, Origin, ResolvedRule, RuleId, RuleLookup, RuleShape,
+    CompiledGrammar, First, LinkedBody, Origin, ResolvedRule, RuleId, RuleLookup, RuleShape,
     SourceAuthoredRule, TriviaMode, TriviaPolicy,
 };
 use crate::tree::{Parse, ParseMetrics, ParseReport, RecoveryReport, RuleNode, RuleNodeKind};
@@ -1074,7 +1074,7 @@ fn interpret_rule_definition<'g>(
     position: usize,
     shape: RuleShape,
 ) -> Result<NodeId, ParseFailure<'g>> {
-    let calls = target.linked_choice();
+    let linked = target.linked_body();
     let ResolvedRule {
         owner: lookup,
         rule,
@@ -1109,24 +1109,16 @@ fn interpret_rule_definition<'g>(
         return Ok(node);
     }
     let children_from = context.arena.pending.len();
-    let matched = if context.collect_expected || calls.is_empty() {
-        interpret_body(context, lookup, None, rule, start, raw)?
-    } else {
-        // Plain references cannot commit a choice or attach a branch label.
-        // Replay the ordinary choice on diagnostic passes for full expectations.
-        let input = &context.source.as_bytes()[start..];
-        let node = calls
-            .iter()
-            .find_map(|&index| {
-                let target = context.root_lookup.resolve_call(index, Some(input))?;
-                interpret_resolved_rule(context, target, start, RuleUse::Child).ok()
-            })
-            .ok_or_else(|| ParseFailure::rejected(start))?;
-        context.arena.push_child(node);
+    // Diagnostic passes visit the original expressions for full expectations.
+    let matched = if let Some(body) = linked.filter(|_| !context.collect_expected) {
+        let end =
+            interpret_linked(context, body, start).ok_or_else(|| ParseFailure::rejected(start))?;
         ExpressionMatch {
             action_layer: lookup.action_layer(rule),
-            ..ExpressionMatch::at(context.node_end(node))
+            ..ExpressionMatch::at(end)
         }
+    } else {
+        interpret_body(context, lookup, None, rule, start, raw)?
     };
     let end = matched.end;
     if rule
@@ -1140,6 +1132,66 @@ fn interpret_rule_definition<'g>(
     Ok(context
         .arena
         .finish(rule, shape, start, children_from, matched))
+}
+
+/// Follow slot IDs through the entry grammar. The first call starts at
+/// an already normalized position. Subsequent calls must apply the active
+/// callee's trivia policy, which an override may have changed.
+fn interpret_linked(
+    context: &mut ParseContext<'_, '_, '_>,
+    body: &LinkedBody,
+    start: usize,
+) -> Option<usize> {
+    let mut first = |index| {
+        let input = &context.source.as_bytes()[start..];
+        let target = context.root_lookup.resolve_call(index, Some(input))?;
+        let node = interpret_resolved_rule(context, target, start, RuleUse::Child).ok()?;
+        context.arena.push_child(node);
+        Some(context.node_end(node))
+    };
+    let (mut end, op, rhs, repeat) = match *body {
+        LinkedBody::Choice(ref calls) => return calls.iter().copied().find_map(first),
+        LinkedBody::Infix {
+            head,
+            op,
+            rhs,
+            repeat,
+        } => (first(head)?, op, rhs, repeat),
+    };
+    loop {
+        let from = context.arena.pending.len();
+        let next =
+            linked_operand(context, op, end).and_then(|pos| linked_operand(context, rhs, pos));
+        // The pair is one speculative unit. A failed right operand must
+        // leave the operator available to a surrounding rule.
+        let Some(next) = next.filter(|&n| !repeat || n > end) else {
+            context.arena.pending.truncate(from);
+            return Some(end);
+        };
+        if !repeat {
+            return Some(next);
+        }
+        end = next;
+    }
+}
+
+fn linked_operand(
+    context: &mut ParseContext<'_, '_, '_>,
+    index: usize,
+    position: usize,
+) -> Option<usize> {
+    let target = context.root_lookup.resolve_call(index, None)?;
+    let start = if target.rule.trivia == TriviaMode::Raw {
+        position
+    } else {
+        context.skip_trivia(position)
+    };
+    if !target.first.allows(&context.source.as_bytes()[start..]) {
+        return None;
+    }
+    let node = interpret_resolved_rule(context, target, position, RuleUse::Child).ok()?;
+    context.arena.push_child(node);
+    Some(context.node_end(node))
 }
 
 /// Labels and transforms do not change the shape used to recognize
