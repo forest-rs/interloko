@@ -11,7 +11,7 @@ mod base_loko_primary;
 mod calculator;
 #[cfg(test)]
 mod dialects;
-mod interpreter;
+mod grammar;
 mod records;
 
 use alloc::format;
@@ -1231,7 +1231,7 @@ impl FrontendParseArtifact {
         self.parse_tree
             .as_ref()
             .and_then(|tree| tree.root().named_children().next())
-            .map(interpreter::syntax_source_data)
+            .map(grammar::syntax_source_data)
     }
 }
 
@@ -1725,18 +1725,18 @@ pub fn compare_parser_products(
 /// environment; otherwise returns plain base-loko. Unknown slugs map
 /// to base-loko so the fallback path in
 /// [`parse_file_with_registry`] still produces a parse.
-fn compile_grammar_for_environment(environment_slug: &str) -> interpreter::CompiledGrammar {
+fn compile_grammar_for_environment(environment_slug: &str) -> grammar::CompiledGrammar {
     if environment_slug == DERIVED_HOST_ENVIRONMENT_SLUG {
         DERIVED_HOST_ENVIRONMENT_PROVIDER.compile()
     } else {
-        interpreter::compile_base_loko_grammar()
+        grammar::compile_base_loko_grammar()
     }
 }
 
 fn parse_file_with_records(
     source_file: SourceFileId,
     source: &str,
-    (grammar, records): (interpreter::CompiledGrammar, GrammarFrontendRecords),
+    (grammar, records): (grammar::CompiledGrammar, GrammarFrontendRecords),
 ) -> GrammarParseReport {
     let base_parse = base_loko_primary::parse_file(&grammar, source_file, source);
     let parse_metrics = base_parse.metrics;
@@ -2407,10 +2407,7 @@ struct RecordsStagedGrammar;
 
 static BASE_LOKO_ENVIRONMENT_PROVIDER: BaseLokoEnvironmentProvider = BaseLokoEnvironmentProvider;
 static DERIVED_HOST_ENVIRONMENT_PROVIDER: DerivedHostEnvironmentProvider =
-    DerivedHostEnvironmentProvider(&[
-        interpreter::MATCH_FORM_SOURCE,
-        interpreter::BRACE_CALL_SOURCE,
-    ]);
+    DerivedHostEnvironmentProvider(&[grammar::MATCH_FORM_SOURCE, grammar::BRACE_CALL_SOURCE]);
 static CALCULATOR_STAGED_GRAMMAR: CalculatorStagedGrammar = CalculatorStagedGrammar;
 static RECORDS_STAGED_GRAMMAR: RecordsStagedGrammar = RecordsStagedGrammar;
 static BUILTIN_GRAMMAR_ENVIRONMENTS: [&dyn GrammarEnvironmentProvider; 2] = [
@@ -2435,8 +2432,8 @@ impl GrammarEnvironmentProvider for BaseLokoEnvironmentProvider {
         self.prepare().1
     }
 
-    fn prepare(&self) -> (interpreter::CompiledGrammar, GrammarFrontendRecords) {
-        let grammar = interpreter::compile_base_loko_grammar();
+    fn prepare(&self) -> (grammar::CompiledGrammar, GrammarFrontendRecords) {
+        let grammar = grammar::compile_base_loko_grammar();
         let records = loko_records(&grammar, self.environment_name());
         (grammar, records)
     }
@@ -2447,8 +2444,8 @@ impl GrammarEnvironmentProvider for BaseLokoEnvironmentProvider {
 }
 
 impl DerivedHostEnvironmentProvider {
-    fn compile(&self) -> interpreter::CompiledGrammar {
-        interpreter::compile_loko_layers(self.0.iter().copied())
+    fn compile(&self) -> grammar::CompiledGrammar {
+        grammar::compile_loko_layers(self.0.iter().copied())
     }
 }
 
@@ -2465,7 +2462,7 @@ impl GrammarEnvironmentProvider for DerivedHostEnvironmentProvider {
         self.prepare().1
     }
 
-    fn prepare(&self) -> (interpreter::CompiledGrammar, GrammarFrontendRecords) {
+    fn prepare(&self) -> (grammar::CompiledGrammar, GrammarFrontendRecords) {
         let grammar = self.compile();
         let records = loko_records(&grammar, self.environment_name());
         (grammar, records)
@@ -2931,7 +2928,7 @@ fn loko_grammar_name(name: &str) -> &str {
 }
 
 fn loko_records(
-    grammar: &interpreter::CompiledGrammar,
+    grammar: &grammar::CompiledGrammar,
     environment_name: &str,
 ) -> GrammarFrontendRecords {
     let slug = grammar.name().expect("named Loko grammar");
@@ -3013,7 +3010,7 @@ pub fn staged_calculator_records() -> GrammarFrontendRecords {
 fn prepare_staged_grammar(
     adapter_names: &[&str],
     registry: &GrammarFrontendRegistry,
-) -> (interpreter::CompiledGrammar, GrammarFrontendRecords) {
+) -> (grammar::CompiledGrammar, GrammarFrontendRecords) {
     let (base_compiled, base_environment) = BASE_LOKO_ENVIRONMENT_PROVIDER.prepare();
     let base_grammar_id = base_environment.active_grammar;
     let base_rules = base_environment.rules;
@@ -3098,7 +3095,7 @@ fn grammar_rule_expression_data_from_expr(
     name: &str,
     expression: &RuleExpression<'_>,
     annotations: &[RuleAnnotation<'_>],
-    grammar: Option<&interpreter::CompiledGrammar>,
+    grammar: Option<&grammar::CompiledGrammar>,
     location: &str,
 ) -> SourceData {
     let mut fields = vec![
@@ -3151,7 +3148,7 @@ fn grammar_rule_annotation_source_data(annotations: &[RuleAnnotation<'_>]) -> Ve
 // reverse-engineering punctuation from the flattened parse tree.
 fn grammar_list_pattern_source_data(
     expression: &RuleExpression<'_>,
-    grammar: Option<&interpreter::CompiledGrammar>,
+    grammar: Option<&grammar::CompiledGrammar>,
 ) -> Vec<SourceData> {
     let mut patterns = Vec::new();
     collect_grammar_list_patterns(expression, false, grammar, &mut patterns);
@@ -3161,7 +3158,7 @@ fn grammar_list_pattern_source_data(
 fn collect_grammar_list_patterns(
     expression: &RuleExpression<'_>,
     optional_context: bool,
-    grammar: Option<&interpreter::CompiledGrammar>,
+    grammar: Option<&grammar::CompiledGrammar>,
     out: &mut Vec<SourceData>,
 ) {
     match expression {
@@ -3803,8 +3800,12 @@ mod tests {
         let rules = arbeto::parse_grammar_source("rule expr = [0-9] #digit | [a-z] #letter");
         let grammar = rule_expression_source_data(&rules[0].expression);
         assert!(source_data::dump(&grammar).contains("named-alternative"));
-        let parsed = arbeto::interpret_region(&rules, "expr", "a", 0).unwrap();
-        let tree = interpreter::interpreted_rule_node_source_data(&parsed.root);
+        let parsed = arbeto::CompiledGrammar::compile(rules)
+            .parser()
+            .parse_syntax("expr", "a", 0)
+            .into_result()
+            .unwrap();
+        let tree = grammar::syntax_source_data(parsed.root().find_rule("expr").unwrap());
         assert!(source_data::dump(&tree).contains("alternative: letter"));
     }
 
@@ -3937,59 +3938,68 @@ mod tests {
     }
 
     #[test]
-    fn source_authored_rule_interpreter_matches_tiny_grammar() {
+    fn grammar_matches_tiny_grammar() {
         let grammar = "grammar tiny\n\
                        rule pair = name `:` type-name => pair-form\n\
                        rule name = [A-Za-z_] [A-Za-z0-9_?-]*\n\
                        rule type-name = `<` name `>`\n\
                        end\n";
-        let rules = interpreter::parse_source_authored_grammar(grammar);
-        let parse = interpreter::interpret_region_result(&rules, "pair", "radius: <integer>", 100)
+        let rules = grammar::parse_source_authored_grammar(grammar);
+        let parse = rules
+            .parser()
+            .parse_syntax("pair", "radius: <integer>", 100)
+            .into_result()
             .expect("pair parses");
-        let node = parse.root;
+        let node = parse.root().named_children().next().unwrap();
 
         assert_eq!(node.name(), Some("pair"));
-        assert_eq!(node.span, GrammarSpan::new(100, 117));
+        assert_eq!(node.span(), GrammarSpan::new(100, 117));
         assert_eq!(
-            node.children
-                .iter()
-                .filter(|child| child.is_named())
-                .map(|child| (child.name().unwrap_or(""), child.text))
+            node.named_children()
+                .map(|child| (child.name().unwrap_or(""), child.text()))
                 .collect::<Vec<_>>(),
             Vec::from([("name", "radius"), ("type-name", "<integer>")])
         );
     }
 
     #[test]
-    fn source_authored_rule_interpreter_matches_character_classes_and_plus() {
+    fn grammar_matches_character_classes_and_plus() {
         let grammar = "grammar tiny\n\
                        rule identifier = [A-Za-z_] [A-Za-z0-9_?-]*\n\
                        rule digits = [0-9]+\n\
                        end\n";
-        let rules = interpreter::parse_source_authored_grammar(grammar);
+        let rules = grammar::parse_source_authored_grammar(grammar);
 
-        let identifier = interpreter::interpret_region_result(&rules, "identifier", "area?", 10)
-            .expect("identifier parses")
-            .root;
-        assert_eq!(identifier.span, GrammarSpan::new(10, 15));
-        assert_eq!(identifier.text, "area?");
+        let tree = rules
+            .parser()
+            .parse_syntax("identifier", "area?", 10)
+            .into_result()
+            .expect("identifier parses");
+        let identifier = tree.root().named_children().next().unwrap();
+        assert_eq!(identifier.span(), GrammarSpan::new(10, 15));
+        assert_eq!(identifier.text(), "area?");
         assert_eq!(
             identifier
-                .children
-                .iter()
-                .filter(|child| child.character_class().is_some())
-                .map(|child| child.text)
+                .children()
+                .filter(|child| child.element().kind.character_class().is_some())
+                .map(|child| child.text())
                 .collect::<Vec<_>>(),
             Vec::from(["a", "r", "e", "a", "?"])
         );
 
-        let digits = interpreter::interpret_region_result(&rules, "digits", "123", 20)
-            .expect("digits parse")
-            .root;
-        assert_eq!(digits.span, GrammarSpan::new(20, 23));
-        assert_eq!(digits.text, "123");
+        let tree = rules
+            .parser()
+            .parse_syntax("digits", "123", 20)
+            .into_result()
+            .expect("digits parse");
+        let digits = tree.root().named_children().next().unwrap();
+        assert_eq!(digits.span(), GrammarSpan::new(20, 23));
+        assert_eq!(digits.text(), "123");
 
-        let error = interpreter::interpret_region_result(&rules, "digits", "", 30)
+        let error = rules
+            .parser()
+            .parse_syntax("digits", "", 30)
+            .into_result()
             .expect_err("one-or-more requires one match");
         assert_eq!(error.span, GrammarSpan::new(30, 30));
         assert_eq!(
@@ -3999,22 +4009,24 @@ mod tests {
     }
 
     #[test]
-    fn source_authored_rule_interpreter_matches_until_literal_regions() {
+    fn grammar_matches_until_literal_regions() {
         let grammar = "grammar tiny\n\
                        rule block = `begin` until(`end`) `end`\n\
                        end\n";
-        let rules = interpreter::parse_source_authored_grammar(grammar);
-        let node = interpreter::interpret_region_result(&rules, "block", "begin 1 + 2\nend", 40)
-            .expect("block parses")
-            .root;
+        let rules = grammar::parse_source_authored_grammar(grammar);
+        let tree = rules
+            .parser()
+            .parse_syntax("block", "begin 1 + 2\nend", 40)
+            .into_result()
+            .expect("block parses");
+        let node = tree.root().named_children().next().unwrap();
 
         assert_eq!(node.name(), Some("block"));
-        assert_eq!(node.span, GrammarSpan::new(40, 55));
+        assert_eq!(node.span(), GrammarSpan::new(40, 55));
         assert_eq!(
-            node.children
-                .iter()
-                .find(|child| child.opaque_delimiter() == Some("end"))
-                .map(|child| child.text),
+            node.children()
+                .find(|child| child.element().kind.opaque_delimiter() == Some("end"))
+                .map(|child| child.text()),
             Some(" 1 + 2\n")
         );
         assert_eq!(
@@ -4024,46 +4036,58 @@ mod tests {
     }
 
     #[test]
-    fn source_authored_rule_interpreter_matches_hyphenated_names() {
+    fn grammar_matches_hyphenated_names() {
         let grammar = "grammar tiny\n\
                        rule name = [A-Za-z_] [A-Za-z0-9_?-]*\n\
                        end\n";
-        let rules = interpreter::parse_source_authored_grammar(grammar);
-        let node = interpreter::interpret_region_result(&rules, "name", "required-init-keyword", 0)
-            .expect("name parses")
-            .root;
-        assert_eq!(node.text, "required-init-keyword");
+        let rules = grammar::parse_source_authored_grammar(grammar);
+        let tree = rules
+            .parser()
+            .parse_syntax("name", "required-init-keyword", 0)
+            .into_result()
+            .expect("name parses");
+        let node = tree.root().named_children().next().unwrap();
+        assert_eq!(node.text(), "required-init-keyword");
     }
 
     #[test]
-    fn source_authored_rule_interpreter_matches_slot_with_required_keyword() {
+    fn grammar_matches_slot_with_required_keyword() {
         let grammar = include_str!("../grammars/base_loko.arbeto");
-        let rules = interpreter::parse_source_authored_grammar(grammar);
+        let rules = grammar::parse_source_authored_grammar(grammar);
         let source = "slot radius :: <integer>, required-init-keyword: radius:;";
-        let node = interpreter::interpret_region_result(&rules, "slot-declaration", source, 0)
-            .expect("slot parses")
-            .root;
-        assert_eq!(node.text, source);
+        let tree = rules
+            .parser()
+            .parse_syntax("slot-declaration", source, 0)
+            .into_result()
+            .expect("slot parses");
+        let node = tree.root().named_children().next().unwrap();
+        assert_eq!(node.text(), source);
     }
 
     #[test]
-    fn source_authored_rule_interpreter_matches_class_with_required_keyword_slot() {
+    fn grammar_matches_class_with_required_keyword_slot() {
         let grammar = include_str!("../grammars/base_loko.arbeto");
-        let rules = interpreter::parse_source_authored_grammar(grammar);
+        let rules = grammar::parse_source_authored_grammar(grammar);
         let source = "define class <circle> (<object>)\n                        slot radius :: <integer>, required-init-keyword: radius:;\n                      end";
-        let node = interpreter::interpret_region_result(&rules, "class-definition", source, 0)
-            .expect("class parses")
-            .root;
-        assert_eq!(node.text, source);
+        let tree = rules
+            .parser()
+            .parse_syntax("class-definition", source, 0)
+            .into_result()
+            .expect("class parses");
+        let node = tree.root().named_children().next().unwrap();
+        assert_eq!(node.text(), source);
     }
 
     #[test]
-    fn source_authored_rule_interpreter_reports_unknown_rule_refs() {
+    fn grammar_reports_unknown_rule_refs() {
         let grammar = "grammar tiny\n\
                        rule root = missing-rule\n\
                        end\n";
-        let rules = interpreter::parse_source_authored_grammar(grammar);
-        let error = interpreter::interpret_region_result(&rules, "root", "anything", 40)
+        let rules = grammar::parse_source_authored_grammar(grammar);
+        let error = rules
+            .parser()
+            .parse_syntax("root", "anything", 40)
+            .into_result()
             .expect_err("unknown rule cannot be interpreted by hidden builtins");
 
         assert_eq!(error.span, GrammarSpan::new(40, 48));
@@ -4188,7 +4212,7 @@ mod tests {
             assert_eq!(record.expression, rule.expression);
             assert_eq!(record.projection.origin, ProjectionOrigin::SourceAuthored);
             let span = record.projection.source_span.unwrap();
-            let declaration = &interpreter::BASE_LOKO_GRAMMAR_SOURCE[span.start..span.end];
+            let declaration = &grammar::BASE_LOKO_GRAMMAR_SOURCE[span.start..span.end];
             assert!(declaration.starts_with(&format!("rule {}", rule.name)));
         }
         let call = records
@@ -4322,7 +4346,7 @@ mod tests {
         let base_compiled = arbeto::CompiledGrammar::compile(parsed_base.rules);
 
         let parsed_derived =
-            arbeto::parse_grammar_source_full(super::interpreter::DERIVED_HOST_GRAMMAR_SOURCE);
+            arbeto::parse_grammar_source_full(super::grammar::DERIVED_HOST_GRAMMAR_SOURCE);
         assert!(parsed_derived.diagnostics.is_empty());
         assert_eq!(parsed_derived.header.name, Some("derived-host"));
         assert_eq!(parsed_derived.header.extends, Some("base-loko"));

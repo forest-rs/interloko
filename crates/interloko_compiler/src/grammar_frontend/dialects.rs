@@ -1,6 +1,6 @@
 use super::*;
 use crate::syntax::TokenKind;
-use interpreter::{BRACE_CALL_SOURCE, MATCH_FORM_SOURCE, compile_loko_layers};
+use grammar::{BRACE_CALL_SOURCE, MATCH_FORM_SOURCE, compile_loko_layers};
 
 const PROGRAM: &str = include_str!("../../../../corpus/pass/mop/composed_dialect.loko");
 
@@ -54,7 +54,7 @@ fn both_orders_agree_through_projection_and_lowering() {
 
 #[test]
 fn layers_are_independent_and_match_is_contextual() {
-    let base = interpreter::compile_base_loko_grammar();
+    let base = grammar::compile_base_loko_grammar();
     let contextual = compile_loko_layers([MATCH_FORM_SOURCE]);
     let braces = compile_loko_layers([BRACE_CALL_SOURCE]);
     let both = DERIVED_HOST_ENVIRONMENT_PROVIDER.compile();
@@ -74,7 +74,11 @@ fn layers_are_independent_and_match_is_contextual() {
         ("match (1) 1 => 2;", [false; 4]),
     ] {
         let results = [&base, &contextual, &braces, &both].map(|grammar| {
-            interpreter::interpret_region_result(grammar, "expression", text, 0).is_ok()
+            grammar
+                .parser()
+                .parse_syntax("expression", text, 0)
+                .into_result()
+                .is_ok()
         });
         assert_eq!(results, accepted, "{text}");
     }

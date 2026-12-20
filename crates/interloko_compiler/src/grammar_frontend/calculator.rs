@@ -8,10 +8,9 @@ use crate::source_data::{self, SourceData};
 
 use super::actions::{GrammarActionValue, evaluate_rule_action};
 use super::expected_message;
-use super::interpreter::{
-    InterpretedParse, InterpretedParseError, interpret_region_result,
-    interpreted_rule_applications, interpreted_rule_counts, interpreted_rule_node_source_data,
-    parse_source_authored_grammar,
+use super::grammar::{
+    CompiledGrammar, Node, ParseError, parse_source_authored_grammar, rule_usage,
+    syntax_source_data,
 };
 use super::{
     CALCULATOR_GRAMMAR_NAME, GrammarId, GrammarProjection, GrammarRule, GrammarRuleId,
@@ -25,31 +24,25 @@ const CALCULATOR_GRAMMAR_SOURCE: &str = include_str!("../../grammars/calculator.
 
 pub(super) fn parse_region(body: &str, source_offset: usize) -> StagedRegionEmission {
     let grammar = parse_source_authored_grammar(CALCULATOR_GRAMMAR_SOURCE);
-    match interpret_calculator_region(&grammar, body, source_offset) {
-        Ok(parse) => emission_from_interpreted_parse(&grammar, &parse),
+    match grammar
+        .parser()
+        .parse_syntax("calculator-region", body, source_offset)
+        .into_result()
+    {
+        Ok(tree) => {
+            let region = tree.root().named_children().next().expect("matched region");
+            emit_region(&grammar, region)
+        }
         Err(error) => calculator_parse_error_emission(body, source_offset, error),
     }
 }
 
-fn interpret_calculator_region<'s>(
-    grammar: &super::interpreter::CompiledGrammar,
-    body: &'s str,
-    source_offset: usize,
-) -> Result<InterpretedParse<'s>, InterpretedParseError> {
-    interpret_region_result(grammar, "calculator-region", body, source_offset)
-}
-
-fn emission_from_interpreted_parse(
-    grammar: &super::interpreter::CompiledGrammar,
-    parse: &InterpretedParse<'_>,
-) -> StagedRegionEmission {
+fn emit_region(grammar: &CompiledGrammar, region: Node<'_>) -> StagedRegionEmission {
     let mut forms = Vec::new();
     let mut diagnostics = Vec::new();
     let mut functions = Vec::new();
-    for function in parse
-        .root
-        .children
-        .iter()
+    for function in region
+        .named_children()
         .filter(|node| node.is_rule("calculator-function"))
     {
         match evaluate_rule_action(grammar, function) {
@@ -59,13 +52,13 @@ fn emission_from_interpreted_parse(
                     functions.push(output.data);
                 }
                 _ => diagnostics.push(staged_expected_diagnostic(
-                    function.span.into(),
+                    function.span().into(),
                     "calculator",
                     expected_message("grammar.calculator.frontend-function-action-output"),
                 )),
             },
             Ok(None) => diagnostics.push(staged_expected_diagnostic(
-                function.span.into(),
+                function.span().into(),
                 "calculator",
                 expected_message("grammar.calculator.action"),
             )),
@@ -74,11 +67,12 @@ fn emission_from_interpreted_parse(
     }
     if functions.is_empty() && diagnostics.is_empty() {
         diagnostics.push(staged_expected_diagnostic(
-            parse.root.span.into(),
+            region.span().into(),
             "calculator",
             DiagnosticArgValue::Text("`name = expression`".to_string()),
         ));
     }
+    let (rule_counts, rule_applications) = rule_usage(region);
     StagedRegionEmission {
         forms,
         driver: StagedParseDriver::InterpretedGrammar,
@@ -95,12 +89,12 @@ fn emission_from_interpreted_parse(
                     "oracle",
                     SourceData::symbol(StagedParseOracle::None.as_str()),
                 ),
-                source_data::field("parse-tree", interpreted_rule_node_source_data(&parse.root)),
+                source_data::field("parse-tree", syntax_source_data(region)),
                 source_data::field("functions", SourceData::list(functions)),
             ],
         ),
-        rule_counts: interpreted_rule_counts(&parse.root),
-        rule_applications: interpreted_rule_applications(&parse.root),
+        rule_counts,
+        rule_applications,
         diagnostics,
     }
 }
@@ -108,7 +102,7 @@ fn emission_from_interpreted_parse(
 fn calculator_parse_error_emission(
     body: &str,
     source_offset: usize,
-    error: InterpretedParseError,
+    error: ParseError,
 ) -> StagedRegionEmission {
     let diagnostic = calculator_parse_error_diagnostic(body, source_offset, &error);
     StagedRegionEmission {
@@ -160,7 +154,7 @@ fn calculator_parse_error_emission(
 fn calculator_parse_error_diagnostic(
     _body: &str,
     _source_offset: usize,
-    error: &InterpretedParseError,
+    error: &ParseError,
 ) -> Diagnostic {
     let expected = if error.expected.is_empty() {
         expected_message("grammar.expected-calculator")
@@ -171,7 +165,7 @@ fn calculator_parse_error_diagnostic(
 }
 
 pub(super) fn rules(grammar: GrammarId, grammar_slug: &str) -> Vec<GrammarRule> {
-    super::interpreter::parse_source_rules(CALCULATOR_GRAMMAR_SOURCE)
+    super::grammar::parse_source_rules(CALCULATOR_GRAMMAR_SOURCE)
         .rules
         .into_iter()
         .map(|rule| {

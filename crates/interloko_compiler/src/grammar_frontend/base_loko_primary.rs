@@ -9,9 +9,7 @@ use crate::identity::SourceFileId;
 use crate::syntax::{self, CstElement, CstKind, CstNode, Span, SyntaxTree, Token, TokenKind};
 
 use super::expected_message;
-use super::interpreter::{CompiledGrammar, InterpretedParseError, interpret_rule_error};
-
-type Node<'a> = arbeto::SyntaxCursor<'a, 'static, 'a>;
+use super::grammar::{CompiledGrammar, Node, ParseError, interpret_rule_error};
 
 pub(super) struct BaseLokoParseOutput {
     pub(super) syntax: SyntaxTree,
@@ -148,10 +146,10 @@ fn syntax_tree_with_diagnostic(
 }
 
 fn base_loko_parse_error(
-    grammar: &super::interpreter::CompiledGrammar,
+    grammar: &super::grammar::CompiledGrammar,
     source: &str,
-    mut error: InterpretedParseError,
-) -> InterpretedParseError {
+    mut error: ParseError,
+) -> ParseError {
     if error
         .expected
         .iter()
@@ -172,10 +170,7 @@ fn base_loko_parse_error(
 /// and an expression's starting tokens and rules collapse into
 /// "expression", reported as `syntax.expected-expression` when nothing
 /// else could have come there.
-fn grammar_parse_diagnostic(
-    error: InterpretedParseError,
-    starters: &[ExpectedFragment<'_>],
-) -> Diagnostic {
+fn grammar_parse_diagnostic(error: ParseError, starters: &[ExpectedFragment<'_>]) -> Diagnostic {
     let expression = error.expected.iter().any(
         |fragment| matches!(fragment, ExpectedFragment::Rule(rule) if is_expression_rule(rule)),
     );
@@ -1554,7 +1549,7 @@ mod tests {
     use alloc::string::String;
 
     use super::*;
-    use crate::grammar_frontend::interpreter::compile_base_loko_grammar;
+    use crate::grammar_frontend::grammar::compile_base_loko_grammar;
 
     fn disagreements_with(source: &str, tokens: &[Token]) -> Vec<(String, String)> {
         let grammar = compile_base_loko_grammar();

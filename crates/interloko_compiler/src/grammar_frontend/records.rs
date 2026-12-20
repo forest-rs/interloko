@@ -9,10 +9,9 @@ use crate::syntax::Span;
 
 use super::actions::{GrammarActionValue, evaluate_rule_action};
 use super::expected_message;
-use super::interpreter::{
-    InterpretedParse, InterpretedParseError, interpret_region_result,
-    interpreted_rule_applications, interpreted_rule_counts, interpreted_rule_node_source_data,
-    parse_source_authored_grammar,
+use super::grammar::{
+    CompiledGrammar, Node, ParseError, parse_source_authored_grammar, rule_usage,
+    syntax_source_data,
 };
 use super::{
     GrammarId, GrammarProjection, GrammarRule, GrammarRuleId, ProjectionOrigin,
@@ -26,31 +25,25 @@ const RECORDS_GRAMMAR_SOURCE: &str = include_str!("../../grammars/records.arbeto
 
 pub(super) fn parse_region(body: &str, source_offset: usize) -> StagedRegionEmission {
     let grammar = parse_source_authored_grammar(RECORDS_GRAMMAR_SOURCE);
-    match interpret_records_region(&grammar, body, source_offset) {
-        Ok(parse) => emission_from_interpreted_parse(&grammar, &parse),
+    match grammar
+        .parser()
+        .parse_syntax("records-region", body, source_offset)
+        .into_result()
+    {
+        Ok(tree) => {
+            let region = tree.root().named_children().next().expect("matched region");
+            emit_region(&grammar, region)
+        }
         Err(error) => records_parse_error_emission(body, source_offset, error),
     }
 }
 
-fn interpret_records_region<'s>(
-    grammar: &super::interpreter::CompiledGrammar,
-    body: &'s str,
-    source_offset: usize,
-) -> Result<InterpretedParse<'s>, InterpretedParseError> {
-    interpret_region_result(grammar, "records-region", body, source_offset)
-}
-
-fn emission_from_interpreted_parse(
-    grammar: &super::interpreter::CompiledGrammar,
-    parse: &InterpretedParse<'_>,
-) -> StagedRegionEmission {
+fn emit_region(grammar: &CompiledGrammar, region: Node<'_>) -> StagedRegionEmission {
     let mut forms = Vec::new();
     let mut diagnostics = Vec::new();
     let mut records = Vec::new();
-    for record in parse
-        .root
-        .children
-        .iter()
+    for record in region
+        .named_children()
         .filter(|node| node.is_rule("record-definition"))
     {
         match evaluate_rule_action(grammar, record) {
@@ -60,13 +53,13 @@ fn emission_from_interpreted_parse(
                     records.push(output.data);
                 }
                 _ => diagnostics.push(staged_expected_diagnostic(
-                    record.span.into(),
+                    record.span().into(),
                     "records",
                     expected_message("grammar.records.frontend-class-action-output"),
                 )),
             },
             Ok(None) => diagnostics.push(staged_expected_diagnostic(
-                record.span.into(),
+                record.span().into(),
                 "records",
                 expected_message("grammar.records.action"),
             )),
@@ -75,11 +68,12 @@ fn emission_from_interpreted_parse(
     }
     if records.is_empty() && diagnostics.is_empty() {
         diagnostics.push(staged_expected_diagnostic(
-            parse.root.span.into(),
+            region.span().into(),
             "records",
             DiagnosticArgValue::Text("`record name`".to_string()),
         ));
     }
+    let (rule_counts, rule_applications) = rule_usage(region);
     StagedRegionEmission {
         forms,
         driver: StagedParseDriver::InterpretedGrammar,
@@ -96,12 +90,12 @@ fn emission_from_interpreted_parse(
                     "oracle",
                     SourceData::symbol(StagedParseOracle::None.as_str()),
                 ),
-                source_data::field("parse-tree", interpreted_rule_node_source_data(&parse.root)),
+                source_data::field("parse-tree", syntax_source_data(region)),
                 source_data::field("records", SourceData::list(records)),
             ],
         ),
-        rule_counts: interpreted_rule_counts(&parse.root),
-        rule_applications: interpreted_rule_applications(&parse.root),
+        rule_counts,
+        rule_applications,
         diagnostics,
     }
 }
@@ -109,7 +103,7 @@ fn emission_from_interpreted_parse(
 fn records_parse_error_emission(
     body: &str,
     source_offset: usize,
-    error: InterpretedParseError,
+    error: ParseError,
 ) -> StagedRegionEmission {
     let diagnostic = records_parse_error_diagnostic(body, source_offset, &error);
     StagedRegionEmission {
@@ -161,7 +155,7 @@ fn records_parse_error_emission(
 fn records_parse_error_diagnostic(
     body: &str,
     source_offset: usize,
-    error: &InterpretedParseError,
+    error: &ParseError,
 ) -> Diagnostic {
     let expected = if error.expected.is_empty() {
         expected_message("grammar.expected-records")
@@ -184,7 +178,7 @@ fn parse_error_span(body: &str, source_offset: usize, span: arbeto::Span) -> Spa
 }
 
 pub(super) fn rules(grammar: GrammarId, grammar_slug: &str) -> Vec<GrammarRule> {
-    super::interpreter::parse_source_rules(RECORDS_GRAMMAR_SOURCE)
+    super::grammar::parse_source_rules(RECORDS_GRAMMAR_SOURCE)
         .rules
         .into_iter()
         .map(|rule| {

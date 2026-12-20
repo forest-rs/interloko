@@ -13,10 +13,9 @@ use crate::syntax::Span;
 use super::{
     FrontendBinaryOp, FrontendExpression, FrontendForm, FrontendSlot, expected_message,
     frontend_expression_source_data, frontend_form_source_data, frontend_slot_source_data,
-    grammar_action_source_data,
-    interpreter::{CompiledGrammar, InterpretedRuleNode},
-    source_span_data, valid_calculator_function_name, valid_record_field_name,
-    valid_record_type_fragment, valid_type_name,
+    grammar::{CompiledGrammar, Node},
+    grammar_action_source_data, source_span_data, valid_calculator_function_name,
+    valid_record_field_name, valid_record_type_fragment, valid_type_name,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -89,7 +88,7 @@ fn expected_message_arg(id: &'static str, name: &'static str, value: &str) -> Di
 
 pub(super) fn evaluate_rule_action(
     rules: &CompiledGrammar,
-    node: &InterpretedRuleNode<'_>,
+    node: Node<'_>,
 ) -> Result<Option<GrammarActionOutput>, GrammarActionError> {
     let Some(action) = node.action(rules) else {
         return Ok(None);
@@ -111,7 +110,7 @@ pub(super) fn evaluate_rule_action(
         "emit-negate" => action_expression_arg(rules, node, action, "value").map(|value| {
             GrammarActionValue::FrontendExpression(FrontendExpression::Negate {
                 value: alloc::boxed::Box::new(value),
-                source_span: node.span.into(),
+                source_span: node.span().into(),
             })
         }),
         "emit-name" => evaluate_emit_name(node, action).map(GrammarActionValue::FrontendExpression),
@@ -131,7 +130,7 @@ pub(super) fn evaluate_rule_action(
                     )
                     .with_arg("op")
                 })?,
-                span: node.span.into(),
+                span: node.span().into(),
                 rhs,
             })
         })(),
@@ -139,7 +138,7 @@ pub(super) fn evaluate_rule_action(
             evaluate_fold_binary(rules, node, action).map(GrammarActionValue::FrontendExpression)
         }
         _ => Err(GrammarActionError::new(
-            node.span,
+            node.span(),
             expected_message_arg("grammar.action.known-action", "action", action.name),
         )),
     }
@@ -154,8 +153,8 @@ pub(super) fn evaluate_rule_action(
 
 fn evaluate_emit_class(
     rules: &CompiledGrammar,
-    node: &InterpretedRuleNode<'_>,
-    action: &GrammarAction<'_>,
+    node: Node<'_>,
+    action: &GrammarAction<'static>,
 ) -> Result<FrontendForm, GrammarActionError> {
     let name = action_text_arg(node, action, "name")?;
     let class_name = class_name_from_action_text(&name.value).ok_or_else(|| {
@@ -173,7 +172,7 @@ fn evaluate_emit_class(
         .map(|value| match value {
             GrammarActionValue::FrontendSlot(slot) => Ok(slot),
             _ => Err(GrammarActionError::new(
-                node.span,
+                node.span(),
                 expected_message("grammar.action.slot-action-output"),
             )),
         })
@@ -191,13 +190,13 @@ fn evaluate_emit_class(
         class_name,
         superclass,
         slots,
-        node.span.into(),
+        node.span().into(),
     ))
 }
 
 fn evaluate_emit_slot(
-    node: &InterpretedRuleNode<'_>,
-    action: &GrammarAction<'_>,
+    node: Node<'_>,
+    action: &GrammarAction<'static>,
 ) -> Result<FrontendSlot, GrammarActionError> {
     let name = action_text_arg(node, action, "name")?;
     let type_name = action_text_arg(node, action, "type")?;
@@ -221,7 +220,11 @@ fn evaluate_emit_slot(
         .map(|value| value.value)
         .ok();
     let required = action_bool_arg(action, "required-init-keyword").unwrap_or(false);
-    let mut slot = FrontendSlot::new(name.value.trim(), type_name.value.trim(), node.span.into());
+    let mut slot = FrontendSlot::new(
+        name.value.trim(),
+        type_name.value.trim(),
+        node.span().into(),
+    );
     if let Some(init_keyword) = init_keyword {
         slot = slot.with_init_keyword(init_keyword.trim(), required);
     }
@@ -230,8 +233,8 @@ fn evaluate_emit_slot(
 
 fn evaluate_emit_function(
     rules: &CompiledGrammar,
-    node: &InterpretedRuleNode<'_>,
-    action: &GrammarAction<'_>,
+    node: Node<'_>,
+    action: &GrammarAction<'static>,
 ) -> Result<FrontendForm, GrammarActionError> {
     let name = action_text_arg(node, action, "name")?;
     if !valid_calculator_function_name(name.value.trim()) {
@@ -245,13 +248,13 @@ fn evaluate_emit_function(
     Ok(FrontendForm::function(
         name.value.trim(),
         body,
-        node.span.into(),
+        node.span().into(),
     ))
 }
 
 fn evaluate_emit_integer(
-    node: &InterpretedRuleNode<'_>,
-    action: &GrammarAction<'_>,
+    node: Node<'_>,
+    action: &GrammarAction<'static>,
 ) -> Result<FrontendExpression, GrammarActionError> {
     let value = action_text_arg(node, action, "value")?;
     Ok(FrontendExpression::Integer {
@@ -262,13 +265,13 @@ fn evaluate_emit_integer(
             )
             .with_arg("value")
         })?,
-        source_span: node.span.into(),
+        source_span: node.span().into(),
     })
 }
 
 fn evaluate_emit_float(
-    node: &InterpretedRuleNode<'_>,
-    action: &GrammarAction<'_>,
+    node: Node<'_>,
+    action: &GrammarAction<'static>,
 ) -> Result<FrontendExpression, GrammarActionError> {
     let value = action_text_arg(node, action, "value")?;
     let parsed = value
@@ -285,45 +288,45 @@ fn evaluate_emit_float(
         })?;
     Ok(FrontendExpression::Float {
         value: interloko_model::FloatBits::from_f64(parsed),
-        source_span: node.span.into(),
+        source_span: node.span().into(),
     })
 }
 
 fn evaluate_emit_name(
-    node: &InterpretedRuleNode<'_>,
-    action: &GrammarAction<'_>,
+    node: Node<'_>,
+    action: &GrammarAction<'static>,
 ) -> Result<FrontendExpression, GrammarActionError> {
     let name = action_text_arg(node, action, "name")?;
     Ok(FrontendExpression::Name {
         name: name.value,
-        source_span: node.span.into(),
+        source_span: node.span().into(),
     })
 }
 
 fn evaluate_emit_call(
     rules: &CompiledGrammar,
-    node: &InterpretedRuleNode<'_>,
-    action: &GrammarAction<'_>,
+    node: Node<'_>,
+    action: &GrammarAction<'static>,
 ) -> Result<FrontendExpression, GrammarActionError> {
     let callee = action_text_arg(node, action, "callee")?;
     let args = action_expression_list_arg(rules, node, action, "args")?;
     Ok(FrontendExpression::Call {
         callee: callee.value,
         args,
-        source_span: node.span.into(),
+        source_span: node.span().into(),
     })
 }
 
 fn evaluate_fold_binary(
     rules: &CompiledGrammar,
-    node: &InterpretedRuleNode<'_>,
-    action: &GrammarAction<'_>,
+    node: Node<'_>,
+    action: &GrammarAction<'static>,
 ) -> Result<FrontendExpression, GrammarActionError> {
     let mut lhs = action_expression_arg(rules, node, action, "lhs")?;
     for tail in action_binary_tails_arg(rules, node, action, "tails")? {
         // Lowered operands lose their grouping parentheses. Each fold
         // covers the original prefix up to the end of this tail.
-        let source_span = Span::new(node.span.start, tail.span.end);
+        let source_span = Span::new(node.span().start, tail.span.end);
         lhs = FrontendExpression::Binary {
             op: tail.op,
             lhs: alloc::boxed::Box::new(lhs),
@@ -335,13 +338,13 @@ fn evaluate_fold_binary(
 }
 
 fn action_argument<'a, 'g>(
-    node: &InterpretedRuleNode<'_>,
+    node: Node<'_>,
     action: &'a GrammarAction<'g>,
     name: &str,
 ) -> Result<&'a GrammarActionTerm<'g>, GrammarActionError> {
     action.argument(name).ok_or_else(|| {
         GrammarActionError::new(
-            node.span,
+            node.span(),
             expected_message_arg("grammar.action.grammar-argument", "argument", name),
         )
         .with_arg(name)
@@ -349,39 +352,43 @@ fn action_argument<'a, 'g>(
 }
 
 fn action_text_arg(
-    node: &InterpretedRuleNode<'_>,
-    action: &GrammarAction<'_>,
+    node: Node<'_>,
+    action: &GrammarAction<'static>,
     name: &str,
 ) -> Result<TextValue, GrammarActionError> {
     let term = action_argument(node, action, name)?;
     if let GrammarActionTerm::Literal(value) = term {
         return Ok(TextValue {
             value: (*value).to_string(),
-            span: node.span.into(),
+            span: node.span().into(),
         });
     }
     let child = captured_child(node, term, name, "grammar.action.text-argument")?;
     Ok(TextValue {
-        value: child.text.trim().to_string(),
-        span: child.span.into(),
+        value: child.text().trim().to_string(),
+        span: child.span().into(),
     })
 }
 
-fn captured_child<'a, 's>(
-    node: &'a InterpretedRuleNode<'s>,
+fn captured_child<'a>(
+    node: Node<'a>,
     term: &GrammarActionTerm<'_>,
     argument: &str,
     expected: &'static str,
-) -> Result<&'a InterpretedRuleNode<'s>, GrammarActionError> {
+) -> Result<Node<'a>, GrammarActionError> {
     let (target, child) = match term {
         GrammarActionTerm::Capture { rule } => (
             *rule,
-            node.children.iter().find(|child| child.is_rule(rule)),
+            node.named_children().find(|child| child.is_rule(rule)),
         ),
-        GrammarActionTerm::CaptureByName { name } => (*name, node.find_by_binding(name)),
+        GrammarActionTerm::CaptureByName { name } => (
+            *name,
+            node.children()
+                .find(|child| child.element().binding_name == Some(name)),
+        ),
         _ => {
             return Err(GrammarActionError::new(
-                node.span,
+                node.span(),
                 expected_message_arg(expected, "argument", argument),
             )
             .with_arg(argument));
@@ -389,7 +396,7 @@ fn captured_child<'a, 's>(
     };
     child.ok_or_else(|| {
         GrammarActionError::new(
-            node.span,
+            node.span(),
             expected_message_arg("grammar.action.missing-capture", "rule", target),
         )
         .with_arg(argument)
@@ -398,15 +405,15 @@ fn captured_child<'a, 's>(
 
 fn action_expression_arg(
     rules: &CompiledGrammar,
-    node: &InterpretedRuleNode<'_>,
-    action: &GrammarAction<'_>,
+    node: Node<'_>,
+    action: &GrammarAction<'static>,
     name: &str,
 ) -> Result<FrontendExpression, GrammarActionError> {
     let value = action_capture_value(rules, node, action, name)?;
     match value {
         GrammarActionValue::FrontendExpression(expression) => Ok(expression),
         _ => Err(GrammarActionError::new(
-            node.span,
+            node.span(),
             expected_message_arg("grammar.action.expression-argument", "argument", name),
         )
         .with_arg(name)),
@@ -415,8 +422,8 @@ fn action_expression_arg(
 
 fn action_expression_list_arg(
     rules: &CompiledGrammar,
-    node: &InterpretedRuleNode<'_>,
-    action: &GrammarAction<'_>,
+    node: Node<'_>,
+    action: &GrammarAction<'static>,
     name: &str,
 ) -> Result<Vec<FrontendExpression>, GrammarActionError> {
     let values = action_list_arg(rules, node, action, name)?;
@@ -427,7 +434,7 @@ fn action_expression_list_arg(
             GrammarActionValue::FrontendExpressionList(items) => expressions.extend(items),
             _ => {
                 return Err(GrammarActionError::new(
-                    node.span,
+                    node.span(),
                     expected_message_arg(
                         "grammar.action.expression-list-argument",
                         "argument",
@@ -443,8 +450,8 @@ fn action_expression_list_arg(
 
 fn action_binary_tails_arg(
     rules: &CompiledGrammar,
-    node: &InterpretedRuleNode<'_>,
-    action: &GrammarAction<'_>,
+    node: Node<'_>,
+    action: &GrammarAction<'static>,
     name: &str,
 ) -> Result<Vec<BinaryTail>, GrammarActionError> {
     action_list_arg(rules, node, action, name)?
@@ -452,7 +459,7 @@ fn action_binary_tails_arg(
         .map(|value| match value {
             GrammarActionValue::BinaryTail { op, rhs, span } => Ok(BinaryTail { op, rhs, span }),
             _ => Err(GrammarActionError::new(
-                node.span,
+                node.span(),
                 expected_message_arg("grammar.action.binary-tail-argument", "argument", name),
             )
             .with_arg(name)),
@@ -462,8 +469,8 @@ fn action_binary_tails_arg(
 
 fn action_capture_value(
     rules: &CompiledGrammar,
-    node: &InterpretedRuleNode<'_>,
-    action: &GrammarAction<'_>,
+    node: Node<'_>,
+    action: &GrammarAction<'static>,
     name: &str,
 ) -> Result<GrammarActionValue, GrammarActionError> {
     let term = action_argument(node, action, name)?;
@@ -473,14 +480,13 @@ fn action_capture_value(
 
 fn evaluate_node_value(
     rules: &CompiledGrammar,
-    node: &InterpretedRuleNode<'_>,
+    node: Node<'_>,
 ) -> Result<GrammarActionValue, GrammarActionError> {
     if let Some(output) = evaluate_rule_action(rules, node)? {
         return Ok(output.value);
     }
     if let Some(value) =
-        node.children
-            .iter()
+        node.named_children()
             .find_map(|child| match evaluate_node_value(rules, child) {
                 Ok(GrammarActionValue::FrontendExpression(expression)) => {
                     Some(Ok(GrammarActionValue::FrontendExpression(expression)))
@@ -495,12 +501,12 @@ fn evaluate_node_value(
         return value;
     }
     Ok(GrammarActionValue::Text {
-        value: node.text.trim().to_string(),
-        span: node.span.into(),
+        value: node.text().trim().to_string(),
+        span: node.span().into(),
     })
 }
 
-fn action_bool_arg(action: &GrammarAction<'_>, name: &str) -> Option<bool> {
+fn action_bool_arg(action: &GrammarAction<'static>, name: &str) -> Option<bool> {
     match action.argument(name)? {
         GrammarActionTerm::Bool(value) => Some(*value),
         _ => None,
@@ -509,8 +515,8 @@ fn action_bool_arg(action: &GrammarAction<'_>, name: &str) -> Option<bool> {
 
 fn action_list_arg(
     rules: &CompiledGrammar,
-    node: &InterpretedRuleNode<'_>,
-    action: &GrammarAction<'_>,
+    node: Node<'_>,
+    action: &GrammarAction<'static>,
     name: &str,
 ) -> Result<Vec<GrammarActionValue>, GrammarActionError> {
     let term = action_argument(node, action, name)?;
@@ -519,7 +525,7 @@ fn action_list_arg(
         GrammarActionTerm::CaptureAll { .. } | GrammarActionTerm::CaptureAllByName { .. }
     ) {
         return Err(GrammarActionError::new(
-            node.span,
+            node.span(),
             expected_message_arg("grammar.action.list-argument", "argument", name),
         )
         .with_arg(name));
@@ -530,8 +536,8 @@ fn action_list_arg(
             evaluate_rule_action(rules, child)?.map_or_else(
                 || {
                     Ok(GrammarActionValue::Text {
-                        value: child.text.trim().to_string(),
-                        span: child.span.into(),
+                        value: child.text().trim().to_string(),
+                        span: child.span().into(),
                     })
                 },
                 |output| Ok(output.value),
@@ -573,7 +579,7 @@ fn class_name_from_action_text(text: &str) -> Option<String> {
 }
 
 fn grammar_action_output_source_data(
-    action: &GrammarAction<'_>,
+    action: &GrammarAction<'static>,
     value: &GrammarActionValue,
 ) -> SourceData {
     SourceData::record(
@@ -615,7 +621,7 @@ fn grammar_action_value_source_data(value: &GrammarActionValue) -> SourceData {
 
 #[test]
 fn composed_actions_use_the_matching_declaration() {
-    use arbeto::{interpret_region_compiled, parse_grammar_source_full};
+    use arbeto::parse_grammar_source_full;
     let grammar = CompiledGrammar::compose(
         parse_grammar_source_full(
             "grammar expressions\nrule atom = value:[0-9] => emit-integer(value: value)",
@@ -626,8 +632,12 @@ fn composed_actions_use_the_matching_declaration() {
     )
     .unwrap();
     let evaluate = |text| {
-        let tree = interpret_region_compiled(&grammar, "atom", text, 0).unwrap();
-        evaluate_rule_action(&grammar, &tree.root)
+        let tree = grammar
+            .parser()
+            .parse_syntax("atom", text, 0)
+            .into_result()
+            .unwrap();
+        evaluate_rule_action(&grammar, tree.root().find_rule("atom").unwrap())
             .unwrap()
             .unwrap()
             .value

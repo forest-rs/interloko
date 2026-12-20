@@ -2,9 +2,8 @@ use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
 
-pub(super) type InterpretedParse<'s> = arbeto::Parse<'static, 's>;
-pub(super) type InterpretedParseError = arbeto::ParseError<'static>;
-pub(super) type InterpretedRuleNode<'s> = arbeto::RuleNode<'static, 's>;
+pub(super) type Node<'a> = arbeto::SyntaxCursor<'a, 'static, 'a>;
+pub(super) type ParseError = arbeto::ParseError<'static>;
 pub(super) type SourceAuthoredRule = arbeto::SourceAuthoredRule<'static>;
 pub(super) type CompiledGrammar = arbeto::CompiledGrammar<'static>;
 
@@ -105,22 +104,13 @@ pub(super) fn compile_loko_layers(
         .expect("built-in Loko grammar layers must compose")
 }
 
-pub(super) fn interpret_region_result<'s>(
-    grammar: &CompiledGrammar,
-    root_rule: &'static str,
-    source: &'s str,
-    source_offset: usize,
-) -> Result<InterpretedParse<'s>, InterpretedParseError> {
-    arbeto::interpret_region_compiled(grammar, root_rule, source, source_offset)
-}
-
 pub(super) fn interpret_rule_error(
     grammar: &CompiledGrammar,
     rule_name: &'static str,
     source: &str,
     position: usize,
     source_offset: usize,
-) -> InterpretedParseError {
+) -> ParseError {
     arbeto::interpret_rule_error_compiled(grammar, rule_name, source, position, source_offset)
 }
 
@@ -131,25 +121,6 @@ pub(super) fn syntax_source_data(node: arbeto::SyntaxCursor<'_, '_, '_>) -> Sour
         .map(syntax_source_data)
         .collect();
     rule_source_data(node.element(), children)
-}
-
-pub(super) fn interpreted_rule_node_source_data(node: &InterpretedRuleNode<'_>) -> SourceData {
-    let children = node
-        .children
-        .iter()
-        .map(interpreted_rule_node_source_data)
-        .collect();
-    rule_source_data(
-        arbeto::SyntaxElement {
-            kind: node.kind,
-            span: node.span,
-            text: node.text,
-            binding_name: node.binding_name,
-            alternative_name: node.alternative_name,
-            origin: None,
-        },
-        children,
-    )
 }
 
 fn rule_source_data(node: arbeto::SyntaxElement<'_, '_>, children: Vec<SourceData>) -> SourceData {
@@ -189,27 +160,24 @@ fn rule_source_data(node: arbeto::SyntaxElement<'_, '_>, children: Vec<SourceDat
     SourceData::record("rule-node", fields)
 }
 
-pub(super) fn interpreted_rule_counts(root: &InterpretedRuleNode<'_>) -> Vec<StagedRuleCount> {
-    arbeto::named_rule_counts(root)
-        .into_iter()
-        .filter_map(|count| {
-            Some(StagedRuleCount {
-                rule_name: count.rule_name()?.to_string(),
-                node_count: count.node_count,
-            })
-        })
-        .collect()
-}
-
-pub(super) fn interpreted_rule_applications(
-    root: &InterpretedRuleNode<'_>,
-) -> Vec<StagedRuleApplication> {
-    root.walk()
-        .filter_map(|node| {
-            Some(StagedRuleApplication {
-                rule_name: node.name()?.to_string(),
-                span: node.span.into(),
-            })
-        })
-        .collect()
+/// Keep counts in first-use order and applications in source preorder.
+pub(super) fn rule_usage(root: Node<'_>) -> (Vec<StagedRuleCount>, Vec<StagedRuleApplication>) {
+    let mut counts = Vec::<StagedRuleCount>::new();
+    let mut applications = Vec::new();
+    for node in root.walk() {
+        let Some(name) = node.name() else { continue };
+        if let Some(count) = counts.iter_mut().find(|c| c.rule_name == name) {
+            count.node_count += 1;
+        } else {
+            counts.push(StagedRuleCount {
+                rule_name: name.to_string(),
+                node_count: 1,
+            });
+        }
+        applications.push(StagedRuleApplication {
+            rule_name: name.to_string(),
+            span: node.span().into(),
+        });
+    }
+    (counts, applications)
 }
