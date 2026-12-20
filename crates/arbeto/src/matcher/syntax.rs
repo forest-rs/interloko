@@ -187,7 +187,13 @@ pub(super) fn parse<'g, 's>(
     editing: Option<&CompiledGrammar<'g>>,
 ) -> SyntaxTree<'g, 's> {
     let (root, error) = match_region(context, rule);
-    let mut entries = Vec::<Entry>::new();
+    // Recorded matches include speculative nodes and omit default trivia.
+    // Bound the estimate by the winning prefix so a failed parse or a large
+    // unparsed suffix cannot reserve a second copy of the match arena.
+    let capacity = root.map_or(2, |id| {
+        1 + context.arena.nodes.len().min(context.node_end(id))
+    });
+    let mut entries = Vec::<Entry>::with_capacity(capacity);
     let mut open = usize::MAX;
     let mut errors = Vec::new();
     let recover = |element: SyntaxElement<'g, 's>| {
@@ -221,6 +227,11 @@ pub(super) fn parse<'g, 's>(
                 } else {
                     1
                 };
+                // The hint is usually close. Grow geometrically without
+                // doubling the retained buffer for a few extra trivia leaves.
+                if entries.len() == entries.capacity() {
+                    entries.reserve_exact(1 + entries.len() / 4);
+                }
                 entries.push(Entry {
                     kind: element.kind,
                     origin: element.origin,
