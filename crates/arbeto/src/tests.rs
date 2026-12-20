@@ -4137,3 +4137,33 @@ fn event_output_matches_the_tree_without_emitting_speculation() {
         );
     }
 }
+
+#[test]
+fn recovery_diagnoses_only_winning_fallbacks_and_preserves_surrounding_trivia() {
+    let g = CompiledGrammar::compile(parse_grammar_source(
+        "rule root = (bad `!` | group)*\nrule group = `(` (item | bad)* `)`\nrule item = [a-z] `;`\nrule bad @recover=item = [^;)]+ `;`",
+    ));
+    let text = " (a; π; b;) (1; c;) ?";
+    let report = inspect_region_lossless(&g, "root", text, 73).with_recovery(&g);
+    let root = report.root.unwrap();
+    assert_eq!(
+        root.leaves()
+            .map(|n| n.text)
+            .collect::<alloc::string::String>(),
+        text
+    );
+    assert_eq!(root.find_rules("item").len(), 3);
+    assert_eq!(report.errors.len(), 3);
+    let skipped = root
+        .walk()
+        .filter(|n| n.kind == RuleNodeKind::RecoveryError)
+        .map(|n| n.text)
+        .collect::<Vec<_>>();
+    assert_eq!(skipped, ["π;", "1;", "?"]);
+    assert_eq!(report.errors[0].span.start, 73 + text.find('π').unwrap());
+    assert!(
+        report.errors[0]
+            .expected
+            .contains(&ExpectedFragment::CharacterClass("a-z"))
+    );
+}

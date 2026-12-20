@@ -418,6 +418,46 @@ starts partway through a file. Owned trees keep the same spans and leaves.
 For incomplete input, [`inspect_region_lossless`] returns the original
 diagnostic and an error leaf covering the unparsed bytes.
 
+### Recovering within a rule
+
+An editor can add a fallback after valid alternatives, then call
+[`ParseReport::with_recovery`] with the inspection grammar. Only this
+explicit step interprets `@recover`. Existing validation callers can keep
+the strict grammar. A fallback names the rule to retry for diagnostics
+and consumes a bounded piece of input. Here a closing brace belongs to
+the enclosing block, so a damaged item cannot swallow it.
+
+```rust
+use arbeto::{CompiledGrammar, inspect_region_lossless, parse_grammar_source_full};
+
+let base = parse_grammar_source_full(r"
+    grammar records
+        rule block = `{` item* `}`
+        rule item = [0-9] `;`
+    end
+");
+
+let editing = parse_grammar_source_full(r"
+    grammar editing extends records
+        // Try a valid item first.
+        rule block := `{` (item | bad)* `}`
+
+        // Stop at the semicolon and leave the closing brace for block.
+        rule bad @recover=item = [^;}]+ `;`
+    end
+");
+
+let grammar = CompiledGrammar::compose(base, [editing]).unwrap();
+let source = "{1; x; 3;}";
+let report = inspect_region_lossless(&grammar, "block", source, 0)
+    .with_recovery(&grammar);
+let tree = report.root.unwrap();
+
+assert_eq!(report.errors.len(), 1);
+assert_eq!(tree.find_rules("item").len(), 2);
+assert_eq!(tree.leaves().map(|n| n.text).collect::<String>(), source);
+```
+
 ## Grammar composition
 
 Use [`CompiledGrammar::compose`] to combine independent layers in host order.
