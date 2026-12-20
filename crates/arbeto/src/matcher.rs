@@ -110,6 +110,9 @@ struct MatchArena<'g> {
     /// [`execute_body`] leaves its children on top; a failed one
     /// leaves the stack as it found it.
     pending: Vec<ChildLink<'g>>,
+    /// Ancestors of the current element during lossless output. Reused
+    /// across regions, including after a visitor unwinds.
+    ancestors: Vec<events::Ancestor>,
 }
 
 impl<'g> MatchArena<'g> {
@@ -119,6 +122,7 @@ impl<'g> MatchArena<'g> {
             in_token: false,
             links: Vec::new(),
             pending: Vec::new(),
+            ancestors: Vec::new(),
         }
     }
 
@@ -126,6 +130,7 @@ impl<'g> MatchArena<'g> {
         self.nodes.clear();
         self.links.clear();
         self.pending.clear();
+        self.ancestors.clear();
         self.in_token = false;
     }
 

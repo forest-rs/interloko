@@ -5,6 +5,13 @@ use crate::{
     AlternativeId, CompiledGrammar, ParseError, ParseMetrics, RuleNodeKind, Span, TriviaPolicy,
 };
 
+/// Where to resume after emitting a child. A long left-associative chain
+/// can have a deep winning tree even when matching uses little stack.
+pub(super) struct Ancestor {
+    remaining: core::ops::Range<usize>,
+    end: usize,
+}
+
 /// Metadata shared by branch starts and tokens. Text borrows the input,
 /// while names and literal spellings borrow the grammar.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -93,15 +100,7 @@ pub(super) fn emit_region<'g, 's>(
     }));
     let mut cursor = start;
     if let Some(node) = root {
-        cursor = context.visit_child(
-            ChildLink {
-                node,
-                binding: None,
-            },
-            start,
-            &mut recover,
-            &mut emit,
-        );
+        cursor = context.visit_tree(node, &mut recover, &mut emit);
     }
     // A failed root owns no prefix. In particular, leading whitespace
     // before the first mismatch belongs to the error leaf in that case.
@@ -125,45 +124,71 @@ pub(super) fn emit_region<'g, 's>(
 }
 
 impl<'g, 's> ParseContext<'_, 'g, 's> {
-    fn visit_child(
+    fn visit_tree(
         &mut self,
-        link: ChildLink<'g>,
-        cursor: usize,
+        root: NodeId,
         recover: &mut impl FnMut(SyntaxElement<'g, 's>) -> bool,
         emit: &mut impl FnMut(SyntaxEvent<'g, 's>),
     ) -> usize {
-        let node = &self.arena.nodes[link.node];
-        let children = node.children.clone();
-        let span = Span::new(
-            self.source_offset + node.start,
-            self.source_offset + node.end,
-        );
-        let element = SyntaxElement {
-            kind: node.kind,
-            span,
-            text: &self.source[node.start..node.end],
-            alternative_name: node.alternative_name,
-            origin: node.origin,
-            binding_name: link.binding,
+        let mut link = ChildLink {
+            node: root,
+            binding: None,
         };
-        self.trivia_between(cursor, span.start, |t| emit(SyntaxEvent::Token(t)));
-        if element.kind.name().is_some() && recover(element) {
-            emit(SyntaxEvent::Token(SyntaxElement {
-                kind: RuleNodeKind::RecoveryError,
-                ..element
-            }));
-        } else if matches!(element.kind, RuleNodeKind::Rule { .. }) {
-            emit(SyntaxEvent::Start(element));
-            let mut next = span.start;
-            for i in children {
-                next = self.visit_child(self.arena.links[i], next, recover, emit);
+        let mut cursor = self.source_offset;
+        loop {
+            let node = &self.arena.nodes[link.node];
+            let children = node.children.clone();
+            let span = Span::new(
+                self.source_offset + node.start,
+                self.source_offset + node.end,
+            );
+            let element = SyntaxElement {
+                kind: node.kind,
+                span,
+                text: &self.source[node.start..node.end],
+                alternative_name: node.alternative_name,
+                origin: node.origin,
+                binding_name: link.binding,
+            };
+            self.trivia_between(cursor, span.start, |t| emit(SyntaxEvent::Token(t)));
+            let damaged = element.kind.name().is_some() && recover(element);
+            if !damaged && matches!(element.kind, RuleNodeKind::Rule { .. }) {
+                emit(SyntaxEvent::Start(element));
+                cursor = span.start;
+                self.arena.ancestors.push(Ancestor {
+                    remaining: children,
+                    end: span.end,
+                });
+            } else {
+                let token = if damaged {
+                    SyntaxElement {
+                        kind: RuleNodeKind::RecoveryError,
+                        ..element
+                    }
+                } else {
+                    element
+                };
+                emit(SyntaxEvent::Token(token));
+                cursor = span.end;
             }
-            self.trivia_between(next, span.end, |t| emit(SyntaxEvent::Token(t)));
-            emit(SyntaxEvent::Finish);
-        } else {
-            emit(SyntaxEvent::Token(element));
+
+            // Descend into the next sibling or close exhausted branches,
+            // including zero-width rules with no children.
+            loop {
+                let Some(parent) = self.arena.ancestors.last_mut() else {
+                    return cursor;
+                };
+                if let Some(index) = parent.remaining.next() {
+                    link = self.arena.links[index];
+                    break;
+                }
+                let end = parent.end;
+                self.arena.ancestors.pop();
+                self.trivia_between(cursor, end, |t| emit(SyntaxEvent::Token(t)));
+                emit(SyntaxEvent::Finish);
+                cursor = end;
+            }
         }
-        span.end
     }
 
     fn trivia_between(

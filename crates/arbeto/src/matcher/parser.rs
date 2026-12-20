@@ -74,6 +74,9 @@ impl<'a, 'g> Parser<'a, 'g> {
 
     /// Parses an immutable, indexed [`SyntaxTree`](crate::SyntaxTree).
     ///
+    /// Emitting the winning tree uses an explicit stack in parser storage.
+    /// Nested grammar calls during matching can still use the host stack.
+    ///
     /// To migrate a reader from `parse_lossless`, use `tree.root()`
     /// for the region, `cursor.children()` for its children and
     /// `cursor.element()` for text, spans and metadata. Check `tree.errors`
