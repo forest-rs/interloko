@@ -30,6 +30,8 @@ pub(crate) enum Op<'g> {
     /// Save input and pending children. On failure restore both and
     /// resume at the target. None propagates failure to the enclosing scope.
     Try(Option<usize>),
+    /// Disable the retry target this many checkpoints below the top.
+    Cut(usize),
     /// Discard a successful alternative's checkpoint and jump past its siblings.
     Commit(usize),
     /// Advance the checkpoint and retry the operand if it made progress.
@@ -69,6 +71,28 @@ impl<'g> Terminal<'g> {
     }
 }
 
+/// Only captures can leave a checkpoint between a cut and its choice.
+/// Loops, predicates, optionals and nested choices delimit a new scope.
+#[derive(Clone, Copy)]
+struct Scope {
+    forward_label: bool,
+    cut: Option<usize>,
+}
+
+impl Scope {
+    const RULE: Self = Self {
+        forward_label: true,
+        cut: None,
+    };
+
+    fn without_label(self) -> Self {
+        Self {
+            forward_label: false,
+            ..self
+        }
+    }
+}
+
 impl<'g> Program<'g> {
     pub(super) fn compile(grammar: &CompiledGrammar<'g>) -> Self {
         let mut program = Self::default();
@@ -100,7 +124,7 @@ impl<'g> Program<'g> {
                         true,
                         grammar.origins(rule.name),
                     ),
-                    expr => program.lower(grammar, expr, &mut pool, true),
+                    expr => program.lower(grammar, expr, &mut pool, Scope::RULE),
                 }
                 .is_some()
             {
@@ -157,7 +181,13 @@ impl<'g> Program<'g> {
             } else {
                 grammar
             };
-            self.lower(author, item, pool, forward_label)?;
+            // Even the last arm delimits cuts. It has no siblings to skip,
+            // so a cut there must leave the outer choice alone.
+            let scope = Scope {
+                forward_label,
+                cut: retry.then_some(0),
+            };
+            self.lower(author, item, pool, scope)?;
             if retry {
                 exits.push(self.code.len());
                 self.code.push(Op::Commit(0));
@@ -176,17 +206,17 @@ impl<'g> Program<'g> {
         grammar: &CompiledGrammar<'g>,
         expr: &RuleExpression<'g>,
         pool: &mut BTreeMap<Terminal<'g>, usize>,
-        forward_label: bool,
+        scope: Scope,
     ) -> Option<()> {
         use RuleExpression::*;
         match expr {
             Rule(_) | Super(_) => self.code.push(Op::Call(Call::bind(grammar, expr)?)),
             Sequence(items) => {
                 for item in items {
-                    self.lower(grammar, item, pool, false)?;
+                    self.lower(grammar, item, pool, scope.without_label())?;
                 }
             }
-            Choice(items) => self.lower_choice(grammar, items, pool, forward_label, &[])?,
+            Choice(items) => self.lower_choice(grammar, items, pool, scope.forward_label, &[])?,
             Optional(inner) | ZeroOrMore(inner) | OneOrMore(inner) | And(inner) | Not(inner) => {
                 let start = self.code.len();
                 self.code.push(Op::Try(None));
@@ -194,7 +224,10 @@ impl<'g> Program<'g> {
                     grammar,
                     inner,
                     pool,
-                    forward_label && matches!(expr, Optional(_)),
+                    Scope {
+                        forward_label: scope.forward_label && matches!(expr, Optional(_)),
+                        cut: None,
+                    },
                 )?;
                 let end = self.code.len() + 1;
                 self.code.push(match expr {
@@ -213,17 +246,27 @@ impl<'g> Program<'g> {
             // Sequences, predicates and loops discard inner labels. Once
             // emitted, a label has no remaining fallible siblings.
             Alternative { name, inner } => {
-                self.lower(grammar, inner, pool, false)?;
-                if forward_label {
+                self.lower(grammar, inner, pool, scope.without_label())?;
+                if scope.forward_label {
                     self.code.push(Op::Label(name));
                 }
             }
             Named { name, inner } => {
                 self.code.push(Op::Try(None));
-                self.lower(grammar, inner, pool, forward_label)?;
+                let nested = Scope {
+                    cut: scope.cut.map(|offset| offset + 1),
+                    ..scope
+                };
+                self.lower(grammar, inner, pool, nested)?;
                 self.code.push(Op::Bind(name));
             }
-            Transform { input, .. } => self.lower(grammar, input, pool, forward_label)?,
+            Cut(inner) => {
+                self.lower(grammar, inner, pool, scope)?;
+                if let Some(offset) = scope.cut {
+                    self.code.push(Op::Cut(offset));
+                }
+            }
+            Transform { input, .. } => self.lower(grammar, input, pool, scope)?,
             _ => {
                 let terminal = Terminal::from_expression(expr)?;
                 let index = pool.entry(terminal).or_insert_with(|| {
@@ -474,18 +517,90 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_lowering_does_not_retain_or_reuse_private_terminals() {
+    fn cuts_commit_after_success_through_nested_captures() {
         let g = CompiledGrammar::compose(
             source(
-                "grammar fallback
-                 rule broken = [a] ^[b]
-                 rule word raw token = [a-z]+
-                 rule root = [c] | [a]
+                "grammar commit
+                 rule root = part:(item:(^[a] [b])) [!] #first | [ac] #fallback
                  end",
             ),
             [],
         )
         .unwrap();
+        assert!(g.program.body(0).is_some());
+        compare(&g, "root", &["ab!", "ab", "a", "c", ""]);
+        let parse = |text| crate::interpret_region_compiled(&g, "root", text, 0);
+        assert_eq!(parse("c").unwrap().root.alternative_name, Some("fallback"));
+        let error = parse("a").unwrap_err();
+        assert!(
+            error
+                .expected
+                .contains(&crate::ExpectedFragment::CharacterClass("b"))
+        );
+        assert_eq!(parse("ab!").unwrap().root.alternative_name, Some("first"));
+    }
+
+    #[test]
+    fn an_extension_can_commit_before_an_inherited_fallback() {
+        let g = CompiledGrammar::compose(
+            source("grammar base\nrule item = [ab] #plain"),
+            [source(
+                "grammar tagged extends base
+                 rule item += ^[a] [!] #tagged
+                 end",
+            )],
+        )
+        .unwrap();
+        assert!(g.program.body(0).is_some());
+        compare(&g, "item", &["a!", "a", "b", ""]);
+        assert!(crate::interpret_region_compiled(&g, "item", "a", 0).is_err());
+        let inherited = crate::interpret_region_compiled(&g, "item", "b", 0).unwrap();
+        assert_eq!(inherited.root.alternative_name, Some("plain"));
+    }
+
+    #[test]
+    fn cuts_cannot_escape_their_choice_operand_or_rule() {
+        let g = CompiledGrammar::compose(
+            source(
+                "grammar bounded
+                 rule first = (^[a] [b] | [a]) #inner | [a] #outer
+                 rule last = ([c] | ^[a] [b]) | [a] #outer
+                 rule success = (^[a] | [c]) [b] | [a] #outer
+                 rule optional = (^[a])? [b] | [a] #outer
+                 rule many = (^[a])* [b] | [a] #outer
+                 rule required = (^[a] [b])+ | [a] #outer
+                 rule positive = &(^[a] [b]) [c] | [a] #outer
+                 rule negative = !(^[a]) [c] | [a] #outer
+                 rule call = child | [a] #outer
+                 rule child = ^[a] [b]
+                 end",
+            ),
+            [],
+        )
+        .unwrap();
+        assert!(g.program.bodies.iter().all(Option::is_some));
+        for name in [
+            "first", "last", "success", "optional", "many", "required", "positive", "negative",
+            "call",
+        ] {
+            compare(&g, name, &["a", "ab", "aab", "c", ""]);
+            let node = crate::interpret_region_compiled(&g, name, "a", 0)
+                .unwrap()
+                .root;
+            assert_eq!(node.alternative_name, Some("outer"), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_failed_lowering_does_not_retain_or_reuse_private_terminals() {
+        // Unchecked compilation permits an unresolved call after a terminal.
+        let g = CompiledGrammar::compile(crate::parse_grammar_source(
+            "grammar fallback
+                 rule broken = [a] missing
+                 rule word raw token = [a-z]+
+                 rule root = [c] | [a]
+                 end",
+        ));
         let p = &g.program;
         assert!(p.body(0).is_none());
         assert!(p.body(1).is_none());

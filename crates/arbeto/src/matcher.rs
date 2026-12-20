@@ -38,8 +38,8 @@ struct ExpressionMatch<'g> {
     alternative_name: Option<&'g str>,
     end: usize,
     /// Set when a [`RuleExpression::Cut`] inside this match has committed.
-    /// Propagates up through Sequence / Optional / repetition; cleared by
-    /// [`RuleExpression::Choice`] on success.
+    /// Sequences propagate the commit. Choices, optionals, repetitions,
+    /// predicates and rule calls contain it.
     committed: bool,
 }
 
@@ -1250,6 +1250,14 @@ fn execute_body<'g>(
                     children: context.arena.pending.len(),
                     on_failure,
                 });
+                continue;
+            }
+            Op::Cut(offset) => {
+                // Keep the checkpoint for normal success and child rollback.
+                // On failure, unwind past this choice instead of retrying.
+                let target = context.checkpoints.len() - 1 - offset;
+                debug_assert!(target >= depth);
+                context.checkpoints[target].on_failure = None;
                 continue;
             }
             Op::Commit(dest) => {
