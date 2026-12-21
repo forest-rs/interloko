@@ -116,3 +116,28 @@ cannot establish that a syntax subtree can be reused.
 The measured passes use one parser per pass over the unedited verbs.
 The callback consumes each record without saving it. The checks and
 comparison tables are outside the measurement.
+
+## Reusing statements within a verb
+
+```sh
+LAMBDACORE_DB="$db/core.db" benchmarks/arbeto_moo/run.sh subtrees
+```
+
+Use the same pinned database. This comparison changes all 1,727 verbs
+so that whole-region reuse cannot hide the work inside a verb. The host
+supplies new spans. Each edit inserts `/* π */ ` before the first semicolon
+in the second half of the verb, or appends it if there is none. Undo
+restores the exact input. Both modes build a complete flat tree per verb.
+
+The load rows construct and drop a document. The edit rows start with a
+populated document and include both updates. The instrumented build also
+reports live requested bytes after loading, after four edit pairs, and
+after `Document::compact`. These snapshots exclude the grammar and input
+files. They do not measure peak usage.
+
+Before timing, compare every region with fresh inspection, including
+bindings, alternative origins, trivia, offsets and errors. Also damage
+each verb, restore it, prepend a statement and undo that change. A failed
+root can skip matching work before diagnostic replay but has no winning
+subtrees to copy. The reported subtree count includes only those copied
+into the result.
