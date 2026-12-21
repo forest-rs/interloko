@@ -1632,7 +1632,10 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
         Ok(node.end(context.arena))
     }
 
-    #[inline]
+    // Keep the success and single-checkpoint retry paths in the instruction
+    // loop. Otherwise even a rejected prediction passes a full ParseFailure
+    // across a call boundary before trying the next alternative.
+    #[inline(always)]
     fn resume<'s, O: Output<'g, 's>>(
         &mut self,
         context: &mut ParseContext<'_, 'p, 'g, 's, O>,
