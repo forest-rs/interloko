@@ -1235,7 +1235,7 @@ impl<'g> Grammar<'g> {
     /// Subtraction requires existing labels and a nonempty result.
     /// A declaration using `=` must introduce a new name.
     #[must_use]
-    fn validate_inheritance(&self) -> Vec<GrammarSourceDiagnostic> {
+    fn validate_inheritance(&self) -> Vec<GrammarSourceDiagnostic<'g>> {
         let mut diagnostics = Vec::new();
         for rule in self.direct_rules() {
             let labels = self.named_alternatives(rule.name);
@@ -1276,7 +1276,7 @@ impl<'g> Grammar<'g> {
     /// Every name must exist where the call was authored. Overrides preserve
     /// arity, and formal parameters shadow rule names.
     #[must_use]
-    pub(crate) fn validate(&self) -> Vec<GrammarSourceDiagnostic> {
+    pub(crate) fn validate(&self) -> Vec<GrammarSourceDiagnostic<'g>> {
         let mut diagnostics = self.validate_inheritance();
         for pair in self.sorted_indices.windows(2) {
             let current = self.slots[pair[1].1];
@@ -1421,7 +1421,7 @@ impl<'g> Grammar<'g> {
         &self,
         expression: &RuleExpression<'g>,
         rule: &SourceAuthoredRule<'g>,
-        diagnostics: &mut Vec<GrammarSourceDiagnostic>,
+        diagnostics: &mut Vec<GrammarSourceDiagnostic<'g>>,
     ) {
         check_references(expression, rule, true, diagnostics, |name, parent| {
             let scope = if parent { self.parent()? } else { self };
@@ -1436,30 +1436,27 @@ impl<'g> Grammar<'g> {
 
 /// While reading one layer, unknown names may still belong to an ancestor.
 /// The same checks run against each branch's lexical scope after composition.
-pub(crate) fn check_references(
-    expression: &RuleExpression<'_>,
+pub(crate) fn check_references<'g>(
+    expression: &RuleExpression<'g>,
     rule: &SourceAuthoredRule<'_>,
     require_resolved: bool,
-    diagnostics: &mut Vec<GrammarSourceDiagnostic>,
+    diagnostics: &mut Vec<GrammarSourceDiagnostic<'g>>,
     arity_of: impl Fn(&str, bool) -> Option<usize>,
 ) {
     use GrammarSourceDiagnosticCode as Code;
     expression.visit(&mut |expression| {
-        let (target, arity, missing) = match expression {
-            RuleExpression::Rule(name) if !rule.params.contains(name) => {
-                (arity_of(name, false), 0, Code::UnknownRule)
-            }
-            RuleExpression::Apply { rule, args } => {
-                (arity_of(rule, false), args.len(), Code::UnknownRule)
-            }
-            RuleExpression::Super(name) => (arity_of(name, true), 0, Code::UnknownSuperRule),
+        let (name, parent, arity) = match expression {
+            RuleExpression::Rule(name) if !rule.params.contains(name) => (*name, false, 0),
+            RuleExpression::Apply { rule, args } => (*rule, false, args.len()),
+            RuleExpression::Super(name) => (*name, true, 0),
             _ => return,
         };
-        let code = match target {
+        let code = match arity_of(name, parent) {
             Some(target) if target != arity => Code::ParametricRuleArityMismatch,
-            None if require_resolved => missing,
+            None if require_resolved && parent => Code::UnknownSuperRule,
+            None if require_resolved => Code::UnknownRule,
             _ => return,
         };
-        diagnostics.push(GrammarSourceDiagnostic::new(rule.source_span, code));
+        diagnostics.push(GrammarSourceDiagnostic::new(rule.source_span, code).with_reference(name));
     });
 }

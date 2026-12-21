@@ -15,7 +15,7 @@ fn test_rules(source: &str) -> Vec<SourceAuthoredRule<'_>> {
 fn checked_child<'g>(
     rules: Vec<SourceAuthoredRule<'g>>,
     parent: &Grammar<'g>,
-) -> Result<Grammar<'g>, Vec<GrammarSourceDiagnostic>> {
+) -> Result<Grammar<'g>, Vec<GrammarSourceDiagnostic<'g>>> {
     let mut grammar = parent.clone();
     let layer = ParsedGrammarSource {
         header: GrammarSourceHeader {
@@ -5013,4 +5013,21 @@ fn name_index_collisions_keep_the_first_declaration() {
     assert!(g.parser().parse("a", "first", 0).is_ok());
     assert!(g.parser().parse("i", "second", 0).is_ok());
     assert!(g.rule("q").is_none());
+}
+
+#[test]
+fn reference_diagnostics_distinguish_calls_in_a_single_rule() {
+    let Err(GrammarError::ValidationFailed { diagnostics, .. }) =
+        Grammar::compile("rule value = missing | other<`!`> | super.base")
+    else {
+        panic!("expected validation errors")
+    };
+    assert_eq!(
+        diagnostics
+            .iter()
+            .filter_map(GrammarSourceDiagnostic::reference)
+            .collect::<Vec<_>>(),
+        ["missing", "other", "base"]
+    );
+    assert!(alloc::format!("{}", diagnostics[0]).contains("missing"));
 }

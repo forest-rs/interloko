@@ -42,7 +42,7 @@ pub struct ParsedGrammarSource<'g> {
     /// Rules parsed from `rule ... = ...` lines.
     pub rules: Vec<SourceAuthoredRule<'g>>,
     /// Structural diagnostics from grammar-source parsing.
-    pub diagnostics: Vec<GrammarSourceDiagnostic>,
+    pub diagnostics: Vec<GrammarSourceDiagnostic<'g>>,
 }
 
 impl<'g> From<ParsedGrammarSource<'g>> for Cow<'g, ParsedGrammarSource<'g>> {
