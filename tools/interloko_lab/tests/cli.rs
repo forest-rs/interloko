@@ -1157,14 +1157,8 @@ fn invoke_affordance_runs_read_only_views() {
     assert!(parse_trace.contains("parse trace"));
     assert!(parse_trace.contains("rule provenance:"));
 
-    let shadow = run_lab(&[
-        "invoke-affordance",
-        path,
-        "language-environment:base-loko",
-        "show-parser-shadow",
-    ]);
-    assert!(shadow.contains("parser shadow status=oracle-unavailable"));
-    assert!(shadow.contains("implementation source-authored-base-loko-grammar"));
+    assert!(parse_trace.contains("top-level-signature"));
+    assert!(parse_trace.contains("cst-nodes="));
 
     let registry = run_lab(&[
         "invoke-affordance",

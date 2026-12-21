@@ -788,6 +788,18 @@ pub(super) fn dump_parse_trace(report: &GrammarParseReport) -> String {
         let _ = write!(out, " {grammar_id}:{name}");
     }
     out.push('\n');
+    let _ = writeln!(
+        out,
+        "top-level-signature {}",
+        report.top_level_rules().collect::<Vec<_>>().join(",")
+    );
+    let _ = writeln!(
+        out,
+        "cst-nodes={} diagnostics={} rule-applications={}",
+        report.frontend_parse.cst_node_count,
+        report.diagnostics.len(),
+        report.provenance.applications.len()
+    );
     let metrics = report.frontend_parse.parse_metrics;
     let _ = writeln!(
         out,
@@ -909,57 +921,6 @@ pub(super) fn dump_parse_trace(report: &GrammarParseReport) -> String {
         );
     }
     out
-}
-
-pub(super) fn dump_parser_shadow_report(report: &GrammarParseReport) -> String {
-    let shadow = grammar_frontend::parser_shadow_report(report);
-    let mut out = String::new();
-    let _ = writeln!(out, "parser shadow status={}", shadow.status.as_str());
-    let _ = writeln!(out, "primary:");
-    write_parser_product_summary(&mut out, &shadow.primary);
-    let _ = writeln!(out, "oracle:");
-    if let Some(oracle) = &shadow.oracle {
-        write_parser_product_summary(&mut out, oracle);
-    } else {
-        let _ = writeln!(out, "  <unavailable>");
-    }
-    let _ = writeln!(out, "divergences:");
-    if shadow.divergences.is_empty() {
-        let _ = writeln!(out, "  <none>");
-    } else {
-        for divergence in &shadow.divergences {
-            let _ = writeln!(
-                out,
-                "  {} primary={} oracle={}",
-                divergence.field, divergence.primary, divergence.oracle
-            );
-        }
-    }
-    out
-}
-
-pub(super) fn write_parser_product_summary(
-    out: &mut String,
-    summary: &grammar_frontend::ParserProductSummary,
-) {
-    let _ = writeln!(out, "  implementation {}", summary.implementation);
-    let _ = writeln!(out, "  normalized-nodes {}", summary.cst_node_count);
-    let _ = writeln!(out, "  top-level-nodes {}", summary.top_level_node_count);
-    let _ = writeln!(
-        out,
-        "  top-level-signature {}",
-        if summary.top_level_signature.is_empty() {
-            "<empty>"
-        } else {
-            summary.top_level_signature.as_str()
-        }
-    );
-    let _ = writeln!(out, "  diagnostics {}", summary.diagnostic_count);
-    let _ = writeln!(
-        out,
-        "  rule-applications {}",
-        summary.rule_application_count
-    );
 }
 
 pub(super) fn grammar_expected_label(expected: Option<&str>) -> String {
@@ -1351,12 +1312,6 @@ impl SessionArtifacts {
     #[must_use]
     pub fn dump_parse_trace(&self) -> String {
         dump_parse_trace(&self.grammar_parse)
-    }
-
-    /// Dumps the parser shadow report for this compile.
-    #[must_use]
-    pub fn dump_parser_shadow_report(&self) -> String {
-        dump_parser_shadow_report(&self.grammar_parse)
     }
 
     /// Explains a staged grammar extension environment object id.

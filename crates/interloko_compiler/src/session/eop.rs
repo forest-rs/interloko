@@ -305,8 +305,6 @@ pub enum EnvironmentAffordance {
     ShowActionOutput,
     /// Show parse provenance and grammar activations.
     ShowParseTrace,
-    /// Show the primary/oracle parser shadow report.
-    ShowParserShadow,
     /// Show registered language environments and staged grammar adapters.
     ShowGrammarRegistry,
     /// Show staged grammar extension descriptors and concrete emissions.
@@ -383,7 +381,6 @@ impl EnvironmentAffordance {
             Self::ShowCaptures,
             Self::ShowActionOutput,
             Self::ShowParseTrace,
-            Self::ShowParserShadow,
             Self::ShowGrammarRegistry,
             Self::ShowGrammarExtension,
             Self::ShowTyping,
@@ -446,7 +443,6 @@ impl EnvironmentAffordance {
             Self::ShowCaptures => "show-captures",
             Self::ShowActionOutput => "show-action-output",
             Self::ShowParseTrace => "show-parse-trace",
-            Self::ShowParserShadow => "show-parser-shadow",
             Self::ShowGrammarRegistry => "show-grammar-registry",
             Self::ShowGrammarExtension => "show-grammar-extension",
             Self::ShowTyping => "show-typing",
@@ -1670,7 +1666,6 @@ pub(super) fn project_language_environment(
             Aff::ShowActivations,
             Aff::ShowGrammarStack,
             Aff::ShowParseTrace,
-            Aff::ShowParserShadow,
         ]),
         execution: None,
         inspection: format!(
@@ -1876,7 +1871,6 @@ pub(super) fn project_grammar_activation(
             Aff::ShowActivations,
             Aff::ShowGrammarStack,
             Aff::ShowParseTrace,
-            Aff::ShowParserShadow,
         ]),
         execution: None,
         inspection: format!(

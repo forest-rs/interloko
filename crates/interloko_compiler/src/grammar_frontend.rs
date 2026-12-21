@@ -1203,7 +1203,7 @@ pub struct FrontendParseArtifact {
     /// `root.named_children().next()` for the old grammar root, `node.text()`
     /// and `node.span()` for its spelling and range, and `node.element()` for
     /// labels and bindings. For the innermost rule containing a byte, use
-    /// `root.path_to_offset(byte).filter(|n| n.name().is_some()).last()`.
+    /// `root.rule_at_offset(byte)`.
     /// [`Self::parse_tree_source_data`] retains the previous dump format.
     ///
     /// With [`FrontendParseSource::StagedRegionsBlanked`] the retained text
@@ -1272,121 +1272,17 @@ pub struct GrammarParseReport {
     pub syntax: SyntaxTree,
 }
 
-/// Normalized parser product used by parser shadow comparison.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ParserProductSummary {
-    /// Stable parser implementation label.
-    pub implementation: String,
-    /// Number of normalized parser nodes in the compared subset.
-    pub cst_node_count: usize,
-    /// Number of top-level CST definition nodes.
-    pub top_level_node_count: usize,
-    /// Ordered top-level rule signature in the compared subset.
-    pub top_level_signature: String,
-    /// Number of diagnostics produced by the parser.
-    pub diagnostic_count: usize,
-    /// Number of recorded grammar rule applications.
-    pub rule_application_count: usize,
-}
-
-impl ParserProductSummary {
-    /// Creates a normalized parser product summary.
-    #[must_use]
-    pub fn new(
-        implementation: impl Into<String>,
-        cst_node_count: usize,
-        top_level_node_count: usize,
-        diagnostic_count: usize,
-        rule_application_count: usize,
-    ) -> Self {
-        Self {
-            implementation: implementation.into(),
-            cst_node_count,
-            top_level_node_count,
-            top_level_signature: String::new(),
-            diagnostic_count,
-            rule_application_count,
-        }
-    }
-
-    /// Creates a normalized parser product summary with a top-level signature.
-    #[must_use]
-    pub fn with_top_level_signature(
-        implementation: impl Into<String>,
-        cst_node_count: usize,
-        top_level_node_count: usize,
-        top_level_signature: impl Into<String>,
-        diagnostic_count: usize,
-        rule_application_count: usize,
-    ) -> Self {
-        Self {
-            implementation: implementation.into(),
-            cst_node_count,
-            top_level_node_count,
-            top_level_signature: top_level_signature.into(),
-            diagnostic_count,
-            rule_application_count,
-        }
-    }
-}
-
-/// Status for parser shadow comparison.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ParserShadowStatus {
-    /// No oracle parser is available yet.
-    OracleUnavailable,
-    /// Primary and oracle summaries match.
-    Equivalent,
-    /// Primary and oracle summaries differ.
-    Diverged,
-}
-
-impl ParserShadowStatus {
-    /// Returns the stable status token.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::OracleUnavailable => "oracle-unavailable",
-            Self::Equivalent => "equivalent",
-            Self::Diverged => "diverged",
-        }
-    }
-}
-
-/// One parser shadow comparison difference.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ParserShadowDivergence {
-    /// Compared field name.
-    pub field: String,
-    /// Primary parser value.
-    pub primary: String,
-    /// Oracle parser value.
-    pub oracle: String,
-}
-
-/// Parser shadow comparison report.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ParserShadowReport {
-    /// Primary parser product.
-    pub primary: ParserProductSummary,
-    /// Optional oracle parser product.
-    pub oracle: Option<ParserProductSummary>,
-    /// Comparison status.
-    pub status: ParserShadowStatus,
-    /// Diffable summary divergences.
-    pub divergences: Vec<ParserShadowDivergence>,
-}
-
-impl ParserShadowReport {
-    /// Builds a report for a primary parser without an available oracle.
-    #[must_use]
-    pub fn oracle_unavailable(primary: ParserProductSummary) -> Self {
-        Self {
-            primary,
-            oracle: None,
-            status: ParserShadowStatus::OracleUnavailable,
-            divergences: Vec::new(),
-        }
+impl GrammarParseReport {
+    /// Names of top-level declarations in source order, excluding trivia.
+    pub fn top_level_rules(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.syntax
+            .root
+            .children
+            .iter()
+            .filter_map(|child| match child {
+                CstElement::Node(child) => cst_top_level_rule_name(child.kind),
+                CstElement::Token(_) => None,
+            })
     }
 }
 
@@ -1684,39 +1580,6 @@ pub fn parse_file_with_registry(
         unknown_environment_diagnostic(Span::new(0, 0), environment.as_str(), registry),
     );
     report
-}
-
-/// Builds the current parser shadow report for a grammar parse report.
-///
-/// The recursive-descent oracle has been removed. The report now summarizes the
-/// active source-authored grammar parser product.
-#[must_use]
-pub fn parser_shadow_report(report: &GrammarParseReport) -> ParserShadowReport {
-    ParserShadowReport::oracle_unavailable(top_level_shadow_summary(
-        "source-authored-base-loko-grammar",
-        &report.syntax.root,
-        report.diagnostics.len(),
-    ))
-}
-
-/// Compares two normalized parser products.
-#[must_use]
-pub fn compare_parser_products(
-    primary: ParserProductSummary,
-    oracle: ParserProductSummary,
-) -> ParserShadowReport {
-    let divergences = parser_product_divergences(&primary, &oracle);
-    let status = if divergences.is_empty() {
-        ParserShadowStatus::Equivalent
-    } else {
-        ParserShadowStatus::Diverged
-    };
-    ParserShadowReport {
-        primary,
-        oracle: Some(oracle),
-        status,
-        divergences,
-    }
 }
 
 /// Compiles the grammar that drives parsing for `environment_slug`.
@@ -3354,37 +3217,6 @@ fn rule_applications(
     applications
 }
 
-fn top_level_shadow_summary(
-    implementation: &'static str,
-    root: &CstNode,
-    diagnostic_count: usize,
-) -> ParserProductSummary {
-    let signature = top_level_rule_signature(root);
-    let top_level_count = signature.len();
-    ParserProductSummary::with_top_level_signature(
-        implementation,
-        normalized_shadow_node_count(top_level_count),
-        top_level_count,
-        signature.join(","),
-        diagnostic_count,
-        normalized_shadow_node_count(top_level_count),
-    )
-}
-
-fn top_level_rule_signature(root: &CstNode) -> Vec<&'static str> {
-    root.children
-        .iter()
-        .filter_map(|child| match child {
-            CstElement::Node(child) => cst_top_level_rule_name(child.kind),
-            CstElement::Token(_) => None,
-        })
-        .collect()
-}
-
-fn normalized_shadow_node_count(top_level_count: usize) -> usize {
-    top_level_count.saturating_add(1)
-}
-
 fn cst_node_count(root: &CstNode) -> usize {
     1 + root
         .children
@@ -3394,60 +3226,6 @@ fn cst_node_count(root: &CstNode) -> usize {
             CstElement::Token(_) => None,
         })
         .sum::<usize>()
-}
-
-fn parser_product_divergences(
-    primary: &ParserProductSummary,
-    oracle: &ParserProductSummary,
-) -> Vec<ParserShadowDivergence> {
-    let mut divergences = Vec::new();
-    push_parser_product_divergence(
-        &mut divergences,
-        "normalized-node-count",
-        primary.cst_node_count,
-        oracle.cst_node_count,
-    );
-    push_parser_product_divergence(
-        &mut divergences,
-        "top-level-node-count",
-        primary.top_level_node_count,
-        oracle.top_level_node_count,
-    );
-    if primary.top_level_signature != oracle.top_level_signature {
-        divergences.push(ParserShadowDivergence {
-            field: "top-level-signature".to_string(),
-            primary: primary.top_level_signature.clone(),
-            oracle: oracle.top_level_signature.clone(),
-        });
-    }
-    push_parser_product_divergence(
-        &mut divergences,
-        "diagnostic-count",
-        primary.diagnostic_count,
-        oracle.diagnostic_count,
-    );
-    push_parser_product_divergence(
-        &mut divergences,
-        "rule-application-count",
-        primary.rule_application_count,
-        oracle.rule_application_count,
-    );
-    divergences
-}
-
-fn push_parser_product_divergence(
-    divergences: &mut Vec<ParserShadowDivergence>,
-    field: &str,
-    primary: usize,
-    oracle: usize,
-) {
-    if primary != oracle {
-        divergences.push(ParserShadowDivergence {
-            field: field.to_string(),
-            primary: primary.to_string(),
-            oracle: oracle.to_string(),
-        });
-    }
 }
 
 fn collect_rule_applications(
@@ -5049,8 +4827,8 @@ mod tests {
     }
 
     #[test]
-    fn parser_shadow_report_summarizes_base_loko_grammar_parser() {
-        let source_file = SourceFileId::from_path("shadow.loko");
+    fn top_level_rules_follow_source_order() {
+        let source_file = SourceFileId::from_path("top-level.loko");
         let source = "define class <circle> (<object>)\n\
                         slot radius :: <integer>, required-init-keyword: radius:;\n\
                       end\n\
@@ -5063,22 +4841,15 @@ mod tests {
                       end";
         let report = parse_file(source_file, source);
 
-        let shadow = parser_shadow_report(&report);
-        assert_eq!(shadow.status, ParserShadowStatus::OracleUnavailable);
         assert_eq!(
-            shadow.primary.implementation,
-            "source-authored-base-loko-grammar"
+            report.top_level_rules().collect::<Vec<_>>(),
+            [
+                "class-definition",
+                "generic-definition",
+                "method-definition",
+                "function-definition"
+            ]
         );
-        assert_eq!(shadow.primary.cst_node_count, 5);
-        assert_eq!(shadow.primary.top_level_node_count, 4);
-        assert_eq!(
-            shadow.primary.top_level_signature,
-            "class-definition,generic-definition,method-definition,function-definition"
-        );
-        assert_eq!(shadow.primary.diagnostic_count, 0);
-        assert_eq!(shadow.primary.rule_application_count, 5);
-        assert_eq!(shadow.oracle, None);
-        assert_eq!(shadow.divergences, Vec::new());
     }
 
     #[test]
@@ -5142,28 +4913,5 @@ mod tests {
             &module.functions[0].body.result,
             crate::ast::Expr::Symbol { name, .. } if name == "fallback"
         ));
-    }
-
-    #[test]
-    fn parser_shadow_comparison_reports_equivalence_and_divergence() {
-        let primary = ParserProductSummary::new("primary", 10, 2, 0, 8);
-        let equivalent = compare_parser_products(
-            primary.clone(),
-            ParserProductSummary::new("oracle", 10, 2, 0, 8),
-        );
-        assert_eq!(equivalent.status, ParserShadowStatus::Equivalent);
-        assert_eq!(equivalent.divergences, Vec::new());
-
-        let diverged =
-            compare_parser_products(primary, ParserProductSummary::new("oracle", 9, 2, 1, 8));
-        assert_eq!(diverged.status, ParserShadowStatus::Diverged);
-        assert_eq!(
-            diverged
-                .divergences
-                .iter()
-                .map(|divergence| divergence.field.as_str())
-                .collect::<Vec<_>>(),
-            Vec::from(["normalized-node-count", "diagnostic-count"])
-        );
     }
 }

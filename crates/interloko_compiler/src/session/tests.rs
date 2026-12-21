@@ -254,10 +254,6 @@ fn environment_affordance_names_are_stable() {
         ),
         (EnvironmentAffordance::ShowParseTrace, "show-parse-trace"),
         (
-            EnvironmentAffordance::ShowParserShadow,
-            "show-parser-shadow",
-        ),
-        (
             EnvironmentAffordance::ShowGrammarRegistry,
             "show-grammar-registry",
         ),
@@ -959,10 +955,11 @@ fn session_collects_stages_artifacts_and_runtime() {
     assert!(parse_trace.contains("rule provenance:"));
     assert!(parse_trace.contains("rule applications:"));
     assert!(parse_trace.contains("rule-name=function-definition"));
-    let shadow = artifacts.dump_parser_shadow_report();
-    assert!(shadow.contains("parser shadow status=oracle-unavailable"));
-    assert!(shadow.contains("implementation source-authored-base-loko-grammar"));
-    assert!(shadow.contains("top-level-signature class-definition,generic-definition,method-definition,function-definition"));
+    assert!(parse_trace.contains(&format!(
+        "cst-nodes={}",
+        artifacts.grammar_parse.frontend_parse.cst_node_count
+    )));
+    assert!(parse_trace.contains("top-level-signature class-definition,generic-definition,method-definition,function-definition"));
     assert!(
         artifacts
             .explain_grammar_rule("grammar-rule:base-loko/function-definition")

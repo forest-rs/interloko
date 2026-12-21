@@ -119,7 +119,6 @@ show-activations      source activations for an environment or grammar
 show-grammar-stack    active stack for the compile
 show-parse-trace      full parse provenance
 show-expression       structured expression for a direct grammar rule
-show-parser-shadow    primary/oracle parser shadow report
 ```
 
 Follow the active environment's grammar stack to inspect direct and
@@ -442,25 +441,13 @@ edits look like grammar edits.
 diagnostic prose. Presentation tools remain responsible for turning diagnostic
 codes and structured args into user-facing text.
 
-`show-parser-shadow` is now a parser-summary surface kept for continuity with
-the self-hosting work. The Rust recursive-descent oracle has been removed, so it
-reports the source-authored base-Loko grammar parser product without an oracle
-comparison.
-
-Example output:
-
-```text
-parser shadow status=oracle-unavailable
-primary:
-  implementation source-authored-base-loko-grammar
-  normalized-nodes 5
-  top-level-nodes 4
-  top-level-signature class-definition,generic-definition,method-definition,function-definition
-```
-
-If another oracle is introduced later, the report can again switch to
-`equivalent` or `diverged` and list normalized-node, top-level-count,
-top-level-signature, diagnostic, or rule-application differences.
+Use `show-parse-trace` in place of `show-parser-shadow`. The trace includes
+the ordered top-level signature, actual CST node count, diagnostics and rule
+applications. For Rust callers, replace `dump_parser_shadow_report()` with
+`dump_parse_trace()`. Read `GrammarParseReport::top_level_rules()` and
+`frontend_parse.cst_node_count` directly to inspect the syntax. The former
+`ParserProductSummary` and `ParserShadowReport` comparison APIs have been
+removed along with the second parser.
 
 For staged regions, `show-parse-trace` and EOP records show the adapter name,
 parser driver, oracle/fallback status, activation directive span, source span,
@@ -524,7 +511,6 @@ Later slices may add:
 
 - user-authored grammar declarations loaded from ordinary source files;
 - structural semantic actions that emit forms or grammar deltas;
-- wider base-Loko shadow grammar coverage beyond the current top-level subset;
 - a complete structural frontend expression model for the full Loko expression
   language;
 - macro hygiene and name-introduction rules;
