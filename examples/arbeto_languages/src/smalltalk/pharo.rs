@@ -46,21 +46,9 @@ fn pharo_methods_keep_file_coordinates() {
     ] {
         let file = fetch(package, class);
         let mut count = 0;
-        // These fixtures put the receiver at column one and the closing
-        // bracket on a line of its own. This is not a general Tonel reader.
-        for (line_start, _) in file.match_indices(class) {
-            if line_start > 0 && file.as_bytes()[line_start - 1] != b'\n' {
-                continue;
-            }
-            let rest = &file[line_start + class.len()..];
-            let Some(region) = rest
-                .strip_prefix(" >> ")
-                .or_else(|| rest.strip_prefix(" class >> "))
-            else {
-                continue;
-            };
-            let start = file.len() - region.len();
-            let end = start + region.find("\n]\n").expect("method terminator") + 2;
+        let spans = method_spans(&file, class);
+        check_edit(&editing, &file, class, &spans);
+        for Span { start, end } in spans {
             let input = &file[start..end];
             let syntax = parser
                 .parse("in-file", input, start)
@@ -154,4 +142,57 @@ fn pharo_methods_keep_file_coordinates() {
     }
     println!("{nodes} nodes, {messages} declarations and sends, {parts} selector parts");
     assert_eq!((messages, parts), (806 + 4308, 6275));
+}
+
+fn method_spans(file: &str, class: &str) -> Vec<Span> {
+    let mut spans = Vec::new();
+    // These fixtures put the receiver at column one and the closing
+    // bracket on a line of its own. This is not a general Tonel reader.
+    for (line_start, _) in file.match_indices(class) {
+        if line_start > 0 && file.as_bytes()[line_start - 1] != b'\n' {
+            continue;
+        }
+        let rest = &file[line_start + class.len()..];
+        let Some(region) = rest
+            .strip_prefix(" >> ")
+            .or_else(|| rest.strip_prefix(" class >> "))
+        else {
+            continue;
+        };
+        let start = file.len() - region.len();
+        let end = start + region.find("\n]\n").expect("method terminator") + 2;
+        spans.push(Span::new(start, end));
+    }
+    spans
+}
+
+// A malformed method remains inside its Tonel frame. Its neighbors can
+// move without invalidating the syntax or losing their selector spans.
+fn check_edit(grammar: &arbeto::Grammar<'static>, file: &str, class: &str, spans: &[Span]) {
+    let mut doc = arbeto::Document::recovering(grammar.parser(), "in-file");
+    doc.update(0, file, spans).unwrap();
+    let middle = spans.len() / 2;
+    let mut edited = file.to_owned();
+    edited.insert_str(spans[middle].start, ") λ ");
+    let mut parser = grammar.parser();
+    for (source, damaged) in [(edited.as_str(), true), (file, false)] {
+        let current = method_spans(source, class);
+        let change = doc.update(doc.revision(), source, &current).unwrap();
+        assert_eq!(change.parsed, middle..middle + 1);
+        assert_eq!(doc.regions()[middle].errors.is_empty(), !damaged);
+        for (region, span) in doc.regions().iter().zip(current) {
+            let text = &source[span.start..span.end];
+            let fresh = parser.parse_recovering("in-file", text, span.start);
+            assert_eq!(region.root(), fresh.root());
+            assert_eq!(region.errors, fresh.errors);
+            assert_eq!(region.recovery, fresh.recovery);
+        }
+    }
+}
+
+#[test]
+fn changing_a_method_relocates_the_next_method() {
+    let grammar = crate::compile(GRAMMAR, &[TONEL, super::EDITING]);
+    let file = "Leaf >> first [ ^ 1\n]\nLeaf >> second [ ^ 2\n]\nLeaf >> third [ ^ 3\n]\n";
+    check_edit(&grammar, file, "Leaf", &method_spans(file, "Leaf"));
 }
