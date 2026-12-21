@@ -2,7 +2,7 @@
 //!
 //! This module owns [`ExpectedFragment`], [`ParseError`],
 //! [`GrammarSourceDiagnosticCode`], [`GrammarSourceDiagnostic`], and
-//! [`GrammarInheritanceError`].
+//! [`GrammarError`].
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -84,6 +84,8 @@ pub struct ParseError<'g> {
 pub enum GrammarSourceDiagnosticCode {
     /// A non-empty line did not begin with `rule `, `grammar`, `end`, or `//`.
     MissingRuleKeyword,
+    /// A grammar header is malformed, repeated or follows a rule.
+    InvalidHeader,
     /// A `rule` line had no `=` separating the name from the body.
     MissingEquals,
     /// A `rule` line had an empty name (for example `rule  = body`).
@@ -126,6 +128,7 @@ impl GrammarSourceDiagnosticCode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::MissingRuleKeyword => "missing-rule-keyword",
+            Self::InvalidHeader => "invalid-header",
             Self::MissingEquals => "missing-equals",
             Self::EmptyName => "empty-name",
             Self::EmptyBody => "empty-body",
@@ -150,6 +153,9 @@ impl GrammarSourceDiagnosticCode {
     #[must_use]
     pub const fn message(self) -> &'static str {
         match self {
+            Self::InvalidHeader => {
+                "expected one leading `grammar NAME` or `grammar NAME extends PARENT`"
+            }
             Self::MissingRuleKeyword => "line must begin with `rule`, `grammar`, `end`, or `//`",
             Self::MissingEquals => "rule is missing `=`, `:=`, `+=`, or `-=` between name and body",
             Self::EmptyName => "rule name must not be empty",
@@ -184,7 +190,7 @@ impl fmt::Display for GrammarSourceDiagnosticCode {
     }
 }
 
-/// Structural diagnostic produced by [`parse_grammar_source_with_diagnostics`](crate::parse_grammar_source_with_diagnostics).
+/// Structural diagnostic produced by [`parse_grammar_source`](crate::parse_grammar_source).
 ///
 /// Each diagnostic carries the span of the offending grammar-source line and a
 /// stable [`GrammarSourceDiagnosticCode`]. Use the accessors rather than the
@@ -232,20 +238,10 @@ impl fmt::Display for GrammarSourceDiagnostic {
     }
 }
 
-/// Error produced while resolving a grammar inheritance stack.
-///
-/// Returned by [`Grammar::compose`](crate::Grammar::compose),
-/// [`Grammar::push_layer`](crate::Grammar::push_layer),
-/// [`Grammar::resolve_stack`](crate::Grammar::resolve_stack)
-/// and [`Grammar::resolve_target`](crate::Grammar::resolve_target)
-/// when a set of [`ParsedGrammarSource`](crate::ParsedGrammarSource) entries cannot
-/// be linked into a valid inheritance hierarchy.
-///
-/// Marked `#[non_exhaustive]` so future kernel commits can add inheritance
-/// error variants without forcing a breaking change.
+/// Failure to compile a [`crate::Grammar`] or compose its layers.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
-pub enum GrammarInheritanceError<'g> {
+pub enum GrammarError<'g> {
     /// A grammar entry in the stack did not declare a `grammar <name>` header.
     MissingGrammarName {
         /// Zero-based index of the unnamed grammar in the input slice.
@@ -272,8 +268,8 @@ pub enum GrammarInheritanceError<'g> {
     /// A grammar failed source parsing or cross-grammar validation (for
     /// example parametric arity mismatches or `UnknownSuperRule`).
     ValidationFailed {
-        /// Name of the grammar that produced the diagnostics.
-        grammar: &'g str,
+        /// Declared name, or `None` for a headerless grammar.
+        grammar: Option<&'g str>,
         /// Structural diagnostics reported for that grammar.
         diagnostics: Vec<GrammarSourceDiagnostic>,
     },
@@ -284,7 +280,7 @@ pub enum GrammarInheritanceError<'g> {
     },
 }
 
-impl fmt::Display for GrammarInheritanceError<'_> {
+impl fmt::Display for GrammarError<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingGrammarName { index } => {
@@ -319,9 +315,13 @@ impl fmt::Display for GrammarInheritanceError<'_> {
                 grammar,
                 diagnostics,
             } => {
+                formatter.write_str("grammar")?;
+                if let Some(name) = grammar {
+                    write!(formatter, " `{name}`")?;
+                }
                 write!(
                     formatter,
-                    "grammar `{grammar}` failed validation with {} diagnostic(s)",
+                    " failed validation with {} diagnostic(s)",
                     diagnostics.len()
                 )
             }

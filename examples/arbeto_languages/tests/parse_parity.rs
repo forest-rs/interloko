@@ -1,11 +1,11 @@
 //! Compare public parse results without depending on arena IDs or work counters.
 
-use arbeto::{Grammar, Span, SyntaxEvent, SyntaxKind, SyntaxNode, parse_grammar_source_full};
+use arbeto::{Grammar, Span, SyntaxEvent, SyntaxKind, SyntaxNode, parse_grammar_source};
 
 fn grammar(base: &'static str, layers: &[&'static str]) -> Grammar<'static> {
     Grammar::compose(
-        parse_grammar_source_full(base),
-        layers.iter().copied().map(parse_grammar_source_full),
+        parse_grammar_source(base),
+        layers.iter().copied().map(parse_grammar_source),
     )
     .unwrap()
 }
@@ -146,8 +146,7 @@ fn missing_terminator_preserves_the_following_clause() {
 
 #[test]
 fn smalltalk_cascade_edits_agree_with_a_fresh_parser() {
-    let rules = arbeto::parse_grammar_source(include_str!("../smalltalk.arbeto"));
-    let g = Grammar::compile(rules);
+    let g = Grammar::compile(include_str!("../smalltalk.arbeto")).unwrap();
     let source = r#"build ^ List new add: "π" x; yourself"#;
     let mut parser = g.parser();
     let mut compare = |input: &str| {

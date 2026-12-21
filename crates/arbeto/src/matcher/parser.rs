@@ -13,12 +13,12 @@ use crate::{Grammar, ParseError, ParseMetrics};
 /// subsequent calls, even when parsing different inputs or root rules.
 ///
 /// ```
-/// use arbeto::{Grammar, Span, parse_grammar_source};
+/// use arbeto::{Grammar, Span};
 ///
-/// let grammar = Grammar::compile(parse_grammar_source(
+/// let grammar = Grammar::compile(
 ///     "rule name token = [a-z]+
 ///      rule number token = [0-9]+",
-/// ));
+/// ).unwrap();
 /// let mut parser = grammar.parser();
 /// let name = parser.parse("name", "one", 5).unwrap();
 /// assert!(parser.parse("number", "?", 9).is_err());
@@ -81,11 +81,11 @@ impl<'a, 'g> Parser<'a, 'g> {
     /// before relying on a complete match. Both APIs preserve damaged input.
     ///
     /// ```
-    /// use arbeto::{Grammar, Span, parse_grammar_source};
+    /// use arbeto::{Grammar, Span};
     ///
-    /// let grammar = Grammar::compile(parse_grammar_source(
+    /// let grammar = Grammar::compile(
     ///     "rule name token = [a-z]+",
-    /// ));
+    /// ).unwrap();
     /// let tree = grammar.parser().inspect("name", "oak ", 5);
     /// assert!(tree.errors.is_empty());
     /// let name = tree.root().children().next().unwrap().element();
@@ -189,11 +189,10 @@ impl<'a, 'g> Parser<'a, 'g> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parse_grammar_source;
 
     #[test]
     fn releasing_capacity_preserves_results_and_allows_further_parses() {
-        let grammar = Grammar::compile(parse_grammar_source("rule item = [a-z]+"));
+        let grammar = Grammar::compile("rule item = [a-z]+").unwrap();
         let mut parser = grammar.parser();
         let first = parser.inspect("item", "first", 0);
         assert!(parser.storage.arena.nodes.capacity() > 0);

@@ -14,8 +14,8 @@ mod tests;
 mod tree;
 
 pub use error::{
-    ExpectedFragment, GrammarInheritanceError, GrammarSourceDiagnostic,
-    GrammarSourceDiagnosticCode, ParseError,
+    ExpectedFragment, GrammarError, GrammarSourceDiagnostic, GrammarSourceDiagnosticCode,
+    ParseError,
 };
 pub use expr::{
     GrammarAction, GrammarActionArg, GrammarActionTerm, RuleExpression, TransformOutput,
@@ -29,8 +29,7 @@ pub use grammar::{
 pub use matcher::{Parse, Parser, SyntaxElement, SyntaxEvent, SyntaxNode, SyntaxTree};
 pub use source::{
     GrammarSourceHeader, ParsedGrammarSource, parse_grammar_action,
-    parse_grammar_action_with_bindings, parse_grammar_source, parse_grammar_source_full,
-    parse_grammar_source_with_diagnostics, parse_rule_expression,
+    parse_grammar_action_with_bindings, parse_grammar_source, parse_rule_expression,
 };
 pub use tree::{ParseMetrics, SyntaxKind, SyntaxKindLabel, SyntaxRole};
 

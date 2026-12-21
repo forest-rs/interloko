@@ -3,7 +3,7 @@
 use std::io::{self, Read};
 use std::{env, fs, process::ExitCode};
 
-use arbeto::{Grammar, Parse, parse_grammar_source_full};
+use arbeto::{Grammar, Parse, parse_grammar_source};
 
 mod smalltalk;
 mod turtle;
@@ -102,8 +102,8 @@ fn main() -> ExitCode {
 
 fn compile(base: &'static str, layers: &[&'static str]) -> Grammar<'static> {
     Grammar::compose(
-        parse_grammar_source_full(base),
-        layers.iter().copied().map(parse_grammar_source_full),
+        parse_grammar_source(base),
+        layers.iter().copied().map(parse_grammar_source),
     )
     .expect("bundled grammar must be valid")
 }

@@ -617,12 +617,12 @@ fn grammar_action_value_source_data(value: &GrammarActionValue) -> SourceData {
 
 #[test]
 fn composed_actions_use_the_matching_declaration() {
-    use arbeto::parse_grammar_source_full;
+    use arbeto::parse_grammar_source;
     let grammar = Grammar::compose(
-        parse_grammar_source_full(
+        parse_grammar_source(
             "grammar expressions\nrule atom = value:[0-9] => emit-integer(value: value)",
         ),
-        [parse_grammar_source_full(
+        [parse_grammar_source(
             "grammar variables\nrule atom += ident:[a-z] => emit-name(name: ident)",
         )],
     )

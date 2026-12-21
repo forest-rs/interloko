@@ -27,15 +27,14 @@ use core::fmt;
 use core::num::NonZeroU32;
 
 use crate::Span;
-use crate::error::{GrammarInheritanceError, GrammarSourceDiagnostic, GrammarSourceDiagnosticCode};
+use crate::error::{GrammarError, GrammarSourceDiagnostic, GrammarSourceDiagnosticCode};
 use crate::expr::{GrammarAction, RuleExpression};
 use crate::source::{GrammarSourceHeader, ParsedGrammarSource};
 
 /// Conventional rule name used for grammar-authored trivia skipping.
 ///
 /// When a grammar defines a rule named `trivia` (for example
-/// `rule trivia raw = [\s] | hash-comment`), [`Grammar::compile`] and
-/// the slice-taking matching entry points automatically select
+/// `rule trivia raw = [\s] | hash-comment`), [`Grammar::compile`] automatically selects
 /// [`TriviaPolicy::Rule("trivia")`](TriviaPolicy::Rule) unless the caller
 /// overrides the policy explicitly via [`Grammar::with_trivia_policy`].
 pub const TRIVIA_RULE_NAME: &str = "trivia";
@@ -178,9 +177,7 @@ pub enum RuleDefinitionKind {
     Define,
     /// Explicit override of an ancestor rule (`rule name := body`).
     ///
-    /// Replaces the ancestor rule of the same name and fails
-    /// [`Grammar::validate_inheritance`] when no ancestor defines that
-    /// rule.
+    /// Requires an ancestor rule of the same name.
     Override,
     /// Explicit extension of an ancestor rule (`rule name += body`).
     ///
@@ -334,10 +331,8 @@ pub struct NamedAlternative<'a, 'g> {
 
 /// A rule parsed from grammar source.
 ///
-/// [`parse_grammar_source`](crate::parse_grammar_source) returns a list of these. Pass that list to
-/// [`Grammar::compile`] before matching input. Callers may
-/// adjust policy fields, such as [`SourceAuthoredRule::excluded_text`], before
-/// interpreting.
+/// Adjust policy fields such as [`SourceAuthoredRule::excluded_text`]
+/// on [`ParsedGrammarSource::rules`] before [`Grammar::from_source`].
 ///
 /// Marked `#[non_exhaustive]` so future kernel commits can add per-rule
 /// policy fields (such as trivia mode) without forcing a breaking change.
@@ -469,9 +464,8 @@ impl<'g> SourceAuthoredRule<'g> {
 
 /// A grammar with a precomputed name index for fast rule lookup.
 ///
-/// [`Grammar::compile`] takes a list of rules (typically from
-/// [`parse_grammar_source`](crate::parse_grammar_source)) and builds a sorted index alongside them. The
-/// parser uses that index for O(log n) name lookup. Each declaration gets a dense ID for
+/// [`Grammar::compile`] validates source and builds a sorted name index
+/// for O(log n) lookup. Each declaration gets a dense ID for
 /// memoization. Plain choices and sequences like `term (op term)*` can
 /// call rule slots directly. Inherited calls see the current implementation
 /// of each slot.
@@ -623,24 +617,37 @@ fn default_trivia_policy_for_rules<'g>(rules: &[SourceAuthoredRule<'g>]) -> Triv
 }
 
 impl<'g> Grammar<'g> {
-    /// Builds a compiled grammar from a rule list.
+    /// Compile a standalone grammar, with or without a `grammar NAME` header.
     ///
-    /// When `rules` includes a rule named [`TRIVIA_RULE_NAME`] (`"trivia"`),
-    /// the compiled grammar automatically selects
-    /// [`TriviaPolicy::Rule(TRIVIA_RULE_NAME)`](TriviaPolicy::Rule); otherwise
-    /// it uses [`TriviaPolicy::Default`]. Call [`Self::with_trivia_policy`] to
-    /// override that selection explicitly.
-    #[must_use]
-    pub fn compile(rules: Vec<SourceAuthoredRule<'g>>) -> Self {
-        Self::compile_inner(GrammarSourceHeader::default(), Declarations::Owned(rules))
+    /// Checks syntax, rule references, parameters and inheritance. Use
+    /// [`Self::compose`] for sources with parents. A `trivia` declaration
+    /// selects [`TriviaPolicy::Rule`] automatically.
+    pub fn compile(source: &'g str) -> Result<Self, GrammarError<'g>> {
+        Self::from_source(crate::parse_grammar_source(source))
     }
 
-    /// Builds a named compiled grammar from a rule list.
-    ///
-    /// Equivalent to [`Self::compile`] followed by [`Self::with_name`].
-    #[must_use]
-    pub fn compile_named(name: &'g str, rules: Vec<SourceAuthoredRule<'g>>) -> Self {
-        Self::compile(rules).with_name(name)
+    /// Compile parsed or programmatically constructed declarations.
+    /// Pass a reference to share them, or move them into the grammar.
+    pub fn from_source(
+        source: impl Into<Cow<'g, ParsedGrammarSource<'g>>>,
+    ) -> Result<Self, GrammarError<'g>> {
+        let source = source.into();
+        if source.header != GrammarSourceHeader::default() {
+            Self::check_header(&source, None)?;
+        }
+        Self::compile_base(source)
+    }
+
+    fn compile_base(source: Cow<'g, ParsedGrammarSource<'g>>) -> Result<Self, GrammarError<'g>> {
+        Self::check_source(&source)?;
+        let grammar = Self::compile_inner(source.header, layer_rules(source));
+        grammar.validate_layer()?;
+        Ok(grammar)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unchecked(rules: Vec<SourceAuthoredRule<'g>>) -> Self {
+        Self::compile_inner(GrammarSourceHeader::default(), Declarations::Owned(rules))
     }
 
     fn compile_inner(header: GrammarSourceHeader<'g>, rules: Declarations<'g>) -> Self {
@@ -668,48 +675,11 @@ impl<'g> Grammar<'g> {
         grammar
     }
 
-    /// Builds a compiled grammar that inherits from `parent`.
-    ///
-    /// Child rules take precedence over parent rules with the same name
-    /// (override). Effective rules are ordered base-first: parent rules keep
-    /// their order (with overrides replacing them in-place), followed by newly
-    /// introduced child rules in declaration order. Extensions (`+=`)
-    /// prepend alternatives to the inherited choice in source order.
-    ///
-    /// Trivia policy inheritance: when `rules` directly declares a rule named
-    /// [`TRIVIA_RULE_NAME`] (`"trivia"`), the compiled child selects
-    /// [`TriviaPolicy::Rule(TRIVIA_RULE_NAME)`](TriviaPolicy::Rule); otherwise
-    /// it inherits `parent`'s [`TriviaPolicy`]. Call
-    /// [`Self::with_trivia_policy`] to override the policy explicitly.
-    ///
-    /// This entry point is infallible: it does not check whether the
-    /// merged grammar is structurally valid (for example whether every
-    /// [`RuleExpression::Apply`] supplies the right number of
-    /// arguments or whether every `:=` / `+=` / `-=` rule targets an existing
-    /// ancestor rule). Use [`try_compile_with_parent`], [`resolve_stack`],
-    /// or [`validate`] when strict compile-time validation is required.
-    ///
-    /// [`try_compile_with_parent`]: Grammar::try_compile_with_parent
-    /// [`resolve_stack`]: Grammar::resolve_stack
-    /// [`validate`]: Grammar::validate
-    #[must_use]
-    pub fn compile_with_parent(rules: Vec<SourceAuthoredRule<'g>>, parent: &Grammar<'g>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn unchecked_child(rules: Vec<SourceAuthoredRule<'g>>, parent: &Self) -> Self {
         let mut grammar = parent.clone();
         grammar.push_rules(GrammarSourceHeader::default(), Declarations::Owned(rules));
         grammar
-    }
-
-    /// Builds a named compiled grammar that inherits from `parent`.
-    ///
-    /// Equivalent to [`Self::compile_with_parent`] followed by
-    /// [`Self::with_name`].
-    #[must_use]
-    pub fn compile_named_with_parent(
-        name: &'g str,
-        rules: Vec<SourceAuthoredRule<'g>>,
-        parent: &Grammar<'g>,
-    ) -> Self {
-        Self::compile_with_parent(rules, parent).with_name(name)
     }
 
     fn push_rules(&mut self, header: GrammarSourceHeader<'g>, rules: Declarations<'g>) {
@@ -776,30 +746,6 @@ impl<'g> Grammar<'g> {
         self.program = Program::compile(self);
     }
 
-    /// Strict variant of [`compile_with_parent`] that runs [`validate`] on the
-    /// merged grammar and returns any diagnostics as `Err`.
-    ///
-    /// Validates rule references, cross-grammar parametric arity
-    /// ([`validate_parametric_arity`]) and explicit `:=` / `+=` / `-=` override/edit
-    /// targets ([`validate_inheritance`]).
-    ///
-    /// [`compile_with_parent`]: Grammar::compile_with_parent
-    /// [`validate`]: Grammar::validate
-    /// [`validate_parametric_arity`]: Grammar::validate_parametric_arity
-    /// [`validate_inheritance`]: Grammar::validate_inheritance
-    pub fn try_compile_with_parent(
-        rules: Vec<SourceAuthoredRule<'g>>,
-        parent: &Grammar<'g>,
-    ) -> Result<Self, Vec<GrammarSourceDiagnostic>> {
-        let compiled = Self::compile_with_parent(rules, parent);
-        let diagnostics = compiled.validate();
-        if diagnostics.is_empty() {
-            Ok(compiled)
-        } else {
-            Err(diagnostics)
-        }
-    }
-
     /// Composes named grammar sources in host order, from weakest to strongest.
     ///
     /// Each layer is checked against the result so far. An optional `extends`
@@ -817,14 +763,13 @@ impl<'g> Grammar<'g> {
     pub fn compose<S>(
         base: S,
         layers: impl IntoIterator<Item = S>,
-    ) -> Result<Self, GrammarInheritanceError<'g>>
+    ) -> Result<Self, GrammarError<'g>>
     where
         S: Into<Cow<'g, ParsedGrammarSource<'g>>>,
     {
         let base = base.into();
-        let name = Self::layer_name(&base, None)?;
-        let mut grammar = Self::compile_inner(base.header, layer_rules(base));
-        grammar.validate_layer(name)?;
+        Self::check_header(&base, None)?;
+        let mut grammar = Self::compile_base(base)?;
         for source in layers {
             grammar.push_layer(source)?;
         }
@@ -840,11 +785,12 @@ impl<'g> Grammar<'g> {
     pub fn push_layer(
         &mut self,
         source: impl Into<Cow<'g, ParsedGrammarSource<'g>>>,
-    ) -> Result<(), GrammarInheritanceError<'g>> {
+    ) -> Result<(), GrammarError<'g>> {
         let source = source.into();
-        let name = Self::layer_name(&source, Some(self))?;
+        Self::check_header(&source, Some(self))?;
+        Self::check_source(&source)?;
         self.push_rules(source.header, layer_rules(source));
-        if let Err(error) = self.validate_layer(name) {
+        if let Err(error) = self.validate_layer() {
             self.pop_layer();
             return Err(error);
         }
@@ -861,47 +807,51 @@ impl<'g> Grammar<'g> {
         true
     }
 
-    fn layer_name(
+    fn check_header(
         source: &ParsedGrammarSource<'g>,
         previous: Option<&Self>,
-    ) -> Result<&'g str, GrammarInheritanceError<'g>> {
+    ) -> Result<(), GrammarError<'g>> {
         let ancestors = core::iter::successors(previous, |layer| layer.parent());
         let Some(name) = source.header.name else {
-            return Err(GrammarInheritanceError::MissingGrammarName {
+            return Err(GrammarError::MissingGrammarName {
                 index: ancestors.count(),
             });
         };
         let mut required = source.header.extends;
         for layer in ancestors {
             if layer.name() == Some(name) {
-                return Err(GrammarInheritanceError::DuplicateGrammarName { name });
+                return Err(GrammarError::DuplicateGrammarName { name });
             }
             if layer.name() == required {
                 required = None;
             }
         }
         if let Some(parent) = required {
-            return Err(GrammarInheritanceError::MissingParent {
+            return Err(GrammarError::MissingParent {
                 grammar: name,
                 parent,
             });
         }
+        Ok(())
+    }
+
+    fn check_source(source: &ParsedGrammarSource<'g>) -> Result<(), GrammarError<'g>> {
         if !source.diagnostics.is_empty() {
-            return Err(GrammarInheritanceError::ValidationFailed {
-                grammar: name,
+            return Err(GrammarError::ValidationFailed {
+                grammar: source.header.name,
                 diagnostics: source.diagnostics.clone(),
             });
         }
-        Ok(name)
+        Ok(())
     }
 
-    fn validate_layer(&self, name: &'g str) -> Result<(), GrammarInheritanceError<'g>> {
+    fn validate_layer(&self) -> Result<(), GrammarError<'g>> {
         let diagnostics = self.validate();
         if diagnostics.is_empty() {
             Ok(())
         } else {
-            Err(GrammarInheritanceError::ValidationFailed {
-                grammar: name,
+            Err(GrammarError::ValidationFailed {
+                grammar: self.name(),
                 diagnostics,
             })
         }
@@ -917,14 +867,14 @@ impl<'g> Grammar<'g> {
     /// `sources`.
     pub fn resolve_stack(
         sources: &[ParsedGrammarSource<'g>],
-    ) -> Result<Vec<Self>, GrammarInheritanceError<'g>> {
+    ) -> Result<Vec<Self>, GrammarError<'g>> {
         let mut names = Vec::with_capacity(sources.len());
         for (index, source) in sources.iter().enumerate() {
             let Some(name) = source.header.name else {
-                return Err(GrammarInheritanceError::MissingGrammarName { index });
+                return Err(GrammarError::MissingGrammarName { index });
             };
             if names.contains(&name) {
-                return Err(GrammarInheritanceError::DuplicateGrammarName { name });
+                return Err(GrammarError::DuplicateGrammarName { name });
             }
             names.push(name);
         }
@@ -935,7 +885,7 @@ impl<'g> Grammar<'g> {
                 let Some(parent_index) =
                     names.iter().position(|candidate| *candidate == parent_name)
                 else {
-                    return Err(GrammarInheritanceError::MissingParent {
+                    return Err(GrammarError::MissingParent {
                         grammar: names[index],
                         parent: parent_name,
                     });
@@ -964,7 +914,7 @@ impl<'g> Grammar<'g> {
                     let mut chain: Vec<&'g str> =
                         stack[cycle_start..].iter().map(|&idx| names[idx]).collect();
                     chain.push(names[node]);
-                    return Err(GrammarInheritanceError::InheritanceCycle { chain });
+                    return Err(GrammarError::InheritanceCycle { chain });
                 }
                 if state[node] == 2 {
                     break;
@@ -978,18 +928,13 @@ impl<'g> Grammar<'g> {
             }
         }
 
-        for (index, source) in sources.iter().enumerate() {
-            if !source.diagnostics.is_empty() {
-                return Err(GrammarInheritanceError::ValidationFailed {
-                    grammar: names[index],
-                    diagnostics: source.diagnostics.clone(),
-                });
-            }
+        for source in sources {
+            Self::check_source(source)?;
         }
 
         let mut compiled: Vec<Option<Self>> = vec![None; sources.len()];
         for index in 0..sources.len() {
-            compile_stack_entry(index, sources, &names, &parent_indices, &mut compiled)?;
+            compile_stack_entry(index, sources, &parent_indices, &mut compiled)?;
         }
 
         Ok(compiled
@@ -1001,24 +946,22 @@ impl<'g> Grammar<'g> {
     /// Resolves `sources` via [`Self::resolve_stack`] and returns the compiled
     /// grammar named `target`.
     ///
-    /// Returns [`GrammarInheritanceError::UnknownGrammar`] if `target` is not
+    /// Returns [`GrammarError::UnknownGrammar`] if `target` is not
     /// present in `sources`.
     pub fn resolve_target(
         sources: &[ParsedGrammarSource<'g>],
         target: &'g str,
-    ) -> Result<Self, GrammarInheritanceError<'g>> {
+    ) -> Result<Self, GrammarError<'g>> {
         let resolved = Self::resolve_stack(sources)?;
         resolved
             .into_iter()
             .find(|grammar| grammar.name() == Some(target))
-            .ok_or(GrammarInheritanceError::UnknownGrammar { name: target })
+            .ok_or(GrammarError::UnknownGrammar { name: target })
     }
 
     /// Returns this layer's name and declared `extends` dependency.
     ///
     /// In host order the required layer can be further back than [`Self::parent`].
-    /// Building from a rule list supplies no `extends` clause, even when a
-    /// parent is passed to [`Self::compile_with_parent`].
     #[must_use]
     pub const fn header(&self) -> GrammarSourceHeader<'g> {
         self.header
@@ -1028,13 +971,6 @@ impl<'g> Grammar<'g> {
     #[must_use]
     pub const fn name(&self) -> Option<&'g str> {
         self.header.name
-    }
-
-    /// Returns this compiled grammar with a declared name attached.
-    #[must_use]
-    pub const fn with_name(mut self, name: &'g str) -> Self {
-        self.header.name = Some(name);
-        self
     }
 
     /// Returns the previous composition state, which supplies `super`.
@@ -1293,7 +1229,7 @@ impl<'g> Grammar<'g> {
     /// Subtraction requires existing labels and a nonempty result.
     /// A declaration using `=` must introduce a new name.
     #[must_use]
-    pub fn validate_inheritance(&self) -> Vec<GrammarSourceDiagnostic> {
+    fn validate_inheritance(&self) -> Vec<GrammarSourceDiagnostic> {
         let mut diagnostics = Vec::new();
         for rule in self.direct_rules() {
             let labels = self.named_alternatives(rule.name);
@@ -1334,63 +1270,59 @@ impl<'g> Grammar<'g> {
     /// Every name must exist where the call was authored. Overrides preserve
     /// arity, and formal parameters shadow rule names.
     #[must_use]
-    pub fn validate(&self) -> Vec<GrammarSourceDiagnostic> {
+    pub(crate) fn validate(&self) -> Vec<GrammarSourceDiagnostic> {
         let mut diagnostics = self.validate_inheritance();
-        self.check_rules(true, &mut diagnostics);
-        diagnostics
-    }
-
-    /// Checks the argument counts of calls to known rules, including bare
-    /// references to parametric rules. Use [`Self::validate`] to also diagnose
-    /// missing targets after grammar composition.
-    #[must_use]
-    pub fn validate_parametric_arity(&self) -> Vec<GrammarSourceDiagnostic> {
-        let mut diagnostics = Vec::new();
-        self.check_rules(false, &mut diagnostics);
-        diagnostics
-    }
-
-    fn check_rules(&self, require_resolved: bool, diagnostics: &mut Vec<GrammarSourceDiagnostic>) {
+        for pair in self.sorted_indices.windows(2) {
+            let current = self.slots[pair[1].1];
+            if current.name == self.slots[pair[0].1].name {
+                diagnostics.push(GrammarSourceDiagnostic::new(
+                    self.ancestor(current.depth).unwrap().direct[current.index].source_span,
+                    GrammarSourceDiagnosticCode::DuplicateName,
+                ));
+            }
+        }
         for &slot in &self.slots {
             let (rule, owner) = self.resolve_slot(slot);
             let origins = owner.origins(rule.name);
             if origins.is_empty() {
                 if rule.definition_kind != RuleDefinitionKind::Subtract {
-                    owner.check_expression(&rule.expression, rule, require_resolved, diagnostics);
+                    owner.check_expression(&rule.expression, rule, &mut diagnostics);
                 }
                 continue;
             }
             for (branch, origin) in rule.expression.alternatives().iter().zip(origins) {
                 let scope = owner.ancestor(origin.depth).expect("branch owner");
                 let source = scope.direct_rule(rule.name).expect("branch source");
-                scope.check_expression(branch, source, require_resolved, diagnostics);
+                scope.check_expression(branch, source, &mut diagnostics);
             }
         }
+        diagnostics
     }
 }
 
 fn compile_stack_entry<'g>(
     index: usize,
     sources: &[ParsedGrammarSource<'g>],
-    names: &[&'g str],
     parent_indices: &[Option<usize>],
     compiled: &mut [Option<Grammar<'g>>],
-) -> Result<(), GrammarInheritanceError<'g>> {
+) -> Result<(), GrammarError<'g>> {
     if compiled[index].is_some() {
         return Ok(());
     }
-    let rules = sources[index].rules.clone();
-    let mut grammar = if let Some(parent_index) = parent_indices[index] {
-        compile_stack_entry(parent_index, sources, names, parent_indices, compiled)?;
-        let parent = compiled[parent_index]
+    let source = &sources[index];
+    let rules = Declarations::Owned(source.rules.clone());
+    let grammar = if let Some(parent_index) = parent_indices[index] {
+        compile_stack_entry(parent_index, sources, parent_indices, compiled)?;
+        let mut grammar = compiled[parent_index]
             .as_ref()
-            .expect("parent was compiled first");
-        Grammar::compile_with_parent(rules, parent)
+            .expect("parent was compiled first")
+            .clone();
+        grammar.push_rules(source.header, rules);
+        grammar
     } else {
-        Grammar::compile(rules)
+        Grammar::compile_inner(source.header, rules)
     };
-    grammar.header = sources[index].header;
-    grammar.validate_layer(names[index])?;
+    grammar.validate_layer()?;
     compiled[index] = Some(grammar);
     Ok(())
 }
@@ -1464,19 +1396,12 @@ impl<'g> Grammar<'g> {
         &self,
         expression: &RuleExpression<'g>,
         rule: &SourceAuthoredRule<'g>,
-        require_resolved: bool,
         diagnostics: &mut Vec<GrammarSourceDiagnostic>,
     ) {
-        check_references(
-            expression,
-            rule,
-            require_resolved,
-            diagnostics,
-            |name, parent| {
-                let scope = if parent { self.parent()? } else { self };
-                scope.rule(name).map(|rule| rule.params.len())
-            },
-        );
+        check_references(expression, rule, true, diagnostics, |name, parent| {
+            let scope = if parent { self.parent()? } else { self };
+            scope.rule(name).map(|rule| rule.params.len())
+        });
     }
 
     pub(crate) fn layer_id(&self) -> NonZeroU32 {

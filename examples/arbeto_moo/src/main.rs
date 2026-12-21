@@ -10,7 +10,7 @@ use std::fmt::Write;
 use std::io::{self, Read};
 use std::{env, fs, process::ExitCode};
 
-use arbeto::{Grammar, Parse, Parser, line_column_at_byte_offset, parse_grammar_source_full};
+use arbeto::{Grammar, Parse, Parser, line_column_at_byte_offset, parse_grammar_source};
 use ast::{Ast, Kind, NodeId};
 
 const SAMPLE: &str = include_str!("../sample.moo");
@@ -39,8 +39,8 @@ fn dialect(name: Option<&str>) -> Grammar<'static> {
 
 fn compose(layers: impl IntoIterator<Item = &'static str>) -> Grammar<'static> {
     Grammar::compose(
-        parse_grammar_source_full(include_str!("../numbers.arbeto")),
-        layers.into_iter().map(parse_grammar_source_full),
+        parse_grammar_source(include_str!("../numbers.arbeto")),
+        layers.into_iter().map(parse_grammar_source),
     )
     .expect("valid MOO grammar layers")
 }
@@ -158,7 +158,7 @@ impl<'s> Verb<'s> {
 }
 
 fn recover<'s>(mut g: Grammar<'static>, source: &'s str) -> Parse<'static, 's> {
-    g.push_layer(parse_grammar_source_full(include_str!("../recover.arbeto")))
+    g.push_layer(parse_grammar_source(include_str!("../recover.arbeto")))
         .expect("valid editing layer");
     g.parser().parse_recovering("block", source, 0)
 }

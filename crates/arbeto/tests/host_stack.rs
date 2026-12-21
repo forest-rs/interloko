@@ -1,6 +1,6 @@
 //! Recursive matching must fit ordinary host thread stacks in debug builds.
 
-use arbeto::{Grammar, Span, SyntaxEvent, parse_grammar_source};
+use arbeto::{Grammar, Span, SyntaxEvent};
 
 #[test]
 fn consuming_recursion_fits_a_two_megabyte_stack() {
@@ -8,9 +8,10 @@ fn consuming_recursion_fits_a_two_megabyte_stack() {
         .stack_size(2 * 1024 * 1024)
         .spawn(|| {
             let grammar = "grammar nested\nrule root = `(` root `)` | `x`\nend\n";
-            let rules = parse_grammar_source(grammar);
+
             let source = format!("{}x{}", "(".repeat(96), ")".repeat(96));
-            let parsed = Grammar::compile(rules)
+            let parsed = Grammar::compile(grammar)
+                .unwrap()
                 .parser()
                 .parse("root", &source, 37)
                 .expect("nested source");
@@ -24,10 +25,11 @@ fn consuming_recursion_fits_a_two_megabyte_stack() {
 
 #[test]
 fn deep_left_associative_tree_emits_and_drops_without_recursive_visits() {
-    let g = Grammar::compile(parse_grammar_source(
+    let g = Grammar::compile(
         "rule sum = sum `+` digit | digit
          rule digit token = [0-9]",
-    ));
+    )
+    .unwrap();
     let mut parser = g.parser();
     let count = 20_000;
     let mut source = "1+".repeat(count - 1);
@@ -51,10 +53,11 @@ fn deep_left_associative_tree_emits_and_drops_without_recursive_visits() {
 
 #[test]
 fn a_panicking_visitor_does_not_leave_open_branches() {
-    let g = Grammar::compile(parse_grammar_source(
+    let g = Grammar::compile(
         "rule pair = word word
          rule word token = [a-z]",
-    ));
+    )
+    .unwrap();
     let mut parser = g.parser();
     let aborted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         parser

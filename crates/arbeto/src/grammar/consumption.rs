@@ -68,9 +68,9 @@ impl<'g> Grammar<'g> {
     /// zero-width arguments. See [`Consumption::widened`].
     ///
     /// ```
-    /// use arbeto::{Grammar, parse_grammar_source_full};
+    /// use arbeto::{Grammar, parse_grammar_source};
     ///
-    /// let grammar = Grammar::compose(parse_grammar_source_full("
+    /// let grammar = Grammar::compose(parse_grammar_source("
     ///     grammar lists
     ///     rule first = list<[a]?, [b]>
     ///     rule second = list<[a], [b]?>

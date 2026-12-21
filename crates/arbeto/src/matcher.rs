@@ -1760,16 +1760,16 @@ fn literal_boundary_ok(source: &str, end: usize, literal: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parse_grammar_source;
 
     #[test]
     fn only_capacity_survives_between_regions() {
-        let g = Grammar::compile(parse_grammar_source(
+        let g = Grammar::compile(
             "rule trivia raw = [_]+
              rule root = pair<digit>+ `!`
              rule pair<x> = x x
              rule digit token = [0-9]",
-        ));
+        )
+        .unwrap();
         let mut storage = ParseStorage::new();
         let large = "_12".repeat(512) + "!";
         let cases = [

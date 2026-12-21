@@ -230,7 +230,7 @@ fn unicode_escapes_are_checked_in_context() {
 
 #[test]
 fn restrict_and_restore_directives() {
-    use arbeto::{AlternativeChangeKind, parse_grammar_source_full};
+    use arbeto::{AlternativeChangeKind, parse_grammar_source};
 
     let mut grammar = grammar();
     let sparql = "PREFIX ex: <urn:example:>";
@@ -238,7 +238,7 @@ fn restrict_and_restore_directives() {
     assert!(super::recognize(&grammar, "document", sparql).is_ok());
 
     grammar
-        .push_layer(parse_grammar_source_full(
+        .push_layer(parse_grammar_source(
             "grammar restricted extends sparql-directives\nrule directive -= sparql",
         ))
         .unwrap();
@@ -313,7 +313,7 @@ fn expanded_triples_share_source_locations_and_keep_comments() {
 
 pub fn recover(source: &str) -> Parse<'static, '_> {
     let mut g = grammar();
-    g.push_layer(arbeto::parse_grammar_source_full(include_str!(
+    g.push_layer(arbeto::parse_grammar_source(include_str!(
         "../turtle-recover.arbeto"
     )))
     .expect("valid editing layer");

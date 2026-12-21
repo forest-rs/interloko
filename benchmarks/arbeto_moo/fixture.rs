@@ -1,11 +1,11 @@
 //! Shared inputs for timing, CPU sampling and heap profiling.
 
-use arbeto::{Grammar, parse_grammar_source_full};
+use arbeto::{Grammar, parse_grammar_source};
 
 pub fn grammar() -> Grammar<'static> {
     Grammar::compose(
-        parse_grammar_source_full(include_str!("../../examples/arbeto_moo/numbers.arbeto")),
-        [parse_grammar_source_full(include_str!(
+        parse_grammar_source(include_str!("../../examples/arbeto_moo/numbers.arbeto")),
+        [parse_grammar_source(include_str!(
             "../../examples/arbeto_moo/verb.arbeto"
         ))],
     )

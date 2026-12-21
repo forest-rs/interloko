@@ -59,23 +59,13 @@ fn apply_loko_reserved_words(rules: Vec<SourceAuthoredRule>) -> Vec<SourceAuthor
 }
 
 pub(super) fn parse_source_rules(source: &'static str) -> arbeto::ParsedGrammarSource<'static> {
-    let mut parsed = arbeto::parse_grammar_source_full(source);
-    assert!(
-        parsed.diagnostics.is_empty(),
-        "compiler-owned grammar produced source diagnostics: {:?}",
-        parsed.diagnostics,
-    );
+    let mut parsed = arbeto::parse_grammar_source(source);
     parsed.rules = apply_loko_reserved_words(parsed.rules);
     parsed
 }
 
 pub(super) fn parse_source_authored_grammar(source: &'static str) -> Grammar {
-    let parsed = parse_source_rules(source);
-    let rules = parsed.rules;
-    match parsed.header.name {
-        Some(name) => Grammar::compile_named(name, rules),
-        None => Grammar::compile(rules),
-    }
+    Grammar::from_source(parse_source_rules(source)).expect("invalid built-in grammar")
 }
 
 /// Compiles the base-loko grammar from source.

@@ -152,15 +152,15 @@ impl<'g> Grammar<'g> {
     /// and this grammar as the dispatch entry. No analysis is cached.
     ///
     /// ```
-    /// use arbeto::{Grammar, parse_grammar_source_full};
+    /// use arbeto::{Grammar, parse_grammar_source};
     ///
-    /// let base = parse_grammar_source_full("
+    /// let base = parse_grammar_source("
     ///     grammar base
     ///     rule number = digit+
     ///     rule digit = [0-9]
     ///     end
     /// ");
-    /// let hex = parse_grammar_source_full("
+    /// let hex = parse_grammar_source("
     ///     grammar hex extends base
     ///     rule digit := [0-9a-f]
     ///     end
@@ -225,12 +225,12 @@ impl<'g> Grammar<'g> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{parse_grammar_source, parse_grammar_source_full};
+    use crate::parse_grammar_source;
 
     #[test]
     fn edited_branches_keep_lexical_calls_but_dispatch_other_calls_to_the_entry() {
         let mut g = Grammar::compose(
-            parse_grammar_source_full(
+            parse_grammar_source(
                 "grammar base
                  rule token local = digit
                  rule digit = [0]
@@ -243,7 +243,7 @@ mod tests {
         .unwrap();
         let token = g.effective_rule("token").unwrap().declaration_id;
         let digit = g.effective_rule("digit").unwrap().declaration_id;
-        g.push_layer(parse_grammar_source_full(
+        g.push_layer(parse_grammar_source(
             "grammar mid extends base
              rule token local := [m]
              rule atom += super.token [!] #marked | token #middle
@@ -251,7 +251,7 @@ mod tests {
         ))
         .unwrap();
         let middle = g.effective_rule("token").unwrap().declaration_id;
-        g.push_layer(parse_grammar_source_full(
+        g.push_layer(parse_grammar_source(
             "grammar leaf extends mid
              rule token := [x]
              rule digit := [1]
@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn overrides_create_cycles_and_subtraction_breaks_them() {
         let mut g = Grammar::compose(
-            parse_grammar_source_full(
+            parse_grammar_source(
                 "grammar base
                  rule root = item | tail
                  rule item = [a] tail #nested | [b]
@@ -301,7 +301,7 @@ mod tests {
         let list = g.effective_rule("list").unwrap().declaration_id;
         assert_eq!(g.analyze().cycles(), [vec![list]]);
 
-        g.push_layer(parse_grammar_source_full(
+        g.push_layer(parse_grammar_source(
             "grammar recursive extends base
              rule tail := item
              end",
@@ -316,7 +316,7 @@ mod tests {
         pair.sort_unstable();
         assert_eq!(pair, &[item, tail]);
 
-        g.push_layer(parse_grammar_source_full(
+        g.push_layer(parse_grammar_source(
             "grammar flat extends recursive
              rule item -= nested
              end",
@@ -328,13 +328,13 @@ mod tests {
     #[test]
     fn cycle_through_super_includes_the_shadowed_body() {
         let g = Grammar::compose(
-            parse_grammar_source_full(
+            parse_grammar_source(
                 "grammar base
                  rule start = [x] other
                  rule other = [y]
                  end",
             ),
-            [parse_grammar_source_full(
+            [parse_grammar_source(
                 "grammar child extends base
                  rule start := super.start
                  rule other := start
@@ -356,7 +356,9 @@ mod tests {
 
     #[test]
     fn unchecked_calls_remain_visible_even_when_unresolved() {
-        let g = Grammar::compile(parse_grammar_source("rule root = missing | super.missing"));
+        let g = Grammar::unchecked(
+            crate::parse_grammar_source("rule root = missing | super.missing").rules,
+        );
         let graph = g.analyze();
         let root = g.effective_rule("root").unwrap().declaration_id;
         let calls = graph.calls(root).unwrap();

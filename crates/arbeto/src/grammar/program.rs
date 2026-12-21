@@ -558,7 +558,7 @@ fn peel_self_reference<'g>(expr: &RuleExpression<'g>, rule_name: &str) -> Option
 mod tests {
     use super::*;
     use crate::Grammar;
-    use crate::parse_grammar_source_full as source;
+    use crate::parse_grammar_source as source;
 
     fn check_reuse(g: &Grammar<'_>, name: &str, inputs: &[&str]) {
         let mut parser = g.parser();
@@ -571,12 +571,15 @@ mod tests {
 
     #[test]
     fn argument_cuts_propagate_at_substitution_and_stop_at_the_application() {
-        let g = Grammar::compile(crate::parse_grammar_source(
-            "rule committed = test<^[a]>
+        let g = Grammar::unchecked(
+            crate::parse_grammar_source(
+                "rule committed = test<^[a]>
              rule failed = test<(^[a] [b])>
              rule outer = test<^[a]> | [a] #fallback
              rule test<x> = x [!] | [a]",
-        ));
+            )
+            .rules,
+        );
         for name in ["committed", "failed"] {
             assert!(g.parser().parse(name, "a", 0).is_err());
         }
@@ -618,11 +621,14 @@ mod tests {
 
     #[test]
     fn explicit_empty_arguments_keep_application_semantics_on_recursive_rules() {
-        let g = Grammar::compile(crate::parse_grammar_source(
-            "rule root = expr<>
+        let g = Grammar::unchecked(
+            crate::parse_grammar_source(
+                "rule root = expr<>
              rule expr = expr [+] digit | digit
              rule digit = [0-9]",
-        ));
+            )
+            .rules,
+        );
         // Plain application splices its children. A normal call retains expr.
         let parsed_tree = g.parser().parse("root", "1", 0).unwrap();
         let root = parsed_tree.matched().unwrap();
@@ -668,7 +674,7 @@ mod tests {
         use alloc::vec;
 
         let branch = || E::alternative("inner", E::character_class("a"));
-        let grammar = Grammar::compile(vec![
+        let grammar = Grammar::unchecked(vec![
             SourceAuthoredRule::new("optional", E::optional(E::named("part", branch()))),
             SourceAuthoredRule::new("outer", E::alternative("outer", branch())),
             SourceAuthoredRule::new("loop", E::one_or_more(branch())),
@@ -967,11 +973,14 @@ mod tests {
 
     #[test]
     fn missing_rules_and_missing_operands_use_different_trivia_scopes() {
-        let g = Grammar::compile(crate::parse_grammar_source(
-            "rule call raw = [a] missing
+        let g = Grammar::unchecked(
+            crate::parse_grammar_source(
+                "rule call raw = [a] missing
              rule parent raw = [a] super.missing
              rule application raw = [a] missing<[b]>",
-        ));
+            )
+            .rules,
+        );
         // A call starts a new rule scope. A missing parent or application
         // fails in the raw caller, before any rule was entered.
         for (rule, start) in [("call", 9), ("parent", 8), ("application", 8)] {
@@ -983,12 +992,15 @@ mod tests {
     #[test]
     fn unchecked_missing_calls_fail_only_the_path_that_uses_them() {
         // Unchecked compilation permits an unresolved call after a terminal.
-        let g = Grammar::compile(crate::parse_grammar_source(
-            "grammar fallback
+        let g = Grammar::unchecked(
+            crate::parse_grammar_source(
+                "grammar fallback
                  rule broken = [a] missing | [a] [c]
                  rule root = [c] | [a]
                  end",
-        ));
+            )
+            .rules,
+        );
         let p = &g.program;
         assert_eq!(p.terminals.len(), 2);
         assert!(g.parser().parse("broken", "ac", 0).is_ok());

@@ -499,11 +499,11 @@ impl<'g> Builder<'g> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Grammar, parse_grammar_source};
+    use crate::Grammar;
 
     #[test]
     fn snapshot_keeps_the_index_after_the_input_is_dropped() {
-        let g = Grammar::compile(parse_grammar_source("rule root = [λ]"));
+        let g = Grammar::compile("rule root = [λ]").unwrap();
         let snapshot = {
             let input = String::from(" λ ?");
             let tree = g.parser().inspect("root", &input, 12);
@@ -520,12 +520,13 @@ mod tests {
 
     #[test]
     fn relocation_preserves_trivia_empty_siblings_and_damaged_regions() {
-        let g = Grammar::compile(parse_grammar_source(
+        let g = Grammar::compile(
             "rule trivia raw = [ ]+ #space | [#] [a-z]+ #comment
              rule pair = left:word empty right:word #both => emit()
              rule word raw token = [λa]+
              rule empty = [!]?",
-        ));
+        )
+        .unwrap();
         let mut parser = g.parser();
         for text in [" λ #note a ", " λ a ?", " λ", "", " #only "] {
             let tree = parser.inspect("pair", text, 13);
@@ -573,25 +574,25 @@ mod tests {
 
 #[cfg(test)]
 mod origins {
-    use crate::{Grammar, SyntaxKind, parse_grammar_source, parse_grammar_source_full};
+    use crate::{Grammar, SyntaxKind, parse_grammar_source};
     use alloc::vec::Vec;
 
     #[test]
     fn edited_tokens_retain_unlabeled_origins_after_backtracking_and_relocation() {
         let g = Grammar::compose(
-            parse_grammar_source_full(
+            parse_grammar_source(
                 "grammar base
                 rule root = field:item
                 rule item token = `x` #remove | `y` | `z`
                 end",
             ),
             [
-                parse_grammar_source_full(
+                parse_grammar_source(
                     "grammar middle extends base
                 rule item += `yy` | `a`
                 end",
                 ),
-                parse_grammar_source_full(
+                parse_grammar_source(
                     "grammar leaf extends middle
                 rule item -= remove
                 end",
@@ -631,10 +632,11 @@ mod origins {
 
     #[test]
     fn repetition_preserves_trivia_unicode_and_required_eof_errors() {
-        let g = Grammar::compile(parse_grammar_source(
+        let g = Grammar::compile(
             "rule file = item+
              rule item = [0-9]",
-        ));
+        )
+        .unwrap();
         let mut parser = g.parser();
         for (text, failures) in [("  1 λ 2 ? ", 2), ("  ", 1), ("", 1), (" 1 2 ", 0)] {
             let tree = parser.parse_repetition("file", text, 11);
@@ -659,21 +661,20 @@ mod origins {
 
     #[test]
     fn editing_layer_only_replaces_complete_repairs_in_skipped_runs() {
-        let g = Grammar::compile_named(
-            "base",
-            parse_grammar_source(
-                "rule file = item*
+        let g = Grammar::compile(
+            "grammar base
+             rule file = item*
              rule item = `(` digit `)` => make()
              rule digit = [0-9]",
-            ),
-        );
+        )
+        .unwrap();
         let mut parser = g.parser();
         let valid = parser.parse_repetition_with("file", "(1)", 0, || panic!("valid input"));
         assert!(valid.errors.is_empty());
 
         let input = "(?)  (1) (?) ! (2) (x) (3) (?)";
         let tree = parser.parse_repetition_with("file", input, 7, || {
-            parse_grammar_source_full(
+            parse_grammar_source(
                 "grammar editing extends base
              rule digit := [0-9] | damaged | `x`
              rule damaged @recover=digit = `?`
@@ -717,13 +718,13 @@ mod origins {
     #[test]
     fn recovery_uses_the_winning_declaration_and_keeps_original_diagnostics() {
         let g = Grammar::compose(
-            parse_grammar_source_full(
+            parse_grammar_source(
                 "grammar base
                 rule item = [0-9]
                 rule fallback @recover=item = `x`
                 end",
             ),
-            [parse_grammar_source_full(
+            [parse_grammar_source(
                 "grammar editing extends base
                 rule fallback += `y`
                 rule list = (item | fallback)*
@@ -761,13 +762,13 @@ mod origins {
     #[test]
     fn cursor_actions_follow_the_author_and_captures_follow_edges() {
         let g = Grammar::compose(
-            parse_grammar_source_full(
+            parse_grammar_source(
                 "grammar base
                 rule name token = [a-z]
                 rule pair = left:name right:name => old(first: left, second: right)
                 end",
             ),
-            [parse_grammar_source_full(
+            [parse_grammar_source(
                 "grammar child extends base
                 rule pair += other:name `!` => new(value: other)
                 end",
@@ -796,10 +797,11 @@ mod origins {
 
     #[test]
     fn each_left_recursive_growth_step_retains_its_own_branch() {
-        let g = Grammar::compile(parse_grammar_source(
+        let g = Grammar::compile(
             "rule expr = expr `+` digit | expr `-` digit | digit
              rule digit token = [0-9]",
-        ));
+        )
+        .unwrap();
         let tree = g.parser().inspect("expr", "1+2-3", 0);
         assert!(tree.errors.is_empty());
         let mut node = tree.root();

@@ -1,8 +1,7 @@
 //! Line-oriented grammar source, rule expression, and action descriptor parsers.
 //!
 //! This module owns [`GrammarSourceHeader`], [`ParsedGrammarSource`],
-//! [`parse_grammar_source`], [`parse_grammar_source_full`],
-//! [`parse_grammar_source_with_diagnostics`], [`parse_rule_expression`],
+//! [`parse_grammar_source`], [`parse_rule_expression`],
 //! [`parse_grammar_action`], and [`parse_grammar_action_with_bindings`].
 
 use alloc::borrow::Cow;
@@ -18,21 +17,6 @@ use crate::grammar::{
     RuleAnnotation, RuleDefinitionKind, RuleShape, SourceAuthoredRule, TriviaMode,
 };
 
-/// Parses the small line-oriented grammar source format.
-///
-/// Returns one [`SourceAuthoredRule`] per `rule ... = ...` line. Pass the
-/// returned rules to [`crate::Grammar::compile`] to match source text, or inspect the
-/// rules to build documentation, projections, or caller-owned action tables.
-///
-/// This entry point silently discards malformed lines. Use
-/// [`parse_grammar_source_with_diagnostics`] when grammar-source diagnostics
-/// are needed; [`parse_grammar_source_full`] also surfaces the
-/// `grammar X extends Y` header for inheritance-aware callers.
-#[must_use]
-pub fn parse_grammar_source(source: &str) -> Vec<SourceAuthoredRule<'_>> {
-    parse_grammar_source_with_diagnostics(source).0
-}
-
 /// Header information captured from the leading `grammar ...` line.
 ///
 /// Empty when the source does not declare a `grammar` header. The
@@ -47,8 +31,11 @@ pub struct GrammarSourceHeader<'g> {
     pub extends: Option<&'g str>,
 }
 
-/// Bundle returned by [`parse_grammar_source_full`].
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Source declarations and diagnostics for inspection, editing or compilation.
+///
+/// Construct programmatic grammars with `Self { rules, ..Default::default() }`.
+/// Pass the result to [`crate::Grammar::from_source`] for validation.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ParsedGrammarSource<'g> {
     /// Captured `grammar` header.
     pub header: GrammarSourceHeader<'g>,
@@ -73,43 +60,11 @@ impl<'g> From<&'g ParsedGrammarSource<'g>> for Cow<'g, ParsedGrammarSource<'g>> 
 /// Parses grammar source and returns rules, diagnostics, and the
 /// optional `grammar X extends Y` header.
 ///
-/// Equivalent to [`parse_grammar_source_with_diagnostics`] but also
-/// surfaces the header so inheritance-aware callers can resolve
-/// parent grammars.
+/// Diagnostics identify malformed lines. A duplicate declaration is
+/// reported and skipped. Use [`crate::Grammar::compile`] to also check
+/// references, parameter counts and inheritance before parsing input.
 #[must_use]
-pub fn parse_grammar_source_full(source: &str) -> ParsedGrammarSource<'_> {
-    let (rules, diagnostics, header) = parse_grammar_source_inner(source);
-    ParsedGrammarSource {
-        header,
-        rules,
-        diagnostics,
-    }
-}
-
-/// Parses grammar source and returns rules alongside structural diagnostics.
-///
-/// Diagnostics are stable, code-tagged structural reports for malformed lines:
-/// missing `rule` keyword or `=`, empty names or bodies, invalid parameters,
-/// malformed expressions and action descriptors, or duplicate rule names.
-/// The first occurrence of a duplicate name wins (matching the
-/// existing first-wins lookup semantics); subsequent duplicates are reported
-/// and skipped. Empty lines, comments, the `grammar` header, and the trailing
-/// `end` are not reported.
-#[must_use]
-pub fn parse_grammar_source_with_diagnostics(
-    source: &str,
-) -> (Vec<SourceAuthoredRule<'_>>, Vec<GrammarSourceDiagnostic>) {
-    let (rules, diagnostics, _header) = parse_grammar_source_inner(source);
-    (rules, diagnostics)
-}
-
-fn parse_grammar_source_inner(
-    source: &str,
-) -> (
-    Vec<SourceAuthoredRule<'_>>,
-    Vec<GrammarSourceDiagnostic>,
-    GrammarSourceHeader<'_>,
-) {
+pub fn parse_grammar_source(source: &str) -> ParsedGrammarSource<'_> {
     let mut rules = Vec::<SourceAuthoredRule<'_>>::new();
     let mut diagnostics = Vec::new();
     let mut header = GrammarSourceHeader::default();
@@ -122,31 +77,32 @@ fn parse_grammar_source_inner(
         if trimmed.is_empty() || trimmed.starts_with("//") || trimmed == "end" {
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix("grammar ") {
-            // Header lines: `grammar X` or `grammar X extends Y`.
-            // First header wins; subsequent ones are ignored silently
-            // (consistent with how malformed lines beyond the first are
-            // currently handled).
-            if header.name.is_none() {
-                let (name, extends) = if let Some((name, parent)) = rest.split_once(" extends ") {
-                    (name.trim(), Some(parent.trim()))
-                } else {
-                    (rest.trim(), None)
-                };
-                if !name.is_empty() {
-                    header.name = Some(name);
-                }
-                if let Some(parent) = extends
-                    && !parent.is_empty()
-                {
-                    header.extends = Some(parent);
-                }
-            }
-            continue;
-        }
         let leading = line.find(trimmed).unwrap_or(0);
         let trimmed_start = line_start + leading;
         let trimmed_span = Span::new(trimmed_start, trimmed_start + trimmed.len());
+        let mut words = trimmed.split_whitespace();
+        if words.next() == Some("grammar") {
+            let declaration = match (words.next(), words.next(), words.next(), words.next()) {
+                (Some(name), None, None, None) => Some((name, None)),
+                (Some(name), Some("extends"), Some(parent), None) => Some((name, Some(parent))),
+                _ => None,
+            };
+            if let Some((name, extends)) = declaration
+                && header.name.is_none()
+                && rules.is_empty()
+            {
+                header = GrammarSourceHeader {
+                    name: Some(name),
+                    extends,
+                };
+            } else {
+                diagnostics.push(GrammarSourceDiagnostic::new(
+                    trimmed_span,
+                    GrammarSourceDiagnosticCode::InvalidHeader,
+                ));
+            }
+            continue;
+        }
         let Some(rest) = trimmed.strip_prefix("rule ") else {
             diagnostics.push(GrammarSourceDiagnostic::new(
                 trimmed_span,
@@ -267,7 +223,11 @@ fn parse_grammar_source_inner(
             );
         }
     }
-    (rules, diagnostics, header)
+    ParsedGrammarSource {
+        header,
+        rules,
+        diagnostics,
+    }
 }
 
 // The standalone expression parser is infallible. Check its fallback

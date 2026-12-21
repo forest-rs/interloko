@@ -25,7 +25,7 @@ pub(super) fn parse_file(
     let mut report = grammar
         .parser()
         .parse_repetition_with("source-file", source, 0, || {
-            arbeto::parse_grammar_source_full(include_str!("../../grammars/recover_loko.arbeto"))
+            arbeto::parse_grammar_source(include_str!("../../grammars/recover_loko.arbeto"))
         });
     let metrics = report.metrics;
     // On malformed input ask this grammar once which fragments can start

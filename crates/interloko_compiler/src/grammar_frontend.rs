@@ -3818,9 +3818,10 @@ mod tests {
     #[test]
     fn alternative_labels_are_visible_in_grammar_and_parse_tree_data() {
         let rules = arbeto::parse_grammar_source("rule expr = [0-9] #digit | [a-z] #letter");
-        let grammar = rule_expression_source_data(&rules[0].expression);
+        let grammar = rule_expression_source_data(&rules.rules[0].expression);
         assert!(source_data::dump(&grammar).contains("named-alternative"));
-        let parsed = arbeto::Grammar::compile(rules)
+        let parsed = arbeto::Grammar::from_source(rules)
+            .unwrap()
             .parser()
             .parse("expr", "a", 0)
             .unwrap();
@@ -4094,16 +4095,14 @@ mod tests {
         let grammar = "grammar tiny\n\
                        rule root = missing-rule\n\
                        end\n";
-        let rules = grammar::parse_source_authored_grammar(grammar);
-        let error = rules
-            .parser()
-            .parse("root", "anything", 40)
-            .expect_err("unknown rule cannot be interpreted by hidden builtins");
-
-        assert_eq!(error.span, GrammarSpan::new(40, 48));
+        let Err(arbeto::GrammarError::ValidationFailed { diagnostics, .. }) =
+            arbeto::Grammar::compile(grammar)
+        else {
+            panic!("unknown reference should fail compilation")
+        };
         assert_eq!(
-            error.expected,
-            Vec::from([arbeto::ExpectedFragment::Rule("missing-rule")])
+            diagnostics[0].code(),
+            arbeto::GrammarSourceDiagnosticCode::UnknownRule
         );
     }
 
@@ -4345,23 +4344,14 @@ mod tests {
 
     #[test]
     fn derived_host_grammar_source_compiles_against_base_loko() {
-        // Validate that derived_host.arbeto parses cleanly, declares the
-        // expected `extends base-loko` header, and compiles through
-        // `try_compile_with_parent` without arity diagnostics. This pins
-        // the source file as a real consumer of Phase 2's `extends`
-        // parsing and `try_compile_with_parent` API.
-        let base_source = include_str!("../grammars/base_loko.arbeto");
-        let parsed_base = arbeto::parse_grammar_source_full(base_source);
-        assert!(parsed_base.diagnostics.is_empty());
-        let base_compiled = arbeto::Grammar::compile(parsed_base.rules);
-
+        let mut base = super::grammar::compile_base_loko_grammar();
         let parsed_derived =
-            arbeto::parse_grammar_source_full(super::grammar::DERIVED_HOST_GRAMMAR_SOURCE);
+            arbeto::parse_grammar_source(super::grammar::DERIVED_HOST_GRAMMAR_SOURCE);
         assert!(parsed_derived.diagnostics.is_empty());
         assert_eq!(parsed_derived.header.name, Some("derived-host"));
         assert_eq!(parsed_derived.header.extends, Some("base-loko"));
 
-        arbeto::Grammar::try_compile_with_parent(parsed_derived.rules, &base_compiled)
+        base.push_layer(parsed_derived)
             .expect("derived_host.arbeto must compile against base-loko");
     }
 
