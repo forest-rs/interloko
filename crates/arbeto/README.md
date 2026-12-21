@@ -168,7 +168,9 @@ Use `node.action(&grammar)` to resolve actions by declaration.
 
 ## Concepts
 
-Syntax parsing and lossless visits use packrat memoization. Reduction
+Syntax parsing and lossless visits use packrat memoization. Simple tokens
+can run as one scan, with no memo entries for the token or its helpers.
+Reduction
 keeps at most one recent result per declaration. It can reuse a result
 when the match left the output unchanged and the reducer is still in
 the same state. Repeating a match that produced values rebuilds them.

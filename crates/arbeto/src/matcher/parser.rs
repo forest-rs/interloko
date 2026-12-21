@@ -260,11 +260,12 @@ impl<'a, 'g> Parser<'a, 'g> {
         super::syntax::parse(&mut self.start(source, source_offset), root_rule, None)
     }
 
-    /// Inspect a region and observe the input dependencies of memoized
-    /// rule and application evaluations in completion order.
+    /// Inspect a region and observe input dependencies in completion order.
     ///
-    /// The callback receives one [`crate::RuleRead`] per completed memo
-    /// miss during recognition, including failed and abandoned alternatives.
+    /// The callback receives one [`crate::RuleRead`] per completed evaluation
+    /// during recognition, including failed and abandoned alternatives.
+    /// Simple tokens may run as one scan. Their internal helpers have no
+    /// separate reads and a retry can report the same token again.
     /// A rejected first-byte prediction or memo hit contributes to its
     /// caller without emitting another event. The region's trailing-input
     /// check, syntax emission and diagnostic replay are outside this trace.

@@ -471,6 +471,26 @@ impl<'a, 'p, 'g, 's, O: Output<'g, 's>> ParseContext<'a, 'p, 'g, 's, O> {
         Err(start)
     }
 
+    #[inline]
+    fn rule_start(&mut self, raw: bool, position: usize, prediction: Option<usize>) -> usize {
+        let start = if raw {
+            position
+        } else if let Some(start) = prediction
+            && self.reads.is_none()
+        {
+            start
+        } else {
+            // A traced rule must include the dependency on its own leading trivia.
+            self.skip_trivia(position)
+        };
+        if let Some(reads) = &mut self.reads
+            && prediction.is_some()
+        {
+            reads.through(start + 1);
+        }
+        start
+    }
+
     /// Skips trivia starting at `position` according to the root grammar's
     /// [`TriviaPolicy`].
     fn skip_trivia(&mut self, position: usize) -> usize {
@@ -1243,21 +1263,7 @@ impl<'p, 'g> RuleFrame<'p, 'g> {
         let opaque = shape == RuleShape::Token || context.arena.in_token;
         let outer_token = core::mem::replace(&mut context.arena.in_token, opaque);
         let raw = raw || context.in_trivia();
-        let start = if raw {
-            position
-        } else if let Some(start) = prediction
-            && context.reads.is_none()
-        {
-            start
-        } else {
-            // A traced rule must include the dependency on its own leading trivia.
-            context.skip_trivia(position)
-        };
-        if let Some(reads) = &mut context.reads
-            && prediction.is_some()
-        {
-            reads.through(start + 1);
-        }
+        let start = context.rule_start(raw, position, prediction);
         Self {
             growing: target.program().1.growth.is_some(),
             target,
@@ -1463,6 +1469,13 @@ enum Return<'p, 'g> {
         rule: RuleFrame<'p, 'g>,
         is_super: bool,
     },
+    // A call-free scan has no memo slot, active-call guard or growth
+    // state. Its body can produce only the outer token.
+    Scan {
+        target: ResolvedRule<'p, 'g>,
+        start: usize,
+        outer_token: bool,
+    },
     Application,
     Argument(Scope),
 }
@@ -1505,6 +1518,34 @@ fn execute_body<'p, 'g, 's, O: Output<'g, 's>>(
                             continue 'run;
                         }
                     }
+                }
+                Return::Scan {
+                    target,
+                    start,
+                    outer_token,
+                } => {
+                    context.arena.in_token = outer_token;
+                    if let Some(reads) = &mut context.reads {
+                        reads.finish(target.id, result.as_ref().ok().map(|m| m.end), false);
+                    }
+                    result.map(|matched| {
+                        if !outer_token {
+                            let from = context.mark();
+                            if O::TREE {
+                                let node = context.arena.finish(
+                                    &target,
+                                    RuleShape::Token,
+                                    start,
+                                    from,
+                                    matched,
+                                );
+                                context.arena.push_child(node);
+                            } else {
+                                context.output.reduce_rule(&target, from, start, &matched);
+                            }
+                        }
+                        matched.end
+                    })
                 }
                 Return::Application => finish_application(context, result),
                 Return::Argument(scope) => active.receive_argument(context, result, scope),
@@ -1674,6 +1715,45 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                         }
                     };
                     let target = scope.resolve_call(index).expect("bound rule");
+                    // A linked scan has no child calls or recursive choices.
+                    // Error replay and subtree substitution use ordinary calls.
+                    if target.rule.shape == RuleShape::Token
+                        && !context.collect_expected
+                        && !context.in_trivia()
+                        && core::ptr::eq(scope, context.root_lookup)
+                        && let Some((program, scan)) = scope.scan(index)
+                        && !context
+                            .edit
+                            .as_ref()
+                            .is_some_and(|edit| edit.rule == target.id)
+                    {
+                        context.metrics.rule_attempts += 1;
+                        if let Some(reads) = &mut context.reads {
+                            reads.begin(self.pos);
+                        }
+                        let start = context.rule_start(
+                            target.rule.trivia == TriviaMode::Raw,
+                            self.pos,
+                            prediction,
+                        );
+                        let outer_token = core::mem::replace(&mut context.arena.in_token, true);
+                        let env = Environment {
+                            owner: scope,
+                            program,
+                            bindings: None,
+                        };
+                        let child = Self::new(context, env, &scan.body, start, scan.raw);
+                        self.suspend(
+                            context,
+                            child,
+                            Return::Scan {
+                                target,
+                                start,
+                                outer_token,
+                            },
+                        );
+                        continue;
+                    }
                     let name = target.rule.name;
                     let is_super = matches!(call, Call::Super(_));
                     match O::enter(context, target, prediction, self.pos, RuleUse::Child) {

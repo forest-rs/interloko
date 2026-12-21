@@ -1409,6 +1409,10 @@ impl<'g> Grammar<'g> {
         (first, slot.trivia)
     }
 
+    pub(crate) fn scan(&self, id: RuleId) -> Option<(&Program<'g>, &program::Scan)> {
+        self.program.scan(id).map(|body| (&self.program, body))
+    }
+
     pub(crate) fn resolve_call(&self, RuleId(index): RuleId) -> Option<ResolvedRule<'_, 'g>> {
         let slot = *self.slots.get(index)?;
         let (rule, owner) = self.resolve_slot(slot);
