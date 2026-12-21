@@ -406,6 +406,34 @@ impl<'a, 'p, 'g, 's> ParseContext<'a, 'p, 'g, 's> {
         self.trivia_depth > 0
     }
 
+    // Reject impossible calls from the effective slot before resolving
+    // their owner and body. A successful prediction also locates the
+    // first non-trivia byte. Diagnostic replay always runs the body.
+    #[inline]
+    fn predict(
+        &mut self,
+        scope: &Grammar<'g>,
+        id: crate::RuleId,
+        position: usize,
+    ) -> Result<Option<usize>, usize> {
+        let (first, trivia) = scope.prediction(id, self.root_lookup);
+        if self.collect_expected || first == First::ANY {
+            return Ok(None);
+        }
+        let start = if trivia == TriviaMode::Raw {
+            position
+        } else {
+            self.skip_trivia(position)
+        };
+        if first.allows(&self.source.as_bytes()[start..]) {
+            return Ok(Some(start));
+        }
+        if let Some(reads) = &mut self.reads {
+            reads.through(start + 1);
+        }
+        Err(start)
+    }
+
     /// Skips trivia starting at `position` according to the root grammar's
     /// [`TriviaPolicy`].
     fn skip_trivia(&mut self, position: usize) -> usize {
@@ -961,8 +989,11 @@ fn interpret_rule<'p, 'g>(
     let Some(id) = lookup.rule_id(name) else {
         return Err(context.missing_rule(name, position));
     };
-    let (target, first) = lookup.call_entry(id, context.root_lookup);
-    match enter_rule(context, target, first, position, usage)? {
+    let prediction = context
+        .predict(lookup, id, position)
+        .map_err(ParseFailure::rejected)?;
+    let target = lookup.resolve_call(id).expect("bound rule");
+    match enter_rule(context, target, prediction, position, usage)? {
         ControlFlow::Break(node) => Ok(node),
         ControlFlow::Continue(rule) => execute_body(context, rule),
     }
@@ -986,24 +1017,10 @@ struct RuleFrame<'p, 'g> {
 fn enter_rule<'p, 'g>(
     context: &mut ParseContext<'_, 'p, 'g, '_>,
     target: ResolvedRule<'p, 'g>,
-    first: First,
+    prediction: Option<usize>,
     position: usize,
     usage: RuleUse,
 ) -> Result<ControlFlow<NodeId, RuleFrame<'p, 'g>>, ParseFailure<'g>> {
-    if !context.collect_expected && first != First::ANY {
-        let start = if target.rule.trivia == TriviaMode::Raw {
-            position
-        } else {
-            context.skip_trivia(position)
-        };
-        if !first.allows(&context.source.as_bytes()[start..]) {
-            // No callee frame will be created to propagate this probe.
-            if let Some(reads) = &mut context.reads {
-                reads.through(start + 1);
-            }
-            return Err(ParseFailure::rejected(start));
-        }
-    }
     context.metrics.rule_attempts = context.metrics.rule_attempts.saturating_add(1);
     let ResolvedRule { id, rule, .. } = target;
     let name = rule.name;
@@ -1058,11 +1075,16 @@ fn enter_rule<'p, 'g>(
     let raw = raw || in_trivia;
     let start = if raw {
         position
+    } else if let Some(start) = prediction
+        && context.reads.is_none()
+    {
+        start
     } else {
+        // A traced rule must include the dependency on its own leading trivia.
         context.skip_trivia(position)
     };
     if let Some(reads) = &mut context.reads
-        && first != First::ANY
+        && prediction.is_some()
     {
         reads.through(start + 1);
     }
@@ -1398,6 +1420,18 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
         match next {
             Ok(end) => self.pos = end,
             Err(error) => {
+                // Recognition can resume an ordinary choice or optional
+                // operand without building or merging failure information.
+                if !context.collect_expected && context.checkpoints.len() > self.depth {
+                    let mark = context.checkpoints.last().unwrap();
+                    if let Guard::Retry(dest) | Guard::Optional(dest) = mark.on_failure {
+                        self.pc = dest;
+                        self.pos = mark.position;
+                        context.arena.pending.truncate(mark.children);
+                        context.checkpoints.pop();
+                        return Ok(());
+                    }
+                }
                 (self.pc, self.pos) =
                     unwind(context, self.depth, self.from, error).map_err(|mut failure| {
                         failure.committed = self.committed;
@@ -1432,10 +1466,17 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                     let (scope, index) = call
                         .target(context.root_lookup, self.author)
                         .expect("bound call");
-                    let (target, first) = scope.call_entry(index, context.root_lookup);
+                    let prediction = match context.predict(scope, index, self.pos) {
+                        Ok(start) => start,
+                        Err(start) => {
+                            self.resume(context, Err(ParseFailure::rejected(start)))?;
+                            continue;
+                        }
+                    };
+                    let target = scope.resolve_call(index).expect("bound rule");
                     let name = target.rule.name;
                     let is_super = matches!(call, Call::Super(_));
-                    match enter_rule(context, target, first, self.pos, RuleUse::Child) {
+                    match enter_rule(context, target, prediction, self.pos, RuleUse::Child) {
                         Ok(ControlFlow::Continue(rule)) => match rule.advance(context, None) {
                             ControlFlow::Break(node) => self.receive(context, node, name, is_super),
                             ControlFlow::Continue(child) => {

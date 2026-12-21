@@ -90,9 +90,7 @@ impl Grammar<'_> {
             let Some(id) = self.rule_id(name) else {
                 return First::ANY;
             };
-            if rule.trivia == TriviaMode::Raw
-                && self.resolve_slot(self.slots[id.0]).0.trivia != TriviaMode::Raw
-            {
+            if rule.trivia == TriviaMode::Raw && self.slots[id.0].trivia != TriviaMode::Raw {
                 return First::ANY;
             }
             self.first(id.0, cache, depth + 1)

@@ -285,6 +285,24 @@ mod tests {
     }
 
     #[test]
+    fn predicted_retries_restore_input_and_pending_children_after_progress() {
+        let grammar = Grammar::compile(
+            "rule root = prefix wrong | (prefix wrong)? prefix
+             rule prefix = [a]
+             rule wrong = [x]
+             rule trivia raw = [_]+",
+        )
+        .unwrap();
+        let reads = trace(&grammar, "_a__z");
+        let root = named(&grammar, &reads, "root");
+        assert_eq!(root.matched_end, Some(21));
+        assert_eq!(root.examined, Span::new(19, 24));
+        let tree = grammar.parser().inspect("root", "_a__z", 19);
+        assert_eq!(tree.matched().unwrap().named_children().count(), 1);
+        assert_eq!(tree.errors[0].span, Span::new(23, 24));
+    }
+
+    #[test]
     fn cached_trivia_includes_the_failed_probe_after_its_last_piece() {
         let grammar = Grammar::compile(
             "rule root raw = &word again
