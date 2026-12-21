@@ -471,6 +471,36 @@ assert!(report.errors.is_empty());
 assert_eq!(report.metrics.memo_hits, 1);
 ```
 
+### Inspecting lookahead
+
+[`Parser::inspect_with_reads`] reports what each rule evaluation examined,
+including failed alternatives. Here `name` consumes three bytes and probes
+the opening parenthesis to decide where to stop. Replacing that parenthesis
+with a letter could change the name.
+
+```rust
+use arbeto::{Grammar, Span};
+
+let grammar = Grammar::compile(r"
+    rule root = name `(` `)`
+    rule name raw token = [a-z]+
+").unwrap();
+
+let mut calls = Vec::new();
+let tree = grammar.parser().inspect_with_reads("root", "foo()", 10, |call| {
+    calls.push(call);
+});
+
+assert!(tree.errors.is_empty());
+assert_eq!(calls[0].matched_end, Some(13));
+assert_eq!(calls[0].examined, Span::new(10, 14));
+assert!(!calls[0].read_eof);
+```
+
+A rule that probes the end of the source sets [`RuleRead::read_eof`].
+Appending text can change that result even when every byte in the range
+stays the same.
+
 ## Configurable Trivia
 
 By default, non-`raw` rules skip whitespace and `//` line comments
