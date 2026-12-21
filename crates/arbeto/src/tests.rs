@@ -4871,6 +4871,73 @@ fn collapsing_keeps_operators_labels_actions_and_inner_bindings() {
 }
 
 #[test]
+fn composed_token_scans_follow_overrides_and_keep_the_outer_span() {
+    let base = parse_grammar_source(
+        "grammar base
+         rule list = object (`,` object)*
+         rule object token = spelling
+         rule spelling raw = `#` `-`? digits
+         rule digits raw = [0-9]+
+         end",
+    );
+    let child = parse_grammar_source(
+        "grammar hex extends base
+         rule digits raw := [0-9a-f]+
+         end",
+    );
+    let g = Grammar::compose(base, [child]).unwrap();
+    let mut parser = g.parser();
+    let input = " #-ab, #f, #12";
+    let mut names = Vec::new();
+    let metrics = parser
+        .visit("list", input, 20, |event| {
+            if let SyntaxEvent::Token(t) = event
+                && t.kind.name() == Some("object")
+            {
+                names.push((t.text, t.span, t.origin.unwrap()));
+            }
+        })
+        .unwrap();
+    assert_eq!(names.len(), 3);
+    assert_eq!(names[0].0, "#-ab");
+    assert_eq!(names[0].1, Span::new(21, 25));
+    assert_eq!(
+        g.declaration(names[0].2.declaration).unwrap().name,
+        "object"
+    );
+    assert_eq!(metrics.memo_entries, 1);
+    let mut calls = Vec::new();
+    let traced = parser.inspect_with_reads("list", input, 20, |r| calls.push(r));
+    assert_eq!(traced, parser.inspect("list", input, 20));
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[0].examined, Span::new(21, 26));
+    let mut values = Vec::new();
+    let mut refs = CollectInto::new(&mut values, |m| {
+        (m.rule == "object").then_some((m.text, m.span, m.origin))
+    });
+    parser.reduce("list", input, 20, &mut refs).unwrap();
+    assert_eq!(names, values);
+    assert!(parser.parse("list", "#- 1", 0).is_err());
+}
+
+#[test]
+fn token_scans_preserve_internal_trivia_and_fall_back_for_nonraw_helpers() {
+    let grammar = Grammar::compile(
+        "rule root = pair word
+         rule pair token = `:` `-`
+         rule word token = body
+         rule body = [a] `!`",
+    )
+    .unwrap();
+    let mut p = grammar.parser();
+    let parsed = p.parse("root", ": - a !", 0).unwrap();
+    let root = parsed.matched().unwrap();
+    assert_eq!(root.find_rule("pair").unwrap().text(), ": -");
+    assert_eq!(root.find_rule("word").unwrap().text(), "a !");
+    assert_eq!(parsed.metrics.memo_entries, 3);
+}
+
+#[test]
 fn opaque_calls_keep_only_the_token_and_the_leading_trivia() {
     let grammar = Grammar::compile(
         "rule trivia raw = [ ]+ #space

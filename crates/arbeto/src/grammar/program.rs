@@ -5,15 +5,24 @@
 use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use core::{num::NonZeroU32, ops::Range};
 
-use super::{Grammar, Origin, RuleExpression, RuleId};
+use super::{Grammar, Origin, RuleExpression, RuleId, RuleShape, TriviaMode};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Program<'g> {
     definitions: Vec<Definition<'g>>,
+    // Call-free bodies linked against this entry grammar, including
+    // inherited tokens whose helper definitions may have changed.
+    scans: Vec<Option<Scan>>,
     applications: Vec<Application>,
     parameters: Vec<(usize, Scope)>,
     code: Vec<Op<'g>>,
     terminals: Vec<(Terminal<'g>, Option<u128>)>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Scan {
+    pub body: Body,
+    pub raw: bool,
 }
 
 /// Contiguous instruction range in the owning program.
@@ -195,7 +204,47 @@ impl<'g> Program<'g> {
             let definition = Definition { body, growth };
             program.definitions.push(definition);
         }
+        pool.params = &[];
+        let mut parts = Vec::new();
+        for slot in &grammar.slots {
+            let (rule, owner) = grammar.resolve_slot(*slot);
+            parts.clear();
+            // A plain alias can enter a raw helper after skipping trivia
+            // once. Never flatten a mix of raw and skipping components.
+            let raw = rule.trivia == TriviaMode::Raw
+                || matches!(
+                    rule.expression,
+                    RuleExpression::Rule(_) | RuleExpression::Super(_)
+                );
+            let mut remaining = MAX_SCAN_PARTS;
+            let scan = if rule.shape == RuleShape::Token
+                && rule.params.is_empty()
+                && rule.excluded_text.is_empty()
+                && scan_parts(
+                    grammar,
+                    raw.then_some(owner),
+                    &rule.expression,
+                    &mut parts,
+                    &mut remaining,
+                ) {
+                let start = program.code.len();
+                for part in &parts {
+                    program.lower(grammar, part, &mut pool, Scope::RULE);
+                }
+                Some(Scan {
+                    body: start..program.code.len(),
+                    raw,
+                })
+            } else {
+                None
+            };
+            program.scans.push(scan);
+        }
         program
+    }
+
+    pub(crate) fn scan(&self, id: RuleId) -> Option<&Scan> {
+        self.scans[id.0].as_ref()
     }
 
     pub(super) fn definition(&self, index: usize) -> &Definition<'g> {
@@ -446,6 +495,62 @@ impl<'g> Program<'g> {
         });
         self.code.push(Op::Match(*index));
     }
+}
+
+// Limit both compilation stack depth and code duplication, including cycles.
+const MAX_SCAN_PARTS: usize = 32;
+
+// Only fuse straight-line token components. Other expressions keep
+// their ordinary call, cut and label boundaries.
+fn scan_parts<'a, 'g>(
+    entry: &'a Grammar<'g>,
+    owner: Option<&'a Grammar<'g>>,
+    expr: &'a RuleExpression<'g>,
+    parts: &mut Vec<&'a RuleExpression<'g>>,
+    remaining: &mut usize,
+) -> bool {
+    use RuleExpression::*;
+    if *remaining == 0 {
+        return false;
+    }
+    *remaining -= 1;
+    match expr {
+        Sequence(items) => {
+            return items
+                .iter()
+                .all(|e| scan_parts(entry, owner, e, parts, remaining));
+        }
+        Rule(_) | Super(_) => {
+            let Some(owner) = owner else {
+                return false;
+            };
+            let Some((scope, id)) = Call::bind(owner, expr).and_then(|c| c.target(entry, owner))
+            else {
+                return false;
+            };
+            let target = scope.resolve_call(id).expect("bound helper");
+            return target.rule.trivia == TriviaMode::Raw
+                && target.rule.params.is_empty()
+                && target.rule.excluded_text.is_empty()
+                && scan_parts(
+                    entry,
+                    Some(target.owner),
+                    &target.rule.expression,
+                    parts,
+                    remaining,
+                );
+        }
+        Literal(_) | AsciiCaselessLiteral(_) | CharacterClass(_) => {}
+        Optional(inner)
+            if matches!(
+                **inner,
+                Literal(_) | AsciiCaselessLiteral(_) | CharacterClass(_)
+            ) => {}
+        ZeroOrMore(inner) | OneOrMore(inner) if matches!(**inner, CharacterClass(_)) => {}
+        _ => return false,
+    }
+    parts.push(expr);
+    true
 }
 
 impl Call {

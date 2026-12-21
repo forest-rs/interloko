@@ -201,7 +201,8 @@ impl fmt::Display for SyntaxRole {
 /// both named-rule dispatch and parametric-rule application.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ParseMetrics {
-    /// Number of concrete named-rule dispatches requested.
+    /// Number of concrete named-rule dispatches requested, including
+    /// token scans that bypass the memo table.
     pub rule_attempts: usize,
     /// Number of dispatches or parametric applications satisfied from
     /// the per-parse memo table.

@@ -47,7 +47,11 @@ impl Audit {
         self.edits += 1;
         let mut after = HashMap::new();
         for call in trace(parser, source) {
-            assert!(after.insert(key(call), call).is_none());
+            // A scan may run again after backtracking. Repeated evaluations
+            // at the same position must agree on the match and its reads.
+            if let Some(previous) = after.insert(key(call), call) {
+                assert_eq!(previous, call);
+            }
         }
         // Compare only invocations reached on both paths. Each edit is
         // an insertion or deletes one ASCII byte. The suffix strictly
