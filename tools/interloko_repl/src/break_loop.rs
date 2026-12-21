@@ -337,8 +337,9 @@ impl<'a, 'catalog, W: Write, E: Write> BreakLoop<'a, 'catalog, W, E> {
                     .strip_prefix("frame:")
                     .and_then(|index| index.parse::<usize>().ok())
                     .and_then(|index| condition.frames.get(index));
-                match target {
-                    Some(target) if let Some(refusal) = &target.code.retry_refusal => {
+                let refusal = target.and_then(|target| target.code.retry_refusal.as_ref());
+                match (target, refusal) {
+                    (_, Some(refusal)) => {
                         writeln!(
                             self.stderr,
                             "error: {frame} cannot be retried with the edited code: {refusal}; \
@@ -346,7 +347,7 @@ impl<'a, 'catalog, W: Write, E: Write> BreakLoop<'a, 'catalog, W, E> {
                         )?;
                         None
                     }
-                    Some(target) if target.code.is_retryable() => Some(Choice::Retry {
+                    (Some(target), None) if target.code.is_retryable() => Some(Choice::Retry {
                         frame: target.frame.activation.clone(),
                     }),
                     _ => {

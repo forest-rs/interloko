@@ -2,6 +2,7 @@
 name = "interloko_corpus"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "Small-program corpus runner for Interloko compiler sessions."
 

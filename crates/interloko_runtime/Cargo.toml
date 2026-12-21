@@ -2,6 +2,7 @@
 name = "interloko_runtime"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "Interloko runtime layout, host-call signatures, and execution_tape host support."
 
