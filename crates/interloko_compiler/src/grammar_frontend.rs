@@ -3027,15 +3027,13 @@ fn prepare_staged_grammar(
             continue;
         }
         let adapter_rules = adapter.direct_rules(grammar_id);
-        let adapter_compiled =
-            compiled_adapter_grammar(adapter.grammar_name(), &adapter_rules, &base_compiled);
-        let adapter_direct_rule_ids = adapter_compiled
-            .direct_rules()
-            .iter()
-            .map(|rule| GrammarRuleId::new(grammar_id, rule.name))
-            .collect();
-        let adapter_effective_rules =
-            projected_effective_rules(&adapter_compiled, grammar_id, adapter.grammar_slug());
+        let adapter_direct_rule_ids = adapter_rules.iter().map(|rule| rule.id).collect();
+        let adapter_effective_rules = staged_effective_rules(
+            &base_rules,
+            &adapter_rules,
+            grammar_id,
+            adapter.grammar_slug(),
+        );
         let adapter_effective_rule_ids = adapter_effective_rules
             .iter()
             .map(|rule| rule.id)
@@ -3243,16 +3241,41 @@ fn expression_label(expression: &RuleExpression<'_>) -> String {
     }
 }
 
-fn compiled_adapter_grammar<'a>(
-    grammar_name: &'a str,
-    direct_rules: &'a [GrammarRule],
-    parent: &arbeto::Grammar<'a>,
-) -> arbeto::Grammar<'a> {
-    let authored: Vec<arbeto::SourceAuthoredRule<'a>> = direct_rules
+// A staged adapter owns its parser. Its reflected rules describe names and
+// provenance, and may reference constructs implemented entirely by the host.
+// Replacements keep their base position, then new declarations follow.
+fn staged_effective_rules(
+    base: &[GrammarRule],
+    direct: &[GrammarRule],
+    grammar: GrammarId,
+    slug: &str,
+) -> Vec<EffectiveGrammarRule> {
+    use EffectiveGrammarRuleResolution::{Direct, Inherited, Override};
+
+    let inherited =
+        base.iter().map(
+            |parent| match direct.iter().find(|rule| rule.name == parent.name) {
+                Some(rule) => (rule, Override, Some(parent.id)),
+                None => (parent, Inherited, None),
+            },
+        );
+    let added = direct
         .iter()
-        .map(|rule| arbeto::SourceAuthoredRule::new(rule.name.as_str(), rule.expression.clone()))
-        .collect();
-    arbeto::Grammar::compile_named_with_parent(grammar_name, authored, parent)
+        .filter(|rule| !base.iter().any(|parent| parent.name == rule.name))
+        .map(|rule| (rule, Direct, None));
+    inherited
+        .chain(added)
+        .map(|(rule, resolution, overridden_rule)| EffectiveGrammarRule {
+            id: GrammarRuleId::new(grammar, &format!("effective:{}", rule.name)),
+            grammar,
+            grammar_slug: slug.to_string(),
+            name: rule.name.clone(),
+            selected_rule: rule.id,
+            selected_rule_grammar: rule.grammar,
+            overridden_rule,
+            resolution,
+        })
+        .collect()
 }
 
 fn projected_effective_rules(
