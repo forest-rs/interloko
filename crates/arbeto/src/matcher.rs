@@ -326,12 +326,7 @@ impl<'p, 'g> ParseStorage<'p, 'g> {
             source,
             source_offset,
             root_lookup,
-            trivia_first: match root_lookup.trivia_policy() {
-                TriviaPolicy::Rule(name) => root_lookup
-                    .resolve_rule(name)
-                    .map_or(First::ANY, |target| target.first),
-                _ => First::ANY,
-            },
+            trivia_first: root_lookup.trivia_first(),
             growth: &mut self.growth,
             calls: &mut self.calls,
             bindings: &mut self.bindings,
@@ -910,10 +905,11 @@ fn interpret_rule<'p, 'g>(
     position: usize,
     usage: RuleUse,
 ) -> Result<NodeId, ParseFailure<'g>> {
-    let Some(target) = lookup.resolve_rule(name) else {
+    let Some(id) = lookup.rule_id(name) else {
         return Err(context.missing_rule(name, position));
     };
-    match enter_rule(context, lookup, target, position, usage)? {
+    let (target, first) = lookup.call_entry(id, context.root_lookup);
+    match enter_rule(context, target, first, position, usage)? {
         ControlFlow::Break(node) => Ok(node),
         ControlFlow::Continue(rule) => execute_body(context, rule),
     }
@@ -936,23 +932,18 @@ struct RuleFrame<'p, 'g> {
 
 fn enter_rule<'p, 'g>(
     context: &mut ParseContext<'_, 'p, 'g, '_>,
-    lookup: &'p Grammar<'g>,
     target: ResolvedRule<'p, 'g>,
+    first: First,
     position: usize,
     usage: RuleUse,
 ) -> Result<ControlFlow<NodeId, RuleFrame<'p, 'g>>, ParseFailure<'g>> {
-    // Only the entry table has predictions for this composition. A
-    // local or super call can still dispatch back into the entry grammar.
-    if !context.collect_expected
-        && target.first != First::ANY
-        && lookup.layer_id() == context.root_lookup.layer_id()
-    {
+    if !context.collect_expected && first != First::ANY {
         let start = if target.rule.trivia == TriviaMode::Raw {
             position
         } else {
             context.skip_trivia(position)
         };
-        if !target.first.allows(&context.source.as_bytes()[start..]) {
+        if !first.allows(&context.source.as_bytes()[start..]) {
             return Err(ParseFailure::rejected(start));
         }
     }
@@ -1016,6 +1007,7 @@ fn enter_rule<'p, 'g>(
 impl<'p, 'g> RuleFrame<'p, 'g> {
     /// Start the definition or resume it after an alternative returns.
     /// Only a final result completes the memo slot.
+    #[inline]
     fn advance(
         &self,
         context: &mut ParseContext<'_, 'p, 'g, '_>,
@@ -1274,6 +1266,7 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
         end
     }
 
+    #[inline]
     fn receive(
         &self,
         context: &mut ParseContext<'_, 'p, 'g, '_>,
@@ -1292,6 +1285,7 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
         Ok(context.node_end(node))
     }
 
+    #[inline]
     fn resume(
         &mut self,
         context: &mut ParseContext<'_, 'p, 'g, '_>,
@@ -1334,10 +1328,10 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                     let (scope, index) = call
                         .target(context.root_lookup, self.author)
                         .expect("bound call");
-                    let target = scope.resolve_call(index).expect("bound rule");
+                    let (target, first) = scope.call_entry(index, context.root_lookup);
                     let name = target.rule.name;
                     let is_super = matches!(call, Call::Super(_));
-                    match enter_rule(context, scope, target, self.pos, RuleUse::Child) {
+                    match enter_rule(context, target, first, self.pos, RuleUse::Child) {
                         Ok(ControlFlow::Continue(rule)) => match rule.advance(context, None) {
                             ControlFlow::Break(node) => self.receive(context, node, name, is_super),
                             ControlFlow::Continue(child) => {

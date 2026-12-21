@@ -1329,7 +1329,6 @@ fn compile_stack_entry<'g>(
 
 pub(crate) struct ResolvedRule<'a, 'g> {
     pub id: DeclarationId,
-    pub first: First,
     pub rule: &'a SourceAuthoredRule<'g>,
     pub owner: &'a Grammar<'g>,
 }
@@ -1381,12 +1380,32 @@ impl<'g> Grammar<'g> {
         self.resolve_call(self.rule_id(name)?)
     }
 
+    pub(crate) fn trivia_first(&self) -> First {
+        match self.trivia_policy {
+            TriviaPolicy::Rule(name) => self
+                .rule_id(name)
+                .map_or(First::ANY, |id| self.slots[id.0].first),
+            _ => First::ANY,
+        }
+    }
+
+    /// Only the entry table predicts calls for the current composition.
+    /// Local and super bodies may dispatch back into that table.
+    pub(crate) fn call_entry(&self, id: RuleId, entry: &Self) -> (ResolvedRule<'_, 'g>, First) {
+        let target = self.resolve_call(id).expect("bound rule");
+        let first = if self.layer_id() == entry.layer_id() {
+            self.slots[id.0].first
+        } else {
+            First::ANY
+        };
+        (target, first)
+    }
+
     pub(crate) fn resolve_call(&self, RuleId(index): RuleId) -> Option<ResolvedRule<'_, 'g>> {
         let slot = *self.slots.get(index)?;
         let (rule, owner) = self.resolve_slot(slot);
         Some(ResolvedRule {
             id: DeclarationId(owner.first_id + slot.index),
-            first: slot.first,
             rule,
             owner,
         })
