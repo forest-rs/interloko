@@ -207,7 +207,8 @@ pub struct ParseMetrics {
     /// the per-parse memo table.
     pub memo_hits: usize,
     /// Number of dispatches or parametric applications that missed the
-    /// memo table and evaluated the rule body.
+    /// memo table. A document can satisfy a miss from a previous
+    /// revision's subtree index before evaluating the rule body.
     pub memo_misses: usize,
     /// Number of entries stored in all memo tables at the end of the parse.
     pub memo_entries: usize,

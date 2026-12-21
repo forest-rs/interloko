@@ -3,6 +3,7 @@
 use alloc::vec::Vec;
 use core::{fmt, ops::Range};
 
+use crate::matcher::{SubtreeIndex, SubtreeWork};
 use crate::{
     Parse, ParseError, ParseMetrics, Parser, RecoveryReport, Span, SyntaxNode, SyntaxTree,
 };
@@ -33,15 +34,23 @@ use crate::{
 pub struct Document<'a, 'g> {
     parser: Parser<'a, 'g>,
     rule: &'g str,
-    recovering: bool,
+    mode: Mode,
     revision: u64,
     regions: Vec<Region<'g>>,
+}
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Inspect,
+    Recover,
+    Subtrees(crate::DeclarationId),
 }
 
 /// A region in the current revision. Syntax and errors share file coordinates.
 #[derive(Debug)]
 pub struct Region<'g> {
     tree: SyntaxTree<'g>,
+    index: SubtreeIndex,
     /// Diagnostics in source order, including any unparsed suffix.
     pub errors: Vec<ParseError<'g>>,
     /// Work when this region was last parsed, even if it has since moved.
@@ -57,10 +66,11 @@ impl<'g> Region<'g> {
         self.tree.root()
     }
 
-    fn from_parse(parse: Parse<'g, '_>) -> Self {
+    fn from_parse(parse: Parse<'g, '_>, index: SubtreeIndex) -> Self {
         let (tree, errors, metrics, recovery) = parse.into_parts();
         Self {
             tree,
+            index,
             errors,
             metrics,
             recovery,
@@ -95,7 +105,9 @@ pub struct DocumentChange {
     pub parsed_bytes: usize,
     /// Total source bytes kept without parsing.
     pub reused_bytes: usize,
-    /// Indexed elements reused, including region roots and leaves.
+    /// Complete subtrees copied inside changed regions, excluding whole-region reuse.
+    pub reused_subtrees: usize,
+    /// Indexed elements reused, including entire regions and copied subtrees.
     pub reused_nodes: usize,
 }
 
@@ -146,10 +158,36 @@ impl<'a, 'g> Document<'a, 'g> {
         Self {
             parser,
             rule,
-            recovering: false,
+            mode: Mode::Inspect,
             revision: 0,
             regions: Vec::new(),
         }
+    }
+
+    /// Track successful calls to `item` for reuse within changed regions.
+    ///
+    /// Pick a meaningful unit such as a statement or a declaration. Only
+    /// calls that produce one nonempty subtree can be reused. A rule that
+    /// inlines several children has no single subtree to retain. Returns
+    /// `None` for an unknown item or one requiring arguments.
+    ///
+    /// This enables read tracing and stores an index per region. Matching
+    /// still starts at the root. The parser can skip the body of a call
+    /// when its examined input, including any EOF probe, is unchanged.
+    /// It copies the corresponding entries into the new flat syntax tree.
+    /// The previous revision is then released. If the matcher has to break
+    /// a recursion cycle at the same position, it falls back to full
+    /// inspection and discards the region's index.
+    #[must_use]
+    pub fn with_subtrees(parser: Parser<'a, 'g>, rule: &'g str, item: &str) -> Option<Self> {
+        let target = parser.grammar().effective_rule(item)?;
+        if !target.rule.params.is_empty() {
+            return None;
+        }
+        Some(Self {
+            mode: Mode::Subtrees(target.declaration_id),
+            ..Self::new(parser, rule)
+        })
     }
 
     /// Use [`Parser::parse_recovering`] instead. The parser's configured
@@ -157,7 +195,7 @@ impl<'a, 'g> Document<'a, 'g> {
     #[must_use]
     pub fn recovering(parser: Parser<'a, 'g>, rule: &'g str) -> Self {
         Self {
-            recovering: true,
+            mode: Mode::Recover,
             ..Self::new(parser, rule)
         }
     }
@@ -177,6 +215,9 @@ impl<'a, 'g> Document<'a, 'g> {
     /// Release spare region slots and parser scratch space. Current syntax stays valid.
     pub fn compact(&mut self) {
         self.regions.shrink_to_fit();
+        for region in &mut self.regions {
+            region.index.compact();
+        }
         self.parser.release_storage();
     }
 
@@ -184,8 +225,10 @@ impl<'a, 'g> Document<'a, 'g> {
     /// for this call only. Spans are absolute UTF-8 byte ranges into `source`.
     ///
     /// Reuse the longest byte-identical prefix and suffix of whole regions,
-    /// shifting their diagnostics and roots. Parse the remaining window from
-    /// scratch. Comparison can read all framed bytes. Gaps are never copied.
+    /// shifting their diagnostics and roots. [`Self::with_subtrees`] also
+    /// pairs changed regions by position when the window has the same number
+    /// of regions in both revisions. Other regions are parsed from scratch.
+    /// Comparison can read all framed bytes. Gaps are never copied.
     /// Rejected updates leave the revision, syntax and diagnostics unchanged.
     pub fn update(
         &mut self,
@@ -222,19 +265,45 @@ impl<'a, 'g> Document<'a, 'g> {
         let replaced = prefix..self.regions.len() - suffix;
         let parsed = prefix..spans.len() - suffix;
         let mut parsed_bytes = 0;
-        let added = spans[parsed.clone()].iter().map(|span| {
-            let input = text(span);
-            parsed_bytes += input.len();
-            let parse = if self.recovering {
-                self.parser.parse_recovering(self.rule, input, span.start)
-            } else {
-                self.parser.inspect(self.rule, input, span.start)
-            };
-            Region::from_parse(parse)
-        });
-        self.regions.splice(replaced.clone(), added);
         let mut reused_bytes = 0;
         let mut reused_nodes = 0;
+        let mut scratch = SubtreeWork::default();
+        let mut parse_region = |span: &Span, previous: Option<&Region<'g>>| {
+            let input = text(span);
+            parsed_bytes += input.len();
+            let (parse, index) = match self.mode {
+                Mode::Subtrees(item) => self.parser.inspect_edit(
+                    self.rule,
+                    input,
+                    span.start,
+                    item,
+                    &mut scratch,
+                    previous.map(|old| (&old.tree, &old.index)),
+                ),
+                Mode::Inspect => (
+                    self.parser.inspect(self.rule, input, span.start),
+                    SubtreeIndex::default(),
+                ),
+                Mode::Recover => (
+                    self.parser.parse_recovering(self.rule, input, span.start),
+                    SubtreeIndex::default(),
+                ),
+            };
+            Region::from_parse(parse, index)
+        };
+        if matches!(self.mode, Mode::Subtrees(_)) && parsed.len() == replaced.len() {
+            for (region, span) in self.regions[replaced.clone()]
+                .iter_mut()
+                .zip(&spans[parsed.clone()])
+            {
+                *region = parse_region(span, Some(region));
+            }
+        } else {
+            let added = spans[parsed.clone()]
+                .iter()
+                .map(|span| parse_region(span, None));
+            self.regions.splice(replaced.clone(), added);
+        }
         let (before, rest) = self.regions.split_at_mut(prefix);
         let after = &mut rest[parsed.len()..];
         let unchanged = before
@@ -253,7 +322,8 @@ impl<'a, 'g> Document<'a, 'g> {
             parsed,
             parsed_bytes,
             reused_bytes,
-            reused_nodes,
+            reused_nodes: reused_nodes + scratch.nodes,
+            reused_subtrees: scratch.reused,
         })
     }
 }
@@ -270,19 +340,153 @@ mod tests {
         for (region, span) in doc.regions().iter().zip(spans) {
             let input = &source[span.start..span.end];
             fresh.set_recovery_limit(region.recovery.limit);
-            let expected = if doc.recovering {
+            let expected = if matches!(doc.mode, Mode::Recover) {
                 fresh.parse_recovering(doc.rule, input, span.start)
             } else {
                 fresh.inspect(doc.rule, input, span.start)
             };
             assert_eq!(region.root(), expected.root());
             assert_eq!(region.errors, expected.errors);
-            assert_eq!(region.metrics, expected.metrics);
+            if !matches!(doc.mode, Mode::Subtrees(_)) {
+                assert_eq!(region.metrics, expected.metrics);
+            }
             assert_eq!(region.recovery, expected.recovery);
             for node in region.root().walk() {
                 assert_eq!(node.subtree_len(), node.walk().count());
             }
         }
+    }
+
+    #[test]
+    fn changed_region_reuses_siblings_and_keeps_their_metadata() {
+        let grammar = Grammar::compile(
+            "rule root = item+
+             rule item = value:word `;` #decl => take()
+             rule word token = [a-z]+
+             rule trivia raw = [ ]+ #space | `/*` until(`*/`) `*/` #comment",
+        )
+        .unwrap();
+        let mut doc = Document::with_subtrees(grammar.parser(), "root", "item").unwrap();
+        for (source, expected) in [
+            ("a; b; c /*π*/;", 0),
+            ("a; longer; c /*π*/;", 2),
+            ("a; b; c /*π*/;", 2),
+            ("a; b; c /*λ*/;", 2),
+        ] {
+            let spans = [Span::new(0, source.len())];
+            let change = doc.update(doc.revision(), source, &spans).unwrap();
+            compare(&doc, source, &spans);
+            assert_eq!(change.reused_subtrees, expected);
+            doc.compact();
+        }
+    }
+
+    fn edit(doc: &mut Document<'_, '_>, source: &str) -> DocumentChange {
+        let spans = [Span::new(0, source.len())];
+        let change = doc.update(doc.revision(), source, &spans).unwrap();
+        compare(doc, source, &spans);
+        change
+    }
+
+    #[test]
+    fn changing_the_caller_rebinds_a_shared_subtree() {
+        let grammar = Grammar::compile(
+            "rule root = [a] left:item | [b] right:item
+             rule item = name:word `;` => take(value: name)
+             rule word token = [a-z]+",
+        )
+        .unwrap();
+        let mut doc = Document::with_subtrees(grammar.parser(), "root", "item").unwrap();
+        edit(&mut doc, "afoo;");
+        let change = edit(&mut doc, "bfoo;");
+        assert_eq!(change.reused_subtrees, 1);
+        let root = doc.regions()[0].root().find_rule("root").unwrap();
+        let item = root.child_by_binding("right").unwrap();
+        let action = item.action(&grammar).unwrap();
+        assert_eq!(action.name, "take");
+        assert_eq!(
+            item.captures(action, "value")
+                .unwrap()
+                .next()
+                .unwrap()
+                .text(),
+            "foo"
+        );
+    }
+
+    #[test]
+    fn nested_calls_survive_a_copy_then_an_edit_inside_the_copy() {
+        let grammar = Grammar::compile(
+            "rule root = item+
+             rule item = `(` item+ `)` | [a-z]",
+        )
+        .unwrap();
+        let mut doc = Document::with_subtrees(grammar.parser(), "root", "item").unwrap();
+        edit(&mut doc, "a(bcd)");
+        assert_eq!(edit(&mut doc, "xx(bcd)").reused_subtrees, 1);
+        // Both x siblings and b,d in the relocated group.
+        assert_eq!(edit(&mut doc, "xx(bed)").reused_subtrees, 4);
+        assert_eq!(edit(&mut doc, "xx(bcd)").reused_subtrees, 4);
+    }
+
+    #[test]
+    fn failed_longer_choices_and_eof_probes_invalidate_the_whole_call() {
+        let grammar = Grammar::compile(
+            "rule root = item [!?]?
+             rule item = name `(` `)` | name
+             rule name token raw = [a-z]+",
+        )
+        .unwrap();
+        let mut doc = Document::with_subtrees(grammar.parser(), "root", "item").unwrap();
+        for source in [
+            "foo", "foo()", "foo!", "foo()", "foo(", "foo", "foobar", "?", "foo",
+        ] {
+            assert_eq!(edit(&mut doc, source).reused_subtrees, 0, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_common_utf8_leading_byte_is_not_a_complete_predicate_read() {
+        let grammar = Grammar::compile(
+            "rule root raw = item [πρ]
+             rule item raw = [a] &[π] #pi | [a] #other",
+        )
+        .unwrap();
+        let mut doc = Document::with_subtrees(grammar.parser(), "root", "item").unwrap();
+        edit(&mut doc, "aπ");
+        assert_eq!(edit(&mut doc, "aρ").reused_subtrees, 0);
+    }
+
+    #[test]
+    fn active_cycle_results_are_never_seeded_in_a_different_context() {
+        let grammar = Grammar::compile(
+            "rule root = [a] x | [b] y
+             rule x = y [x] | [z]
+             rule y = x [y] | [z]",
+        )
+        .unwrap();
+        let mut doc = Document::with_subtrees(grammar.parser(), "root", "y").unwrap();
+        edit(&mut doc, "azx");
+        assert_eq!(edit(&mut doc, "bzx").reused_subtrees, 0);
+        assert_eq!(edit(&mut doc, "bzy").reused_subtrees, 0);
+    }
+
+    #[test]
+    fn speculative_imports_do_not_appear_in_the_winning_tree_or_counts() {
+        let grammar = Grammar::compile(
+            "rule root = item [!] | word [?]
+             rule item = word
+             rule word token = [a-z]
+             rule apply<t> = t",
+        )
+        .unwrap();
+        assert!(Document::with_subtrees(grammar.parser(), "root", "missing").is_none());
+        assert!(Document::with_subtrees(grammar.parser(), "root", "apply").is_none());
+        let mut doc = Document::with_subtrees(grammar.parser(), "root", "item").unwrap();
+        edit(&mut doc, "x!");
+        let change = edit(&mut doc, "x?");
+        assert_eq!(change.reused_nodes, 0);
+        assert_eq!(edit(&mut doc, "x!").reused_subtrees, 0);
     }
 
     #[test]

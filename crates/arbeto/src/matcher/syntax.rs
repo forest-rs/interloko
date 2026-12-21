@@ -1,6 +1,8 @@
 //! Retain a region in preorder. Child widths partition the parent's text,
 //! and subtree lengths let a cursor skip descendants in constant time.
 
+pub(crate) mod reuse;
+
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -376,9 +378,19 @@ fn render<'g, 's>(
             SyntaxKind::RecoveryError
         })
     };
-    events::emit_region(context, root, error.as_ref(), recover, |event| {
-        builder.push(event)
-    });
+    if let Some(edit) = context.edit.take() {
+        events::emit_region(
+            context,
+            root,
+            error.as_ref(),
+            recover,
+            edit.sink(&mut builder),
+        );
+    } else {
+        events::emit_region(context, root, error.as_ref(), recover, |event| {
+            builder.push(event)
+        });
+    }
     errors.extend(error);
     (builder, errors)
 }
@@ -422,7 +434,7 @@ pub(super) fn repetition<'g, 's>(
         root,
         None,
         |_| None,
-        |event| {
+        |event: SyntaxEvent<'g, 's>| {
             if let SyntaxEvent::Token(skipped) = event
                 && skipped.kind == SyntaxKind::RecoveryError
             {
@@ -475,7 +487,11 @@ impl<'g> Builder<'g> {
         // Bound the estimate by the winning prefix so a failed parse or a large
         // unparsed suffix cannot reserve a second copy of the match arena.
         let capacity = root.map_or(2, |id| {
-            1 + context.arena.nodes.len().min(context.node_end(id))
+            let estimate = 1 + context.arena.nodes.len().min(context.node_end(id));
+            context
+                .edit
+                .as_ref()
+                .map_or(estimate, |edit| estimate.max(edit.capacity_hint()))
         });
         Self {
             entries: Vec::with_capacity(capacity),

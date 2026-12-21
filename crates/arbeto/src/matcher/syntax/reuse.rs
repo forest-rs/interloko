@@ -1,0 +1,260 @@
+//! Keep only successful calls that actually contributed one visible subtree.
+//! All offsets are local to a region. No arena or prior source survives an edit.
+
+use alloc::vec::Vec;
+
+use super::{Builder, SyntaxElement, SyntaxEvent, SyntaxTree, events};
+use crate::DeclarationId;
+use crate::matcher::{MatchArena, NodeId};
+
+#[derive(Debug)]
+struct Anchor {
+    position: usize,
+    // One past the source length includes an EOF dependency.
+    examined: usize,
+    entry: usize,
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct Index {
+    anchors: Vec<Anchor>,
+}
+
+#[derive(Default)]
+pub(crate) struct Scratch {
+    candidates: Vec<Candidate>,
+    pub(crate) reused: usize,
+    pub(crate) nodes: usize,
+}
+
+impl Index {
+    pub(crate) fn compact(&mut self) {
+        self.anchors.shrink_to_fit();
+    }
+
+    pub(in crate::matcher) fn finish(&mut self) {
+        self.anchors.sort_unstable_by_key(|a| a.position);
+    }
+}
+
+struct Previous<'a, 'g> {
+    tree: &'a SyntaxTree<'g>,
+    index: &'a Index,
+    prefix: usize,
+    suffix: usize,
+    len: usize,
+}
+
+impl Previous<'_, '_> {
+    fn find(&self, position: usize) -> Option<usize> {
+        // Anchor a suffix call at its distance from EOF. Prefix calls
+        // have to fit completely before the first differing scalar.
+        let suffix = self.len - position <= self.suffix;
+        let old = if suffix {
+            self.tree.source.len() - (self.len - position)
+        } else if position < self.prefix {
+            position
+        } else {
+            return None;
+        };
+        let anchors = &self.index.anchors;
+        let i = anchors.binary_search_by_key(&old, |a| a.position).ok()?;
+        let anchor = &anchors[i];
+        (suffix || anchor.examined <= self.prefix).then_some(i)
+    }
+}
+
+struct Candidate {
+    node: NodeId,
+    position: usize,
+    examined: usize,
+    reused: Option<usize>,
+}
+
+pub(in crate::matcher) struct Edit<'a, 'g> {
+    pub(in crate::matcher) rule: DeclarationId,
+    pub(in crate::matcher) cyclic: bool,
+    previous: Option<Previous<'a, 'g>>,
+    // Memo results can be speculative. Join them to syntax by arena node
+    // only when the winning derivation is emitted.
+    scratch: &'a mut Scratch,
+    output: &'a mut Index,
+}
+
+impl<'a, 'g> Edit<'a, 'g> {
+    pub(in crate::matcher) fn new(
+        rule: DeclarationId,
+        scratch: &'a mut Scratch,
+        previous: Option<(&'a SyntaxTree<'g>, &'a Index)>,
+        source: &str,
+        output: &'a mut Index,
+    ) -> Self {
+        scratch.candidates.clear();
+        let previous = previous.map(|(tree, index)| {
+            let prefix = tree
+                .source
+                .bytes()
+                .zip(source.bytes())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let suffix = tree
+                .source
+                .bytes()
+                .rev()
+                .zip(source.bytes().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            Previous {
+                tree,
+                index,
+                prefix: source.floor_char_boundary(prefix),
+                suffix,
+                len: source.len(),
+            }
+        });
+        Self {
+            rule,
+            previous,
+            cyclic: false,
+            scratch,
+            output,
+        }
+    }
+
+    pub(in crate::matcher) fn lookup(
+        &self,
+        rule: DeclarationId,
+        position: usize,
+        start: usize,
+        arena: &mut MatchArena<'g>,
+    ) -> Option<(NodeId, usize, usize)> {
+        if self.rule != rule {
+            return None;
+        }
+        let old = self.previous.as_ref()?;
+        let index = old.find(position)?;
+        let anchor = &old.index.anchors[index];
+        let entry = &old.tree.entries[anchor.entry];
+        let examined = position + (anchor.examined - anchor.position);
+        let node = arena.record(
+            entry.kind,
+            start,
+            start + entry.width,
+            0..0,
+            entry.alternative_name,
+            entry.origin,
+        );
+        Some((node, index, examined))
+    }
+
+    pub(in crate::matcher) fn record(
+        &mut self,
+        node: NodeId,
+        position: usize,
+        examined: usize,
+        reused: Option<usize>,
+    ) {
+        self.scratch.candidates.push(Candidate {
+            node,
+            position,
+            examined,
+            reused,
+        });
+    }
+
+    // A substituted body occupies one match node, however large the
+    // syntax it represents. Estimate from the prior tree for small edits.
+    pub(super) fn capacity_hint(&self) -> usize {
+        self.previous.as_ref().map_or(0, |old| {
+            // A large insertion can be a single token or a comment.
+            // Limit any speculative growth to one ordinary builder step.
+            let growth = old
+                .len
+                .saturating_sub(old.tree.source.len())
+                .min(1 + old.tree.entries.len() / 4);
+            old.tree
+                .entries
+                .len()
+                .saturating_add(growth)
+                .min(old.len.saturating_add(1))
+        })
+    }
+
+    pub(super) fn sink<'b>(
+        &'b mut self,
+        builder: &'b mut Builder<'g>,
+    ) -> impl for<'s> events::Sink<'g, 's> {
+        if !self.scratch.candidates.is_empty() {
+            let hint = self
+                .previous
+                .as_ref()
+                .map_or(self.scratch.candidates.len(), |old| {
+                    old.index.anchors.len().min(old.len)
+                });
+            self.output.anchors.reserve_exact(hint);
+        }
+        self.scratch.candidates.sort_unstable_by_key(|c| c.node);
+        Edited {
+            edit: self,
+            builder,
+        }
+    }
+}
+
+struct Edited<'b, 'a, 'g> {
+    edit: &'b mut Edit<'a, 'g>,
+    builder: &'b mut Builder<'g>,
+}
+
+impl<'g, 's> events::Sink<'g, 's> for Edited<'_, '_, 'g> {
+    fn event(&mut self, event: SyntaxEvent<'g, 's>) {
+        self.builder.push(event);
+    }
+
+    fn subtree(&mut self, node: NodeId, element: SyntaxElement<'g, 's>) -> bool {
+        let candidates = &self.edit.scratch.candidates;
+        let Ok(i) = candidates.binary_search_by_key(&node, |c| c.node) else {
+            return false;
+        };
+        let call = &candidates[i];
+        let output = &mut self.edit.output;
+        let entry = self.builder.entries.len();
+        output.anchors.push(Anchor {
+            position: call.position,
+            examined: call.examined,
+            entry,
+        });
+        let Some(old) = call.reused else {
+            return false;
+        };
+        let previous = self.edit.previous.as_ref().unwrap();
+        let anchors = &previous.index.anchors;
+        let outer = &anchors[old];
+        let tree = &previous.tree.entries;
+        let len = tree[outer.entry].subtree_len;
+        self.builder
+            .entries
+            .extend_from_slice(&tree[outer.entry..outer.entry + len]);
+
+        // Preserve inner candidates for a later edit inside this copy.
+        // A speculative call that yielded a shared node can have probed
+        // further than the outer call. Keep only covered dependencies.
+        for inner in &anchors[old + 1..] {
+            if inner.entry >= outer.entry + len {
+                break;
+            }
+            if inner.entry > outer.entry && inner.examined <= outer.examined {
+                output.anchors.push(Anchor {
+                    entry: entry + (inner.entry - outer.entry),
+                    position: call.position + (inner.position - outer.position),
+                    examined: call.position + (inner.examined - outer.position),
+                });
+            }
+        }
+        // A different caller can bind this same match to another name.
+        self.builder.entries[entry].binding_name = element.binding_name;
+        self.edit.scratch.reused += 1;
+        self.edit.scratch.nodes += len;
+        true
+    }
+}

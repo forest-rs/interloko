@@ -52,6 +52,30 @@ file offsets. Include delimiters that the grammar inspects, such as the
 line containing `.` after a LambdaMOO verb. An incomplete record needs a
 new boundary from the host before it can be parsed safely in isolation.
 
+When a single region contains many statements, [`Document::with_subtrees`]
+can reuse statements inside the region too. Pick a rule that normally
+produces a single subtree. The parser checks the input it examined,
+including failed choices and lookahead, before skipping the rule body.
+
+```rust
+use arbeto::{Document, Grammar, Span};
+
+let grammar = Grammar::compile(r"
+    rule block = statement*
+    rule statement = name `;`
+    rule name token = [a-z]+
+").unwrap();
+
+let mut doc = Document::with_subtrees(grammar.parser(), "block", "statement").unwrap();
+let before = "one; two; three;";
+let after = "one; longer; three;";
+doc.update(0, before, &[Span::new(0, before.len())]).unwrap();
+let change = doc.update(1, after, &[Span::new(0, after.len())]).unwrap();
+
+assert_eq!(change.reused_subtrees, 2);
+assert_eq!(doc.regions()[0].root().text(), after);
+```
+
 For a file of independent records, create one [`Parser`](crate::Parser) with
 [`Grammar::parser`]. Each record gets fresh matching state and its
 own byte offset. The parser reuses its allocation capacity. Returned trees

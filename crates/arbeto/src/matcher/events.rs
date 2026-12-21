@@ -57,6 +57,21 @@ pub(super) fn visit<'g, 's>(
     Ok(context.finish_metrics())
 }
 
+/// A syntax builder can accept a complete indexed subtree at once.
+/// Ordinary event consumers always descend into the matched children.
+pub(super) trait Sink<'g, 's> {
+    fn event(&mut self, event: SyntaxEvent<'g, 's>);
+    fn subtree(&mut self, _node: NodeId, _element: SyntaxElement<'g, 's>) -> bool {
+        false
+    }
+}
+
+impl<'g, 's, F: FnMut(SyntaxEvent<'g, 's>)> Sink<'g, 's> for F {
+    fn event(&mut self, event: SyntaxEvent<'g, 's>) {
+        self(event);
+    }
+}
+
 /// The stream API emits only complete regions. Tree builders also retain
 /// failed regions, with a single leaf for any unparsed suffix.
 /// A winning recovery rule replaces its entire subtree with one error leaf.
@@ -65,12 +80,12 @@ pub(super) fn emit_region<'g, 's>(
     root: Option<NodeId>,
     error: Option<&ParseError<'g>>,
     mut recover: impl FnMut(SyntaxElement<'g, 's>) -> Option<SyntaxKind<'g>>,
-    mut emit: impl FnMut(SyntaxEvent<'g, 's>),
+    mut emit: impl Sink<'g, 's>,
 ) {
     let source = context.source;
     let start = context.source_offset;
     let end = start + source.len();
-    emit(SyntaxEvent::Start(SyntaxElement {
+    emit.event(SyntaxEvent::Start(SyntaxElement {
         kind: SyntaxKind::Region,
         span: Span::new(start, end),
         text: source,
@@ -89,9 +104,9 @@ pub(super) fn emit_region<'g, 's>(
         (_, Some(error)) => error.span.start,
         _ => end,
     };
-    context.trivia_between(cursor, suffix, |t| emit(SyntaxEvent::Token(t)));
+    context.trivia_between(cursor, suffix, |t| emit.event(SyntaxEvent::Token(t)));
     if error.is_some() {
-        emit(SyntaxEvent::Token(SyntaxElement {
+        emit.event(SyntaxEvent::Token(SyntaxElement {
             kind: SyntaxKind::RecoveryError,
             span: Span::new(suffix, end),
             text: &source[suffix - start..],
@@ -100,7 +115,7 @@ pub(super) fn emit_region<'g, 's>(
             binding_name: None,
         }));
     }
-    emit(SyntaxEvent::Finish);
+    emit.event(SyntaxEvent::Finish);
 }
 
 impl<'g, 's> ParseContext<'_, '_, 'g, 's> {
@@ -108,7 +123,7 @@ impl<'g, 's> ParseContext<'_, '_, 'g, 's> {
         &mut self,
         root: NodeId,
         recover: &mut impl FnMut(SyntaxElement<'g, 's>) -> Option<SyntaxKind<'g>>,
-        emit: &mut impl FnMut(SyntaxEvent<'g, 's>),
+        emit: &mut impl Sink<'g, 's>,
     ) -> usize {
         let mut link = ChildLink {
             node: root,
@@ -130,10 +145,12 @@ impl<'g, 's> ParseContext<'_, '_, 'g, 's> {
                 origin: node.origin,
                 binding_name: link.binding,
             };
-            self.trivia_between(cursor, span.start, |t| emit(SyntaxEvent::Token(t)));
+            self.trivia_between(cursor, span.start, |t| emit.event(SyntaxEvent::Token(t)));
             let recovery = element.kind.name().and_then(|_| recover(element));
-            if recovery.is_none() && matches!(element.kind, SyntaxKind::Rule { .. }) {
-                emit(SyntaxEvent::Start(element));
+            if recovery.is_none() && emit.subtree(link.node, element) {
+                cursor = span.end;
+            } else if recovery.is_none() && matches!(element.kind, SyntaxKind::Rule { .. }) {
+                emit.event(SyntaxEvent::Start(element));
                 cursor = span.start;
                 self.arena.ancestors.push(Ancestor {
                     remaining: children,
@@ -144,7 +161,7 @@ impl<'g, 's> ParseContext<'_, '_, 'g, 's> {
                     kind: recovery.unwrap_or(element.kind),
                     ..element
                 };
-                emit(SyntaxEvent::Token(token));
+                emit.event(SyntaxEvent::Token(token));
                 cursor = span.end;
             }
 
@@ -160,8 +177,8 @@ impl<'g, 's> ParseContext<'_, '_, 'g, 's> {
                 }
                 let end = parent.end;
                 self.arena.ancestors.pop();
-                self.trivia_between(cursor, end, |t| emit(SyntaxEvent::Token(t)));
-                emit(SyntaxEvent::Finish);
+                self.trivia_between(cursor, end, |t| emit.event(SyntaxEvent::Token(t)));
+                emit.event(SyntaxEvent::Finish);
                 cursor = end;
             }
         }
