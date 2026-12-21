@@ -26,7 +26,9 @@ pub use grammar::{
     NamedAlternative, OverriddenRule, Repetition, RuleAnnotation, RuleCall, RuleDefinitionKind,
     RuleId, RuleShape, SourceAuthoredRule, TRIVIA_RULE_NAME, TriviaMode, TriviaPolicy,
 };
-pub use matcher::{Parse, Parser, SyntaxElement, SyntaxEvent, SyntaxNode, SyntaxTree};
+pub use matcher::{
+    Parse, Parser, RecoveryReport, SyntaxElement, SyntaxEvent, SyntaxNode, SyntaxTree,
+};
 pub use source::{
     GrammarSourceHeader, ParsedGrammarSource, parse_grammar_action,
     parse_grammar_action_with_bindings, parse_grammar_source, parse_rule_expression,

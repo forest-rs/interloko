@@ -625,6 +625,36 @@ query, filter the walk with `span.contains_span(node.span())`.
 Byte queries skip empty matches. For a zero-width selection, use
 [`SyntaxNode::smallest_covering_span`] to include them.
 
+### Limiting recovery work
+
+By default the parser searches the whole region. An editor can limit how
+often it tries another item, retries a skipped run with an editing grammar,
+or asks the grammar for detailed expectations. The allowance resets on
+every call. It bounds extra attempts, not the cost of an individual match.
+
+```rust
+use arbeto::Grammar;
+
+let grammar = Grammar::compile(
+    "rule file = item*
+     rule item = [0-9]",
+).unwrap();
+let mut parser = grammar.parser();
+parser.set_recovery_limit(2);
+
+let tree = parser.parse_repetition("file", "?1?2", 0);
+assert_eq!(tree.recovery.diagnostic_replays, 1);
+assert_eq!(tree.recovery.resync_attempts, 1);
+assert!(tree.recovery.limited);
+assert_eq!(tree.root().leaves().last().unwrap().text(), "?2");
+```
+
+Check [`Parse::recovery`] for work and configuration failures.
+A rejected editing layer leaves the original source errors in `tree.errors`.
+Inspect [`RecoveryReport::layer_error`] for the separate grammar error.
+When storing a [`GrammarSourceDiagnostic`], use `GrammarSourceDiagnostic<'g>`
+to retain the offending call name from [`GrammarSourceDiagnostic::reference`].
+
 ### Recovering within a rule
 
 Use [`Parser::parse_recovering`] with an editing grammar to retain
