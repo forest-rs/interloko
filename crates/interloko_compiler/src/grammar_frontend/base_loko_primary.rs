@@ -9,7 +9,7 @@ use crate::identity::SourceFileId;
 use crate::syntax::{self, CstElement, CstKind, CstNode, Span, SyntaxTree, Token, TokenKind};
 
 use super::expected_message;
-use super::grammar::{CompiledGrammar, Node, ParseError, interpret_rule_error};
+use super::grammar::{CompiledGrammar, Node, ParseError};
 
 pub(super) struct BaseLokoParseOutput {
     pub(super) syntax: SyntaxTree,
@@ -34,7 +34,7 @@ pub(super) fn parse_file(
     let starters = if report.errors.is_empty() {
         Vec::new()
     } else {
-        interpret_rule_error(grammar, "body-statement", "", 0, 0).expected
+        grammar.diagnose("body-statement", "", 0, 0).expected
     };
     let mut diagnostics = core::mem::take(&mut report.errors)
         .into_iter()
@@ -155,7 +155,7 @@ fn base_loko_parse_error(
         .iter()
         .any(|expected| matches!(expected, ExpectedFragment::EndOfRegion))
     {
-        error = interpret_rule_error(grammar, "definition", source, error.span.start, 0);
+        error = grammar.diagnose("definition", source, error.span.start, 0);
     }
     error
 }

@@ -7,7 +7,7 @@
 mod events;
 mod parser;
 mod syntax;
-pub use events::{SyntaxElement, SyntaxEvent, visit_region_lossless};
+pub use events::{SyntaxElement, SyntaxEvent};
 pub use parser::Parser;
 pub use syntax::{SyntaxCursor, SyntaxSnapshot, SyntaxTree};
 
@@ -24,7 +24,7 @@ use crate::grammar::program::{
     Application, Arm, Body, Call, CutTarget, Group, Guard, Op, Program, Terminal, match_input,
 };
 use crate::grammar::{
-    AlternativeId, CompiledGrammar, DeclarationId, First, ResolvedRule, RuleLookup, RuleShape,
+    AlternativeId, CompiledGrammar, DeclarationId, First, ResolvedRule, RuleShape,
     SourceAuthoredRule, TriviaMode, TriviaPolicy,
 };
 use crate::tree::{ParseMetrics, RuleNodeKind};
@@ -180,7 +180,7 @@ impl<'g> MatchArena<'g> {
             ..
         } = matched;
         let rule = target.rule;
-        let (origin, action_layer) = target.branch(branch);
+        let (origin, has_action) = target.branch(branch);
         let name = rule.name;
         if shape == RuleShape::Token {
             self.pending.truncate(from);
@@ -195,7 +195,7 @@ impl<'g> MatchArena<'g> {
         }
         let elide = shape != RuleShape::Node
             && alternative_name.is_none()
-            && action_layer.is_none()
+            && !has_action
             && rule.annotations.is_empty();
         if elide
             && let [child] = self.pending[from..]
@@ -313,7 +313,7 @@ impl<'g> ParseStorage<'g> {
         &'a mut self,
         source: &'s str,
         source_offset: usize,
-        root_lookup: RuleLookup<'a, 'g>,
+        root_lookup: &'a CompiledGrammar<'g>,
     ) -> ParseContext<'a, 'g, 's> {
         ParseContext {
             source,
@@ -348,7 +348,7 @@ struct ParseContext<'a, 'g, 's> {
     /// resolve through this root grammar so a child grammar that overrides
     /// `trivia` (or sets an explicit [`TriviaPolicy`]) governs trivia skipping
     /// even inside rules inherited from an ancestor grammar.
-    root_lookup: RuleLookup<'a, 'g>,
+    root_lookup: &'a CompiledGrammar<'g>,
     trivia_first: First,
     arena: &'a mut MatchArena<'g>,
     memo: &'a mut MemoTables<'g>,
@@ -357,7 +357,7 @@ struct ParseContext<'a, 'g, 's> {
     // Region matching first tests the grammar without allocating expectations.
     // Recovery also defers them until a skipped region needs a diagnostic.
     collect_expected: bool,
-    /// The farthest failure, tracked only for [`interpret_rule_error`].
+    /// The farthest failure, tracked only for [`CompiledGrammar::diagnose`].
     farthest: Option<Option<ParseFailure<'g>>>,
     /// How many lookaheads and raw (token) rules enclose the expression
     /// being matched. A failure inside a lookahead is how it succeeds or
@@ -669,7 +669,7 @@ fn match_repetition<'g>(
     let [branch] = rule.expression.alternatives() else {
         return None;
     };
-    let origins = lookup.origins(rule);
+    let origins = lookup.origins(rule.name);
     let lookup = lookup.branch(origins, 0);
     let (body, alternative_name) = match_input(branch);
     let (inner, required) = match body {
@@ -808,55 +808,35 @@ fn match_region<'g>(
     (Some(root), error)
 }
 
-/// Interprets one rule and returns the failure that rule would produce.
-///
-/// This helper is for diagnostics and recovery. It does not require the full
-/// region to be consumed, and it returns the [`ParseError`] that matching
-/// `rule_name` at `position` would produce: the failure that got farthest
-/// into the source, with every fragment expected there. That is where the
-/// source stopped matching, which is often past where the rule itself gave
-/// up: a body's repetition stops before a broken statement, but the
-/// statement's own failure is inside it. A rule that failed there without
-/// consuming anything is expected there as a whole
-/// ([`ExpectedFragment::Rule`]), alongside its first fragments; failures
-/// inside a lookahead are not counted. Positions beyond the region refer
-/// to its end. A position within a UTF-8 scalar refers to its first byte.
-#[must_use]
-pub fn interpret_rule_error<'g>(
-    rules: &[SourceAuthoredRule<'g>],
-    rule_name: &'g str,
-    source: &str,
-    position: usize,
-    source_offset: usize,
-) -> ParseError<'g> {
-    let lookup = RuleLookup::from_slice(rules);
-    let program = Program::compile(lookup);
-    let lookup = lookup.with_program(&program);
-    interpret_rule_error_with(lookup, lookup, rule_name, source, position, source_offset)
-}
-
-/// Same as [`interpret_rule_error`] but accepts a pre-built [`CompiledGrammar`].
-#[must_use]
-pub fn interpret_rule_error_compiled<'g>(
-    grammar: &CompiledGrammar<'g>,
-    rule_name: &'g str,
-    source: &str,
-    position: usize,
-    source_offset: usize,
-) -> ParseError<'g> {
-    interpret_rule_error_with(
-        grammar.lookup(),
-        grammar.lookup(),
-        rule_name,
-        source,
-        position,
-        source_offset,
-    )
+impl<'g> CompiledGrammar<'g> {
+    /// Diagnose a rule at a region-relative byte position using fresh scratch storage.
+    ///
+    /// This helper is for diagnostics and recovery. It does not require the full
+    /// region to be consumed, and it returns the [`ParseError`] that matching
+    /// `rule_name` at `position` would produce: the failure that got farthest
+    /// into the source, with every fragment expected there. That is where the
+    /// source stopped matching, which is often past where the rule itself gave
+    /// up: a body's repetition stops before a broken statement, but the
+    /// statement's own failure is inside it. A rule that failed there without
+    /// consuming anything is expected there as a whole
+    /// ([`ExpectedFragment::Rule`]), alongside its first fragments; failures
+    /// inside a lookahead are not counted. Positions beyond the region refer
+    /// to its end. A position within a UTF-8 scalar refers to its first byte.
+    #[must_use]
+    pub fn diagnose(
+        &self,
+        rule_name: &'g str,
+        source: &str,
+        position: usize,
+        source_offset: usize,
+    ) -> ParseError<'g> {
+        interpret_rule_error_with(self, self, rule_name, source, position, source_offset)
+    }
 }
 
 fn interpret_rule_error_with<'g>(
-    entry: RuleLookup<'_, 'g>,
-    lookup: RuleLookup<'_, 'g>,
+    entry: &CompiledGrammar<'g>,
+    lookup: &CompiledGrammar<'g>,
     rule_name: &'g str,
     source: &str,
     position: usize,
@@ -897,7 +877,7 @@ enum RuleUse {
 
 fn interpret_rule<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
-    lookup: RuleLookup<'_, 'g>,
+    lookup: &CompiledGrammar<'g>,
     name: &'g str,
     position: usize,
     usage: RuleUse,
@@ -910,7 +890,7 @@ fn interpret_rule<'g>(
 
 fn call_rule<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
-    lookup: RuleLookup<'_, 'g>,
+    lookup: &CompiledGrammar<'g>,
     target: ResolvedRule<'_, 'g>,
     position: usize,
     usage: RuleUse,
@@ -1061,7 +1041,7 @@ struct Checkpoint {
 /// within an edited choice, independently of the application bindings.
 #[derive(Clone, Copy)]
 struct Environment<'a, 'g> {
-    owner: RuleLookup<'a, 'g>,
+    owner: &'a CompiledGrammar<'g>,
     program: &'a Program<'g>,
     bindings: Option<&'a CallFrame<'a, 'g>>,
 }
@@ -1318,7 +1298,7 @@ fn unwind<'g>(
 
 fn execute_call<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
-    owner: RuleLookup<'_, 'g>,
+    owner: &CompiledGrammar<'g>,
     call: Call,
     position: usize,
     raw: bool,
@@ -1353,7 +1333,7 @@ fn grow_choice<'g>(
     let origins: &[crate::grammar::Origin] = if outer.is_some() {
         &[]
     } else {
-        env.owner.origins(target.rule)
+        env.owner.origins(target.rule.name)
     };
     let alternatives = &group.arms;
     let label = group.label;
@@ -1628,7 +1608,7 @@ fn apply<'g>(
         }
         Ok(matched) => {
             if matched.alternative_name.is_some()
-                || resolved.branch(matched.branch).1.is_some()
+                || resolved.branch(matched.branch).1
                 || matches!(target.shape, RuleShape::Token | RuleShape::Collapse)
             {
                 let node =
@@ -1682,8 +1662,8 @@ impl<'g> Program<'g> {
     fn run_class<'a>(
         &self,
         pc: usize,
-        owner: RuleLookup<'a, 'g>,
-        entry: RuleLookup<'a, 'g>,
+        owner: &'a CompiledGrammar<'g>,
+        entry: &'a CompiledGrammar<'g>,
     ) -> Option<&'g str> {
         match self.op(pc) {
             Op::Match(index) => match self.terminal(index).0 {
@@ -1801,8 +1781,7 @@ mod tests {
         ];
         let mut capacity = None;
         for (source, offset, valid) in cases {
-            let report =
-                syntax::parse(&mut storage.start(source, offset, g.lookup()), "root", None);
+            let report = syntax::parse(&mut storage.start(source, offset, &g), "root", None);
             assert_eq!(report.errors.is_empty(), valid);
             // Includes work counters, diagnostic expectations and absolute spans.
             assert_eq!(report, g.parser().parse_syntax("root", source, offset));

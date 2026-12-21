@@ -49,7 +49,7 @@ impl fmt::Display for ExpectedFragment<'_> {
 }
 
 /// Interpreted parse failure returned by [`Parser::parse`](crate::Parser::parse) and
-/// [`interpret_rule_error`](crate::interpret_rule_error).
+/// [`crate::CompiledGrammar::diagnose`].
 ///
 /// The failure is structural: [`ParseError::span`] reports the unexpected
 /// source fragment when one exists, or a zero-width expectation point at EOF
@@ -60,7 +60,7 @@ impl fmt::Display for ExpectedFragment<'_> {
 pub struct ParseError<'g> {
     /// Error span in the caller's coordinate system.
     ///
-    /// [`Parser::parse`](crate::Parser::parse) and [`interpret_rule_error`](crate::interpret_rule_error) add their
+    /// [`Parser::parse`](crate::Parser::parse) and [`crate::CompiledGrammar::diagnose`] add their
     /// `source_offset` argument to the internal failure span before returning
     /// this span.
     pub span: Span,

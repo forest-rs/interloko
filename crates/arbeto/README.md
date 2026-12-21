@@ -73,6 +73,8 @@ Compile once and create a parser with `grammar.parser()`. Replace
 `interpret_region` and `interpret_region_compiled` with `parser.parse`.
 Replace the `inspect_region` family and the old lossless inspection APIs
 with `parser.parse_syntax`. Both return the same indexed syntax on success.
+Use `grammar.diagnose(...)` in place of `interpret_rule_error` and its
+compiled variant, and `parser.visit_lossless(...)` for `visit_region_lossless`.
 The former `ParseReport::error` corresponds to `tree.errors.first()`.
 
 The recursive `RuleNode` projection is gone. Use `tree.matched()` for the
@@ -501,13 +503,13 @@ assert_eq!(branch.index, 1);
 assert_eq!(grammar.declaration(branch.declaration).unwrap().name, "name");
 ```
 
-Hosts that own a syntax tree can use [`visit_region_lossless`].
+Hosts that own a syntax tree can use [`Parser::visit_lossless`].
 A builder receives balanced start and
 finish events plus tokens, including trivia. Events carry byte spans,
 grammar metadata and the actual source spelling. Failed parses emit nothing.
 
 ```rust
-use arbeto::{CompiledGrammar, SyntaxEvent, parse_grammar_source, visit_region_lossless};
+use arbeto::{CompiledGrammar, SyntaxEvent, parse_grammar_source};
 
 let rules = parse_grammar_source(r"
     rule word = i`example`
@@ -515,7 +517,7 @@ let rules = parse_grammar_source(r"
 
 let grammar = CompiledGrammar::compile(rules);
 let mut text = String::new();
-visit_region_lossless(&grammar, "word", " Example ", 40, |event| {
+grammar.parser().visit_lossless("word", " Example ", 40, |event| {
     if let SyntaxEvent::Token(token) = event {
         text.push_str(token.text);
     }

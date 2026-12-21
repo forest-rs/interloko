@@ -1,9 +1,7 @@
 //! Emit only the winning derivation. The consumer owns the output format.
 
 use super::{ChildLink, MemoKey, NodeId, ParseContext, RuleMatch, match_region};
-use crate::{
-    AlternativeId, CompiledGrammar, ParseError, ParseMetrics, RuleNodeKind, Span, TriviaPolicy,
-};
+use crate::{AlternativeId, ParseError, ParseMetrics, RuleNodeKind, Span, TriviaPolicy};
 
 /// Where to resume after emitting a child. A long left-associative chain
 /// can have a deep winning tree even when matching uses little stack.
@@ -23,7 +21,7 @@ pub struct SyntaxElement<'g, 's> {
     /// Exact input spelling, including interior trivia for a branch.
     pub text: &'s str,
     /// Authored top-level branch for a retained rule, token or custom trivia.
-    /// Resolve with [`CompiledGrammar::declaration`] on the same grammar stack.
+    /// Resolve with [`crate::CompiledGrammar::declaration`] on the same grammar stack.
     /// Synthetic wrappers, unparsed bytes and anonymous terminals have no origin.
     /// This is independent of the optional label and any semantic action.
     pub origin: Option<AlternativeId>,
@@ -44,24 +42,6 @@ pub enum SyntaxEvent<'g, 's> {
     Token(SyntaxElement<'g, 's>),
     /// Close the most recent unmatched start.
     Finish,
-}
-
-/// Send a successful region directly to a host tree builder or consumer.
-///
-/// Matching finishes before the first event. Failure (including trailing
-/// input) emits nothing. Events include an outer region and original trivia.
-/// This uses the match arena without constructing a [`crate::SyntaxTree`] tree.
-/// Use [`crate::Parser::parse_syntax`] for partial trees on failure.
-pub fn visit_region_lossless<'g, 's>(
-    grammar: &CompiledGrammar<'g>,
-    root_rule: &'g str,
-    source: &'s str,
-    source_offset: usize,
-    emit: impl FnMut(SyntaxEvent<'g, 's>),
-) -> Result<ParseMetrics, ParseError<'g>> {
-    grammar
-        .parser()
-        .visit_lossless(root_rule, source, source_offset, emit)
 }
 
 pub(super) fn visit<'g, 's>(

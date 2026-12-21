@@ -328,13 +328,7 @@ pub(super) fn parse<'g, 's>(
         else {
             return false;
         };
-        errors.push(crate::interpret_rule_error_compiled(
-            grammar,
-            target,
-            element.text,
-            0,
-            element.span.start,
-        ));
+        errors.push(grammar.diagnose(target, element.text, 0, element.span.start));
         true
     };
     events::emit_region(context, root, error.as_ref(), recover, |event| {

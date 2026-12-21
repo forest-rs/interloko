@@ -1,7 +1,6 @@
 //! Resolve edits to ordered choices once, when a grammar layer is compiled.
 
 use alloc::vec::Vec;
-use core::num::NonZeroU32;
 use opinionated::{ListEdit, ListItemEffect, ListOp};
 
 use super::{
@@ -54,7 +53,7 @@ pub enum AlternativeChangeKind {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct Origin {
     pub(crate) depth: u32,
-    pub(crate) action_layer: Option<NonZeroU32>,
+    pub(crate) has_action: bool,
     pub(crate) id: AlternativeId,
 }
 
@@ -144,7 +143,6 @@ impl<'g> CompiledGrammar<'g> {
         authored: &SourceAuthoredRule<'g>,
         slot: super::RuleSlot<'g>,
         declaration: DeclarationId,
-        layer: NonZeroU32,
     ) -> Edit<'g> {
         let (inherited, parent) = self.resolve_slot(slot);
         let old = parent.origins(inherited.name);
@@ -161,7 +159,7 @@ impl<'g> CompiledGrammar<'g> {
         origins.extend((0..added).map(|index| Origin {
             depth: 0,
             id: AlternativeId { declaration, index },
-            action_layer: authored.action.as_ref().map(|_| layer),
+            has_action: authored.action.is_some(),
         }));
         origins.extend((0..inherited_count).map(|index| {
             let mut origin = old.get(index).copied().unwrap_or(Origin {
@@ -170,7 +168,7 @@ impl<'g> CompiledGrammar<'g> {
                     declaration: DeclarationId(parent.first_id + slot.index),
                     index,
                 },
-                action_layer: inherited.action.as_ref().map(|_| parent.layer),
+                has_action: inherited.action.is_some(),
             });
             origin.depth += slot.depth + 1;
             origin

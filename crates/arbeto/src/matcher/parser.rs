@@ -56,7 +56,7 @@ impl<'a, 'g> Parser<'a, 'g> {
     }
 
     fn start<'s>(&mut self, source: &'s str, offset: usize) -> ParseContext<'_, 'g, 's> {
-        self.storage.start(source, offset, self.grammar.lookup())
+        self.storage.start(source, offset, self.grammar)
     }
 
     /// Match the entire region. For partial syntax and diagnostics on failure,
@@ -174,7 +174,8 @@ impl<'a, 'g> Parser<'a, 'g> {
     }
 
     /// Visits a successful region without materializing a tree. No events
-    /// are emitted on parse failure. See [`crate::visit_region_lossless`].
+    /// are emitted on parse failure. The emitted region
+    /// includes trivia. Concatenating token spellings reconstructs the input.
     pub fn visit_lossless<'s>(
         &mut self,
         root_rule: &'g str,

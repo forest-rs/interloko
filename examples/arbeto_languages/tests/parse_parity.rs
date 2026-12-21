@@ -2,7 +2,6 @@
 
 use arbeto::{
     CompiledGrammar, RuleNodeKind, Span, SyntaxCursor, SyntaxEvent, parse_grammar_source_full,
-    visit_region_lossless,
 };
 
 fn grammar(base: &'static str, layers: &[&'static str]) -> CompiledGrammar<'static> {
@@ -51,7 +50,7 @@ fn check<'s>(
     let result = parser.visit_lossless(rule, input, offset, |e| actual.push(e));
     assert_eq!(
         result,
-        visit_region_lossless(g, rule, input, offset, |_| {})
+        g.parser().visit_lossless(rule, input, offset, |_| {})
     );
     assert_eq!(g.parser().parse_syntax(rule, input, offset), report);
     assert_eq!(

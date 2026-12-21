@@ -1999,7 +1999,7 @@ fn rule_error_reports_the_farthest_failure() {
          end\n",
     );
     let source = "begin x; x end";
-    let error = interpret_rule_error(&rules, "root", source, 0, 0);
+    let error = CompiledGrammar::compile(rules).diagnose("root", source, 0, 0);
     assert_eq!(error.span, Span::new(11, 14));
     assert!(error.expected.contains(&ExpectedFragment::Literal(";")));
     assert!(!error.expected.contains(&ExpectedFragment::Literal("?")));
@@ -2502,7 +2502,7 @@ end
     assert_eq!(matched, vec!["one", "two"]);
     assert_eq!(report.errors.len(), 1);
 
-    let err = interpret_rule_error_compiled(&compiled, "item", "# comment\nitem 123;", 0, 0);
+    let err = compiled.diagnose("item", "# comment\nitem 123;", 0, 0);
     assert_eq!(err.span, Span::new(15, 18));
 }
 
@@ -3033,14 +3033,7 @@ fn error_positions_are_bounded_utf8_offsets() {
     let rules = parse_grammar_source("rule root = [0-9]");
     let grammar = CompiledGrammar::compile(rules.clone());
     for (position, expected) in [(1, Span::new(10, 12)), (99, Span::new(12, 12))] {
-        assert_eq!(
-            interpret_rule_error(&rules, "root", "é", position, 10).span,
-            expected
-        );
-        assert_eq!(
-            interpret_rule_error_compiled(&grammar, "root", "é", position, 10).span,
-            expected
-        );
+        assert_eq!(grammar.diagnose("root", "é", position, 10).span, expected);
     }
 }
 
@@ -4590,42 +4583,45 @@ fn event_output_matches_the_tree_without_emitting_speculation() {
     let mut nodes = tree.walk();
     let mut depth = 0;
     let mut output = alloc::string::String::new();
-    visit_region_lossless(&g, "root", source, 30, |event| {
-        let item = match event {
-            SyntaxEvent::Start(e) => {
-                depth += 1;
-                e
-            }
-            SyntaxEvent::Token(e) => {
-                output.push_str(e.text);
-                e
-            }
-            SyntaxEvent::Finish => {
-                assert!(depth > 0);
-                depth -= 1;
-                return;
-            }
-        };
-        let n = nodes.next().unwrap().element();
-        assert_eq!(item, n);
-        let expected = match n.kind {
-            RuleNodeKind::Trivia { rule: Some(name) } => g
-                .alternative_ids(g.rule_id(name).unwrap())
-                .nth(usize::from(n.text == "!")),
-            _ => n.kind.name().and_then(|name| {
-                g.alternative_ids(g.rule_id(name).unwrap())
-                    .nth(usize::from(name == "root"))
-            }),
-        };
-        assert_eq!(item.origin, expected);
-    })
-    .unwrap();
+    g.parser()
+        .visit_lossless("root", source, 30, |event| {
+            let item = match event {
+                SyntaxEvent::Start(e) => {
+                    depth += 1;
+                    e
+                }
+                SyntaxEvent::Token(e) => {
+                    output.push_str(e.text);
+                    e
+                }
+                SyntaxEvent::Finish => {
+                    assert!(depth > 0);
+                    depth -= 1;
+                    return;
+                }
+            };
+            let n = nodes.next().unwrap().element();
+            assert_eq!(item, n);
+            let expected = match n.kind {
+                RuleNodeKind::Trivia { rule: Some(name) } => g
+                    .alternative_ids(g.rule_id(name).unwrap())
+                    .nth(usize::from(n.text == "!")),
+                _ => n.kind.name().and_then(|name| {
+                    g.alternative_ids(g.rule_id(name).unwrap())
+                        .nth(usize::from(name == "root"))
+                }),
+            };
+            assert_eq!(item.origin, expected);
+        })
+        .unwrap();
     assert_eq!(depth, 0);
     assert!(nodes.next().is_none());
     assert_eq!(output, source);
     for bad in ["dog", "cat ?"] {
         assert!(
-            visit_region_lossless(&g, "root", bad, 30, |_| panic!("premature output")).is_err()
+            g.parser()
+                .visit_lossless("root", bad, 30, |_| panic!("premature output"))
+                .is_err()
         );
     }
 }
@@ -4698,12 +4694,14 @@ fn named_tokens_keep_spans_actions_bindings_and_surrounding_trivia() {
     assert!(word.is_rule("word") && word.children().next().is_none());
     assert!(matches!(word.element().kind, RuleNodeKind::Token { .. }));
     let mut leaves = Vec::new();
-    let metrics = visit_region_lossless(&g, "root", text, 10, |event| {
-        if let SyntaxEvent::Token(e) = event {
-            leaves.push((e.kind, e.span, e.text, e.binding_name));
-        }
-    })
-    .unwrap();
+    let metrics = g
+        .parser()
+        .visit_lossless("root", text, 10, |event| {
+            if let SyntaxEvent::Token(e) = event {
+                leaves.push((e.kind, e.span, e.text, e.binding_name));
+            }
+        })
+        .unwrap();
     assert_eq!(
         leaves,
         parsed

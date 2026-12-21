@@ -15,7 +15,7 @@ use crate::expr::{
     GrammarAction, GrammarActionArg, GrammarActionTerm, RuleExpression, TransformOutput,
 };
 use crate::grammar::{
-    RuleAnnotation, RuleDefinitionKind, RuleLookup, RuleShape, SourceAuthoredRule, TriviaMode,
+    RuleAnnotation, RuleDefinitionKind, RuleShape, SourceAuthoredRule, TriviaMode,
 };
 
 /// Parses the small line-oriented grammar source format.
@@ -248,9 +248,24 @@ fn parse_grammar_source_inner(
         });
     }
     // Unresolved targets may still be supplied by an ancestor.
-    let lookup = RuleLookup::from_slice(&rules);
     for rule in &rules {
-        lookup.validate_references(rule, false, &mut diagnostics);
+        if rule.definition_kind != RuleDefinitionKind::Subtract {
+            crate::grammar::check_references(
+                &rule.expression,
+                rule,
+                false,
+                &mut diagnostics,
+                |name, parent| {
+                    if parent {
+                        return None;
+                    }
+                    rules
+                        .iter()
+                        .find(|r| r.name == name)
+                        .map(|r| r.params.len())
+                },
+            );
+        }
     }
     (rules, diagnostics, header)
 }

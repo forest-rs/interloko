@@ -3,8 +3,7 @@
 //! This module owns [`TRIVIA_RULE_NAME`], [`TriviaMode`], [`TriviaPolicy`],
 //! [`RuleDefinitionKind`], [`RuleAnnotation`], [`SourceAuthoredRule`],
 //! [`EffectiveRuleResolution`], [`OverriddenRule`], [`EffectiveRule`],
-//! [`CompiledGrammar`], and the internal [`RuleLookup`] adapter used by the
-//! matcher to resolve rules across single-slice and inherited grammars.
+//! and [`CompiledGrammar`].
 
 mod analysis;
 mod composition;
@@ -749,12 +748,7 @@ impl<'g> CompiledGrammar<'g> {
                 &edits
                     .entry(rule.name)
                     .or_insert_with(|| {
-                        parent.compose_choice(
-                            rule,
-                            inherited,
-                            DeclarationId(first_id + index),
-                            layer,
-                        )
+                        parent.compose_choice(rule, inherited, DeclarationId(first_id + index))
                     })
                     .effective
             } else {
@@ -782,7 +776,7 @@ impl<'g> CompiledGrammar<'g> {
 
     fn link_rules(&mut self) {
         self.compute_first_sets();
-        self.program = Program::compile(self.lookup());
+        self.program = Program::compile(self);
     }
 
     /// Strict variant of [`compile_with_parent`] that runs [`validate`] on the
@@ -1096,7 +1090,7 @@ impl<'g> CompiledGrammar<'g> {
         (slot.depth == 0).then(|| &self.direct[slot.index])
     }
 
-    fn origins(&self, name: &str) -> &[Origin] {
+    pub(crate) fn origins(&self, name: &str) -> &[Origin] {
         self.edits.get(name).map_or(&[], |edit| &edit.origins)
     }
 
@@ -1364,27 +1358,16 @@ impl<'g> CompiledGrammar<'g> {
             let (rule, owner) = self.resolve_slot(slot);
             let origins = owner.origins(rule.name);
             if origins.is_empty() {
-                owner
-                    .lookup()
-                    .validate_references(rule, require_resolved, diagnostics);
+                if rule.definition_kind != RuleDefinitionKind::Subtract {
+                    owner.check_expression(&rule.expression, rule, require_resolved, diagnostics);
+                }
                 continue;
             }
             for (branch, origin) in rule.expression.alternatives().iter().zip(origins) {
                 let scope = owner.ancestor(origin.depth).expect("branch owner");
                 let source = scope.direct_rule(rule.name).expect("branch source");
-                scope
-                    .lookup()
-                    .check_expression(branch, source, require_resolved, diagnostics);
+                scope.check_expression(branch, source, require_resolved, diagnostics);
             }
-        }
-    }
-
-    pub(crate) fn lookup(&self) -> RuleLookup<'_, 'g> {
-        RuleLookup {
-            rules: &self.direct,
-            grammar: Some(self),
-            program: Some(&self.program),
-            trivia_policy: self.trivia_policy,
         }
     }
 }
@@ -1415,117 +1398,49 @@ fn compile_stack_entry<'g>(
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct RuleLookup<'a, 'g> {
-    rules: &'a [SourceAuthoredRule<'g>],
-    /// Compiled grammar this lookup belongs to. `None` for slice-mode
-    /// lookups built from raw rule slices, which do not support
-    /// inheritance (`Super`) since there is no parent chain.
-    grammar: Option<&'a CompiledGrammar<'g>>,
-    /// Compiled once per layer or temporarily for slice entry points.
-    program: Option<&'a Program<'g>>,
-    /// Active trivia-skipping policy for this grammar.
-    trivia_policy: TriviaPolicy<'g>,
-}
-
 pub(crate) struct ResolvedRule<'a, 'g> {
     pub id: DeclarationId,
     pub first: First,
     pub rule: &'a SourceAuthoredRule<'g>,
-    pub owner: RuleLookup<'a, 'g>,
+    pub owner: &'a CompiledGrammar<'g>,
 }
 
 impl<'a, 'g> ResolvedRule<'a, 'g> {
     /// Resolve the winning position once, independently of labels or actions.
-    pub(crate) fn branch(&self, index: usize) -> (AlternativeId, Option<NonZeroU32>) {
-        match self.owner.origins(self.rule).get(index) {
-            Some(origin) => (origin.id, origin.action_layer),
+    pub(crate) fn branch(&self, index: usize) -> (AlternativeId, bool) {
+        match self.owner.origins(self.rule.name).get(index) {
+            Some(origin) => (origin.id, origin.has_action),
             None => (
                 AlternativeId {
                     declaration: self.id,
                     index,
                 },
-                self.owner.action_layer(self.rule),
+                self.rule.action.is_some(),
             ),
         }
     }
 
     pub(crate) fn program(&self) -> (&'a Program<'g>, &'a program::Definition<'g>) {
-        let program = self.owner.program.expect("matching requires a program");
-        let first = self.owner.grammar.map_or(0, |g| g.first_id);
+        let program = &self.owner.program;
+        let first = self.owner.first_id;
         (program, program.definition(self.id.0 - first))
     }
 }
 
-impl<'a, 'g> RuleLookup<'a, 'g> {
-    pub(crate) fn from_slice(rules: &'a [SourceAuthoredRule<'g>]) -> Self {
-        Self {
-            rules,
-            grammar: None,
-            program: None,
-            trivia_policy: default_trivia_policy_for_rules(rules),
-        }
-    }
-
-    pub(crate) fn with_program(self, program: &'a Program<'g>) -> Self {
-        Self {
-            program: Some(program),
-            ..self
-        }
-    }
-
-    pub(crate) const fn trivia_policy(self) -> TriviaPolicy<'g> {
-        self.trivia_policy
-    }
-
-    pub(crate) fn rule(self, name: &str) -> Option<&'a SourceAuthoredRule<'g>> {
-        match self.grammar {
-            Some(grammar) => grammar.rule(name),
-            None => self.rules.iter().find(|rule| rule.name == name),
-        }
-    }
-
-    fn ancestor(self, depth: u32) -> Option<RuleLookup<'a, 'g>> {
-        if depth == 0 {
-            return Some(self);
-        }
-        self.grammar
-            .and_then(|g| g.ancestor(depth))
-            .map(|g| g.lookup())
-    }
-
-    pub(crate) fn origins(self, rule: &SourceAuthoredRule<'g>) -> &'a [Origin] {
-        self.grammar
-            .map_or(&[], |grammar| grammar.origins(rule.name))
-    }
-
-    pub(crate) fn action_layer(self, rule: &SourceAuthoredRule<'g>) -> Option<NonZeroU32> {
-        rule.action.as_ref()?;
-        Some(
-            self.grammar
-                .map_or(NonZeroU32::MIN, |grammar| grammar.layer),
-        )
-    }
-
-    pub(crate) fn branch(self, origins: &[Origin], index: usize) -> Self {
+impl<'g> CompiledGrammar<'g> {
+    pub(crate) fn branch(&self, origins: &[Origin], index: usize) -> &Self {
         origins
             .get(index)
             .map_or(self, |&origin| self.author(origin.depth))
     }
 
-    pub(crate) fn author(self, depth: u32) -> Self {
+    pub(crate) fn author(&self, depth: u32) -> &Self {
         self.ancestor(depth).expect("branch owner")
-    }
-
-    pub(crate) fn parent(self) -> Option<RuleLookup<'a, 'g>> {
-        self.grammar
-            .and_then(|g| g.parent.as_deref())
-            .map(|p| p.lookup())
     }
 
     /// Bind the name in its authoring grammar. Only local helpers retain
     /// that binding. Ordinary calls dispatch through the composed grammar.
-    pub(crate) fn dispatch(self, entry: Self, name: &str) -> Self {
+    pub(crate) fn dispatch<'a>(&'a self, entry: &'a Self, name: &str) -> &'a Self {
         if self.layer_id() == entry.layer_id() || self.rule(name).is_some_and(|rule| !rule.local) {
             entry
         } else {
@@ -1533,88 +1448,71 @@ impl<'a, 'g> RuleLookup<'a, 'g> {
         }
     }
 
-    fn rule_id(self, name: &str) -> Option<RuleId> {
-        match self.grammar {
-            Some(g) => g.rule_id(name),
-            None => self
-                .rules
-                .iter()
-                .position(|rule| rule.name == name)
-                .map(RuleId),
-        }
-    }
-
-    pub(crate) fn resolve_rule(self, name: &str) -> Option<ResolvedRule<'a, 'g>> {
+    pub(crate) fn resolve_rule(&self, name: &str) -> Option<ResolvedRule<'_, 'g>> {
         self.resolve_call(self.rule_id(name)?)
     }
 
-    pub(crate) fn resolve_call(self, RuleId(index): RuleId) -> Option<ResolvedRule<'a, 'g>> {
-        let Some(grammar) = self.grammar else {
-            let rule = &self.rules[index];
-            return (rule.definition_kind != RuleDefinitionKind::Subtract).then_some(
-                ResolvedRule {
-                    id: DeclarationId(index),
-                    first: First::ANY,
-                    rule,
-                    owner: self,
-                },
-            );
-        };
-        let slot = grammar.slots[index];
-        let (rule, owner) = grammar.resolve_slot(slot);
+    pub(crate) fn resolve_call(&self, RuleId(index): RuleId) -> Option<ResolvedRule<'_, 'g>> {
+        let slot = *self.slots.get(index)?;
+        let (rule, owner) = self.resolve_slot(slot);
         Some(ResolvedRule {
             id: DeclarationId(owner.first_id + slot.index),
             first: slot.first,
             rule,
-            owner: owner.lookup(),
+            owner,
         })
     }
 
-    pub(crate) fn validate_references(
-        self,
-        rule: &SourceAuthoredRule<'g>,
-        require_resolved: bool,
-        diagnostics: &mut Vec<GrammarSourceDiagnostic>,
-    ) {
-        if rule.definition_kind != RuleDefinitionKind::Subtract {
-            self.check_expression(&rule.expression, rule, require_resolved, diagnostics);
-        }
-    }
-
     fn check_expression(
-        self,
+        &self,
         expression: &RuleExpression<'g>,
         rule: &SourceAuthoredRule<'g>,
         require_resolved: bool,
         diagnostics: &mut Vec<GrammarSourceDiagnostic>,
     ) {
-        use GrammarSourceDiagnosticCode as Code;
-        expression.visit(&mut |expression| {
-            let (target, arity, missing) = match expression {
-                RuleExpression::Rule(name) if !rule.params.contains(name) => {
-                    (self.rule(name), 0, Code::UnknownRule)
-                }
-                RuleExpression::Apply { rule, args } => {
-                    (self.rule(rule), args.len(), Code::UnknownRule)
-                }
-                RuleExpression::Super(name) => (
-                    self.parent().and_then(|parent| parent.rule(name)),
-                    0,
-                    Code::UnknownSuperRule,
-                ),
-                _ => return,
-            };
-            let code = match target {
-                Some(target) if target.params.len() != arity => Code::ParametricRuleArityMismatch,
-                None if require_resolved => missing,
-                _ => return,
-            };
-            diagnostics.push(GrammarSourceDiagnostic::new(rule.source_span, code));
-        });
+        check_references(
+            expression,
+            rule,
+            require_resolved,
+            diagnostics,
+            |name, parent| {
+                let scope = if parent { self.parent()? } else { self };
+                scope.rule(name).map(|rule| rule.params.len())
+            },
+        );
     }
 
-    /// Unique within a parse, which always uses a single inheritance chain.
-    pub(crate) fn layer_id(self) -> NonZeroU32 {
-        self.grammar.map_or(NonZeroU32::MIN, |g| g.layer)
+    pub(crate) fn layer_id(&self) -> NonZeroU32 {
+        self.layer
     }
+}
+
+/// While reading one layer, unknown names may still belong to an ancestor.
+/// The same checks run against each branch's lexical scope after composition.
+pub(crate) fn check_references(
+    expression: &RuleExpression<'_>,
+    rule: &SourceAuthoredRule<'_>,
+    require_resolved: bool,
+    diagnostics: &mut Vec<GrammarSourceDiagnostic>,
+    arity_of: impl Fn(&str, bool) -> Option<usize>,
+) {
+    use GrammarSourceDiagnosticCode as Code;
+    expression.visit(&mut |expression| {
+        let (target, arity, missing) = match expression {
+            RuleExpression::Rule(name) if !rule.params.contains(name) => {
+                (arity_of(name, false), 0, Code::UnknownRule)
+            }
+            RuleExpression::Apply { rule, args } => {
+                (arity_of(rule, false), args.len(), Code::UnknownRule)
+            }
+            RuleExpression::Super(name) => (arity_of(name, true), 0, Code::UnknownSuperRule),
+            _ => return,
+        };
+        let code = match target {
+            Some(target) if target != arity => Code::ParametricRuleArityMismatch,
+            None if require_resolved => missing,
+            _ => return,
+        };
+        diagnostics.push(GrammarSourceDiagnostic::new(rule.source_span, code));
+    });
 }

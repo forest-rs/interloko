@@ -5,7 +5,7 @@
 use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use core::{num::NonZeroU32, ops::Range};
 
-use super::{Origin, RuleExpression, RuleId, RuleLookup};
+use super::{CompiledGrammar, Origin, RuleExpression, RuleId};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Program<'g> {
@@ -166,7 +166,7 @@ impl Scope {
 }
 
 impl<'g> Program<'g> {
-    pub(crate) fn compile(grammar: RuleLookup<'_, 'g>) -> Self {
+    pub(crate) fn compile(grammar: &'_ CompiledGrammar<'g>) -> Self {
         let mut program = Self::default();
         let mut pool = Pool {
             layer: grammar.layer_id(),
@@ -174,10 +174,10 @@ impl<'g> Program<'g> {
             arguments: Vec::new(),
             params: &[],
         };
-        for direct in grammar.rules {
-            let rule = grammar.grammar.map_or(direct, |g| g.effective_body(direct));
+        for direct in grammar.direct_rules() {
+            let rule = grammar.effective_body(direct);
             pool.params = &rule.params;
-            let origins = grammar.origins(rule);
+            let origins = grammar.origins(rule.name);
             let mut expr = &rule.expression;
             // A rule-wide transform does not introduce a branch of its own.
             while let RuleExpression::Transform { input, .. } = expr {
@@ -212,7 +212,7 @@ impl<'g> Program<'g> {
 
     fn group<'a>(
         &mut self,
-        grammar: RuleLookup<'a, 'g>,
+        grammar: &'a CompiledGrammar<'g>,
         expr: &'a RuleExpression<'g>,
         pool: &mut Pool<'a, 'g>,
         name: &str,
@@ -256,7 +256,7 @@ impl<'g> Program<'g> {
 
     fn lower_choice<'a>(
         &mut self,
-        grammar: RuleLookup<'a, 'g>,
+        grammar: &'a CompiledGrammar<'g>,
         items: &'a [RuleExpression<'g>],
         pool: &mut Pool<'a, 'g>,
         forward_label: bool,
@@ -313,7 +313,7 @@ impl<'g> Program<'g> {
 
     fn lower<'a>(
         &mut self,
-        grammar: RuleLookup<'a, 'g>,
+        grammar: &'a CompiledGrammar<'g>,
         expr: &'a RuleExpression<'g>,
         pool: &mut Pool<'a, 'g>,
         scope: Scope,
@@ -449,7 +449,7 @@ impl<'g> Program<'g> {
 }
 
 impl Call {
-    pub(super) fn bind(author: RuleLookup<'_, '_>, expr: &RuleExpression<'_>) -> Option<Self> {
+    pub(super) fn bind(author: &'_ CompiledGrammar<'_>, expr: &RuleExpression<'_>) -> Option<Self> {
         use RuleExpression::{Apply, Rule, Super};
         match expr {
             Rule(name) | Apply { rule: name, .. } => {
@@ -468,9 +468,9 @@ impl Call {
 
     pub(crate) fn target<'a, 'g>(
         self,
-        entry: RuleLookup<'a, 'g>,
-        author: RuleLookup<'a, 'g>,
-    ) -> Option<(RuleLookup<'a, 'g>, RuleId)> {
+        entry: &'a CompiledGrammar<'g>,
+        author: &'a CompiledGrammar<'g>,
+    ) -> Option<(&'a CompiledGrammar<'g>, RuleId)> {
         Some(match self {
             Self::Entry(id) => (entry, id),
             Self::Local(id) => (author, id),
@@ -827,11 +827,11 @@ mod tests {
         for name in ["root", "cut", "probe"] {
             check_reuse(&g, name, &["", "a", "ab", "abc", "ab!", "ad", "ax", "x"]);
             for input in ["ab", "abc", "a"] {
-                assert_eq!(
-                    crate::interpret_rule_error_compiled(&g, name, input, 0, 17),
-                    crate::interpret_rule_error(&g.direct, name, input, 0, 17),
-                    "{name} on {input:?}",
-                );
+                let error = g.diagnose(name, input, 0, 17);
+                let shifted = g.diagnose(name, input, 0, 0);
+                assert_eq!(error.expected, shifted.expected);
+                assert_eq!(error.span.start, shifted.span.start + 17);
+                assert_eq!(error.span.end, shifted.span.end + 17);
             }
         }
         let error = |name, input| g.parser().parse(name, input, 17).unwrap_err();

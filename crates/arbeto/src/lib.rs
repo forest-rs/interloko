@@ -27,10 +27,7 @@ pub use grammar::{
     RuleDefinitionKind, RuleId, RuleShape, SourceAuthoredRule, TRIVIA_RULE_NAME, TriviaMode,
     TriviaPolicy,
 };
-pub use matcher::{
-    Parser, SyntaxCursor, SyntaxElement, SyntaxEvent, SyntaxSnapshot, SyntaxTree,
-    interpret_rule_error, interpret_rule_error_compiled, visit_region_lossless,
-};
+pub use matcher::{Parser, SyntaxCursor, SyntaxElement, SyntaxEvent, SyntaxSnapshot, SyntaxTree};
 pub use source::{
     GrammarSourceHeader, ParsedGrammarSource, parse_grammar_action,
     parse_grammar_action_with_bindings, parse_grammar_source, parse_grammar_source_full,

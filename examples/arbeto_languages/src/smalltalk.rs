@@ -4,7 +4,7 @@ mod ast;
 #[cfg(test)]
 mod pharo;
 
-use arbeto::{CompiledGrammar, ExpectedFragment, SyntaxTree, interpret_rule_error_compiled};
+use arbeto::{CompiledGrammar, ExpectedFragment, SyntaxTree};
 use ast::Method;
 
 pub const SAMPLE: &str = include_str!("../select.st");
@@ -18,7 +18,7 @@ fn method<'s>(grammar: &CompiledGrammar<'static>, source: &'s str) -> Result<Met
         .into_result()
         .map_err(|error| {
             // Only pay for farthest-failure tracking after an unsuccessful parse.
-            let detail = interpret_rule_error_compiled(grammar, "method", source, 0, 0);
+            let detail = grammar.diagnose("method", source, 0, 0);
             let error = if detail.span.start > error.span.start {
                 detail
             } else {

@@ -11,8 +11,7 @@ use std::io::{self, Read};
 use std::{env, fs, process::ExitCode};
 
 use arbeto::{
-    CompiledGrammar, Parser, SyntaxTree, interpret_rule_error_compiled, line_column_at_byte_offset,
-    parse_grammar_source_full,
+    CompiledGrammar, Parser, SyntaxTree, line_column_at_byte_offset, parse_grammar_source_full,
 };
 use ast::{Ast, Kind, NodeId};
 
@@ -72,8 +71,7 @@ impl<'s> Verb<'s> {
             .parse_syntax(rule, source, offset)
             .into_result()
             .map_err(|error| {
-                let detail =
-                    interpret_rule_error_compiled(parser.grammar(), rule, source, 0, offset);
+                let detail = parser.grammar().diagnose(rule, source, 0, offset);
                 let error = if detail.span.start > error.span.start {
                     detail
                 } else {

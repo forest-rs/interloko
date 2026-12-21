@@ -104,16 +104,6 @@ pub(super) fn compile_loko_layers(
         .expect("built-in Loko grammar layers must compose")
 }
 
-pub(super) fn interpret_rule_error(
-    grammar: &CompiledGrammar,
-    rule_name: &'static str,
-    source: &str,
-    position: usize,
-    source_offset: usize,
-) -> ParseError {
-    arbeto::interpret_rule_error_compiled(grammar, rule_name, source, position, source_offset)
-}
-
 pub(super) fn syntax_source_data(node: arbeto::SyntaxCursor<'_, '_, '_>) -> SourceData {
     let children = node
         .children()
