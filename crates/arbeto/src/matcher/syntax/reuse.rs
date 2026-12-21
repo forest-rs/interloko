@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use super::{Builder, SyntaxElement, SyntaxEvent, SyntaxTree, events};
 use crate::DeclarationId;
-use crate::matcher::{MatchArena, NodeId};
+use crate::matcher::{Decision, MatchArena, NodeId};
 
 #[derive(Clone, Copy, Debug)]
 struct Anchor {
@@ -175,14 +175,16 @@ impl<'a, 'g> Edit<'a, 'g> {
         let anchor = &old.index.anchors[index];
         let entry = &old.tree.entries[anchor.entry];
         let examined = position + (anchor.examined - anchor.position);
-        let node = arena.record(
-            entry.kind,
-            start,
-            start + entry.width,
-            0..0,
-            entry.alternative_name,
-            entry.origin,
-        );
+        let decision = match (entry.kind, entry.origin) {
+            (crate::SyntaxKind::Rule { .. }, Some(id)) => {
+                Decision::Rule(id, entry.alternative_name)
+            }
+            (crate::SyntaxKind::Token { .. }, Some(id)) => {
+                Decision::Token(id, entry.alternative_name)
+            }
+            (kind, _) => Decision::Leaf(kind),
+        };
+        let node = arena.record(decision, start, start + entry.width, 0..0);
         Some((node, index, examined))
     }
 

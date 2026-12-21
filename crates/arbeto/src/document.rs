@@ -526,6 +526,37 @@ mod tests {
     }
 
     #[test]
+    fn relocated_tokens_keep_the_branch_from_their_authoring_layer() {
+        let base = crate::parse_grammar_source(
+            "grammar base
+             rule root = item (`,` item)*
+             rule item token = [a-z]+ #word
+             end",
+        );
+        let child = crate::parse_grammar_source(
+            "grammar child extends base
+             rule item += [0-9]+ #number
+             end",
+        );
+        let grammar = Grammar::compose(base, [child]).unwrap();
+        let mut doc = Document::with_subtrees(grammar.parser(), "root", "item").unwrap();
+        edit(&mut doc, "a,123,abc");
+        assert_eq!(edit(&mut doc, "longer,123,abc").reused_subtrees, 2);
+
+        let root = doc.regions()[0].root().find_rule("root").unwrap();
+        let mut items = root.named_children().skip(1);
+        let number = items.next().unwrap().element();
+        let word = items.next().unwrap().element();
+        assert_eq!(number.kind, SyntaxKind::Token { name: "item" });
+        assert_eq!(number.alternative_name, Some("number"));
+        assert_eq!(word.alternative_name, Some("word"));
+        assert_ne!(
+            number.origin.unwrap().declaration,
+            word.origin.unwrap().declaration
+        );
+    }
+
+    #[test]
     fn warming_edit_buffers_preserves_the_region_storage_on_undo() {
         let grammar = Grammar::compile(
             "rule root = item*
