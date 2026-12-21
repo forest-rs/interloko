@@ -18,7 +18,7 @@ fn compare(grammar: &Grammar<'static>, root: &'static str, inputs: &[(&str, &str
                 parser.reduce(root, body, offset, &mut objects).unwrap();
             } else {
                 parser
-                    .visit_lossless(root, body, offset, |event| {
+                    .visit(root, body, offset, |event| {
                         if let SyntaxEvent::Token(token) = event
                             && token.kind.name() == Some("object")
                         {

@@ -31,7 +31,7 @@ pub struct SyntaxElement<'g, 's> {
     pub binding_name: Option<&'g str>,
 }
 
-/// One step in [`Parser::visit_lossless`](crate::Parser::visit_lossless).
+/// One step in [`Parser::visit`](crate::Parser::visit).
 /// Concatenate the [`Token`](Self::Token) texts to recover the original source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SyntaxEvent<'g, 's> {

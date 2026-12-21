@@ -73,8 +73,8 @@ impl RecoveryReport<'_> {
 /// Choose by what you want to keep.
 ///
 /// - [`parse`](Self::parse) gives you a tree to explore and revisit.
-/// - [`visit_lossless`](Self::visit_lossless) sends the final syntax to a
-///   visitor in source order, including comments and whitespace.
+/// - [`visit`](Self::visit) sends the final syntax to a visitor in source
+///   order, including comments and whitespace.
 /// - [`reduce`](Self::reduce) builds your own values, such as an index of
 ///   references. Your output must support undoing a failed choice.
 ///
@@ -173,7 +173,7 @@ impl<'a, 'g> Parser<'a, 'g> {
     /// Direct left recursion produces each growing prefix in turn.
     ///
     /// Backtracking can undo callbacks. If you need to write output once
-    /// in source order, use [`visit_lossless`](Self::visit_lossless).
+    /// in source order, use [`visit`](Self::visit).
     ///
     /// Returns the work spent. All errors restore the initial output mark,
     /// including exhaustion of the [work limit](Self::set_reduction_limit).
@@ -386,7 +386,7 @@ impl<'a, 'g> Parser<'a, 'g> {
         )
     }
 
-    /// Visit the final syntax once, in source order, without building an Arbeto tree.
+    /// Visit the lossless syntax in source order without building an Arbeto tree.
     ///
     /// Use this to feed a Rowan tree builder or rewrite tokens while preserving
     /// comments and whitespace. The visitor runs only after the whole region
@@ -397,14 +397,14 @@ impl<'a, 'g> Parser<'a, 'g> {
     ///
     /// let grammar = Grammar::compile("rule name token = [a-z]+").unwrap();
     /// let mut output = String::new();
-    /// grammar.parser().visit_lossless("name", "  old // old", 0, |event| {
+    /// grammar.parser().visit("name", "  old // old", 0, |event| {
     ///     if let SyntaxEvent::Token(t) = event {
     ///         output.push_str(if t.kind.name() == Some("name") { "new" } else { t.text });
     ///     }
     /// }).unwrap();
     /// assert_eq!(output, "  new // old");
     /// ```
-    pub fn visit_lossless<'s>(
+    pub fn visit<'s>(
         &mut self,
         root_rule: &'g str,
         source: &'s str,

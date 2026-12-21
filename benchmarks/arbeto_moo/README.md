@@ -159,7 +159,7 @@ counters on both paths before timing.
 LAMBDACORE_DB="$db/core.db" benchmarks/arbeto_moo/run.sh reduce
 ```
 
-Compare `visit_lossless` and `reduce` with a fresh parser and one output
+Compare `visit` and `reduce` with a fresh parser and one output
 vector per pass. Verify the ordered object spans before timing. The first
 pass covers the original verbs in concatenated coordinates. The second
 parses a single list of 100,000 object references using a rule added to

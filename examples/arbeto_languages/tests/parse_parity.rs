@@ -42,11 +42,8 @@ fn check<'s>(
     }
 
     let mut actual = Vec::new();
-    let result = parser.visit_lossless(rule, input, offset, |e| actual.push(e));
-    assert_eq!(
-        result,
-        g.parser().visit_lossless(rule, input, offset, |_| {})
-    );
+    let result = parser.visit(rule, input, offset, |e| actual.push(e));
+    assert_eq!(result, g.parser().visit(rule, input, offset, |_| {}));
     assert_eq!(g.parser().inspect(rule, input, offset), report);
     assert_eq!(
         result.err().as_slice(),

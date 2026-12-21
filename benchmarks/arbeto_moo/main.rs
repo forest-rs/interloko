@@ -43,7 +43,7 @@ fn green(parser: &mut Parser<'_, 'static>, rules: &[&str], source: &str) -> rowa
     let named = |name| RowanKind(1 + u16::try_from(rules.binary_search(&name).unwrap()).unwrap());
     let mut b = GreenNodeBuilder::new();
     parser
-        .visit_lossless("verb", source, 0, |event| match event {
+        .visit("verb", source, 0, |event| match event {
             SyntaxEvent::Start(e) => b.start_node(e.kind.name().map_or(RowanKind(0), named)),
             SyntaxEvent::Token(e) => {
                 let kind = match e.kind {
@@ -144,7 +144,7 @@ fn main() {
     });
     compare_storage("Arbeto events", &grammar, &corpus, |parser, s| {
         parser
-            .visit_lossless("verb", s, 0, |event| {
+            .visit("verb", s, 0, |event| {
                 black_box(event);
             })
             .unwrap();

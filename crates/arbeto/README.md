@@ -47,7 +47,7 @@ assert!(field.named_children().any(|node| node.is_rule("name")));
 ### Choosing the output
 
 - Use [`Parser::parse`] for a tree you can explore and revisit.
-- Use [`Parser::visit_lossless`] to feed a Rowan builder or rewrite tokens
+- Use [`Parser::visit`] to feed a Rowan builder or rewrite tokens
   while preserving comments and whitespace. Your visitor sees only the
   final syntax and receives nothing if parsing fails.
 - Use [`Parser::reduce`] to build your own values from named rules.
@@ -139,7 +139,7 @@ assert_eq!(first.root().span().end, second.root().span().start);
 ```
 
 Use [`Parser::parse`] for a strict match, [`Parser::inspect`] to
-inspect partial results, or [`Parser::visit_lossless`] to drive an external
+inspect partial results, or [`Parser::visit`] to drive an external
 builder. Drop the parser or call `parser.release_storage()` to free buffers.
 
 ### Migrating to indexed syntax
@@ -156,8 +156,8 @@ Compile once and create a parser with `grammar.parser()`. Replace
 Replace the `inspect_region` family and the old lossless inspection APIs
 with `parser.inspect`. Both return the same indexed syntax on success.
 Use `grammar.diagnose(...)` in place of `interpret_rule_error` and its
-compiled variant, and `parser.visit_lossless(...)` for `visit_region_lossless`.
-The former `ParseReport::error` corresponds to `tree.errors.first()`.
+compiled variant. The former `ParseReport::error` corresponds to
+`tree.errors.first()`.
 
 The recursive `RuleNode` projection is gone. Use `tree.matched()` for the
 requested rule and `tree.root()` for the entire region, including trivia
@@ -636,7 +636,7 @@ assert_eq!(branch.index, 1);
 assert_eq!(grammar.declaration(branch.declaration).unwrap().name, "name");
 ```
 
-Hosts that own a syntax tree can use [`Parser::visit_lossless`].
+Hosts that own a syntax tree can use [`Parser::visit`].
 A builder receives balanced start and
 finish events plus tokens, including trivia. Events carry byte spans,
 grammar metadata and the actual source spelling. Failed parses emit nothing.
@@ -649,7 +649,7 @@ let grammar = Grammar::compile(r"
 ").unwrap();
 
 let mut text = String::new();
-grammar.parser().visit_lossless("word", " Example ", 40, |event| {
+grammar.parser().visit("word", " Example ", 40, |event| {
     if let SyntaxEvent::Token(token) = event {
         text.push_str(token.text);
     }
