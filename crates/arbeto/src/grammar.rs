@@ -272,7 +272,7 @@ pub struct RuleId(usize);
 /// Use [`Grammar::declaration`] with the same stack. IDs are
 /// positional and can be reused after popping a layer.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct DeclarationId(usize);
+pub struct DeclarationId(pub(crate) usize);
 
 /// Read-only descriptor for one effective rule in a [`Grammar`].
 ///

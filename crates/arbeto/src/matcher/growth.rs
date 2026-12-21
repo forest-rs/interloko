@@ -1,11 +1,11 @@
 //! A left-recursive choice finds the first seed in source order, then
 //! retries only the tails preceding it. Each seed or tail is an ordinary
-//! body in the matcher. A nested choice returns a node to its enclosing
+//! body in the matcher. A nested choice returns a match to its enclosing
 //! group, never a recursive call to the runner.
 
 use super::{
-    BodyFrame, BodyResult, ControlFlow, Environment, ExpectedFragment, Grammar, NodeId, NodeResult,
-    ParseContext, ParseFailure, RuleFrame, TriviaMode, merge_failure,
+    BodyFrame, BodyResult, ControlFlow, Environment, ExpectedFragment, Grammar, Hit, Output,
+    ParseContext, ParseFailure, RuleFrame, RuleResult, TriviaMode, merge_failure,
 };
 use crate::grammar::program::{Arm, Group};
 
@@ -21,7 +21,11 @@ pub(super) struct GroupFrame<'p, 'g> {
 
 enum Phase<'g> {
     Seed(Option<ParseFailure<'g>>),
-    Grow { best: NodeId, limit: usize },
+    Grow {
+        best: Hit,
+        limit: usize,
+        before_tail: usize,
+    },
 }
 
 impl<'p, 'g> GroupFrame<'p, 'g> {
@@ -43,7 +47,7 @@ impl<'p, 'g> GroupFrame<'p, 'g> {
 
     // Accept an ordinary seed or the final result of a nested choice.
     // A cut ends this choice, but must not escape to the enclosing one.
-    fn seed(&mut self, result: NodeResult<'g>) -> ControlFlow<NodeResult<'g>> {
+    fn seed(&mut self, result: RuleResult<'g>) -> ControlFlow<RuleResult<'g>> {
         let Phase::Seed(failure) = &mut self.phase else {
             unreachable!()
         };
@@ -52,6 +56,7 @@ impl<'p, 'g> GroupFrame<'p, 'g> {
                 self.phase = Phase::Grow {
                     best,
                     limit: self.next - 1,
+                    before_tail: 0,
                 };
                 self.next = 0;
             }
@@ -64,12 +69,12 @@ impl<'p, 'g> GroupFrame<'p, 'g> {
         ControlFlow::Continue(())
     }
 
-    fn accept(
+    fn accept<'s, O: Output<'g, 's>>(
         &mut self,
-        context: &mut ParseContext<'_, 'p, 'g, '_>,
+        context: &mut ParseContext<'_, 'p, 'g, 's, O>,
         rule: &RuleFrame<'p, 'g>,
         result: BodyResult<'g>,
-    ) -> ControlFlow<NodeResult<'g>> {
+    ) -> ControlFlow<RuleResult<'g>> {
         let index = self.next - 1;
         let branch = self.branch(index);
         match &mut self.phase {
@@ -77,36 +82,31 @@ impl<'p, 'g> GroupFrame<'p, 'g> {
                 let node = result.map(|mut matched| {
                     matched.branch = branch;
                     matched.alternative_name = self.group.label.or(matched.alternative_name);
-                    context
-                        .arena
-                        .finish(&rule.target, rule.shape, rule.start, rule.from, matched)
+                    rule.emit(context, matched)
                 });
                 self.seed(node)
             }
-            Phase::Grow { best, .. } => {
+            Phase::Grow {
+                best, before_tail, ..
+            } => {
                 match result {
-                    Ok(mut matched) if matched.end > context.node_end(*best) => {
+                    Ok(mut matched) if matched.end > O::end(context.arena, *best) => {
                         let Arm::Tail { label, .. } = self.group.arms[index] else {
                             unreachable!()
                         };
                         matched.branch = branch;
                         matched.alternative_name = self.group.label.or(label);
-                        *best = context.arena.finish(
-                            &rule.target,
-                            rule.shape,
-                            rule.start,
-                            rule.from,
-                            matched,
-                        );
+                        *best = rule.emit(context, matched);
                         self.next = 0;
                     }
                     Ok(_) => {
-                        context.arena.pending.truncate(rule.from);
+                        context.rewind(*before_tail);
                         return ControlFlow::Break(Ok(*best));
                     }
                     Err(mut failure) => {
-                        context.arena.pending.truncate(rule.from);
+                        context.rewind(*before_tail);
                         if failure.committed {
+                            context.rewind(rule.from);
                             failure.committed = false;
                             return ControlFlow::Break(Err(failure));
                         }
@@ -120,11 +120,11 @@ impl<'p, 'g> GroupFrame<'p, 'g> {
 
 /// Resume the innermost group. A completed nested group feeds the next
 /// enclosing seed. Only a top-level completion can close the rule.
-pub(super) fn advance<'p, 'g>(
-    context: &mut ParseContext<'_, 'p, 'g, '_>,
+pub(super) fn advance<'p, 'g, 's, O: Output<'g, 's>>(
+    context: &mut ParseContext<'_, 'p, 'g, 's, O>,
     rule: &RuleFrame<'p, 'g>,
     result: Option<BodyResult<'g>>,
-) -> ControlFlow<NodeResult<'g>, BodyFrame<'p, 'g>> {
+) -> ControlFlow<RuleResult<'g>, BodyFrame<'p, 'g>> {
     let (program, definition) = rule.target.program();
     let name = rule.target.rule.name;
     let raw = rule.target.rule.trivia == TriviaMode::Raw || context.in_trivia();
@@ -165,7 +165,7 @@ pub(super) fn advance<'p, 'g>(
         } else {
             frame.owner
         };
-        let (body, start) = match (&frame.phase, &frame.group.arms[index]) {
+        let (body, start) = match (&mut frame.phase, &frame.group.arms[index]) {
             (Phase::Seed(_), Arm::Nested(group)) => {
                 let child = GroupFrame::new(group, owner, Some(frame.branch(index)));
                 context.growth.push(frame);
@@ -173,9 +173,17 @@ pub(super) fn advance<'p, 'g>(
                 continue;
             }
             (Phase::Seed(_), Arm::Seed(body)) => (body, rule.start),
-            (Phase::Grow { best, .. }, Arm::Tail { binding, body, .. }) => {
-                context.arena.push_bound_child(*best, *binding);
-                (body, context.node_end(*best))
+            (
+                Phase::Grow {
+                    best, before_tail, ..
+                },
+                Arm::Tail { binding, body, .. },
+            ) => {
+                *before_tail = context.mark();
+                if O::TREE {
+                    context.arena.push_bound_child(*best, *binding);
+                }
+                (body, O::end(context.arena, *best))
             }
             _ => continue,
         };

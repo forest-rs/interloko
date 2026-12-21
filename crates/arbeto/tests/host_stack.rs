@@ -14,6 +14,7 @@ fn ordinary_calls_and_diagnostic_replay_use_bounded_host_stack() {
         let count = 20_000;
         let prefix = "(_".repeat(count);
         let source = format!("{prefix}x{}", ")".repeat(count));
+        assert!(parser.reduce("root", &source, 37, &mut ()).is_ok());
         let parsed = parser.parse("root", &source, 37).unwrap();
         assert_eq!(parsed.root().text(), source);
         assert_eq!(parsed.root().span(), Span::new(37, 37 + source.len()));
@@ -80,6 +81,7 @@ fn nested_growth_can_suspend_in_both_seed_and_tail() {
         for prefix in ["(", "1+(", "2*("] {
             let opens = prefix.repeat(count);
             let source = format!("{opens}3{}", ")".repeat(count));
+            parser.reduce("expr", &source, 0, &mut ()).unwrap();
             let parsed = parser.parse("expr", &source, 0).unwrap();
             let root = parsed.matched().unwrap();
             assert_eq!(root.text(), source);
@@ -94,6 +96,10 @@ fn nested_growth_can_suspend_in_both_seed_and_tail() {
                 1
             );
             let damaged = format!("{opens}?");
+            assert!(matches!(
+                parser.reduce("expr", &damaged, 0, &mut ()),
+                Err(arbeto::ReduceError::NoMatch { .. })
+            ));
             assert_eq!(
                 parser.parse("expr", &damaged, 0).unwrap_err().span.start,
                 opens.len()
