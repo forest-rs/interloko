@@ -1,0 +1,236 @@
+//! Bind tool-specific roles to retained syntax once per grammar composition.
+//! Grammar and syntax stay read-only. The consumer defines the vocabulary.
+
+use std::collections::BTreeMap;
+
+use arbeto::{AlternativeId, Grammar, RuleExpression, RuleShape, SyntaxElement};
+
+#[derive(Default)]
+pub(super) struct Rules<'r>(BTreeMap<AlternativeId, Roles<'r>>);
+
+#[derive(Default)]
+struct Roles<'r> {
+    node: Option<&'r str>,
+    bindings: BTreeMap<&'r str, &'r str>,
+}
+
+impl<'r> Rules<'r> {
+    /// Apply files in grammar inheritance order. Later assignments replace only the addressed
+    /// branch or binding. Discard the whole table if any selector is stale.
+    pub fn compile(
+        grammar: &Grammar<'_>,
+        tool: &str,
+        files: &[(&str, &'r str)],
+        accepts: impl Fn(&str) -> bool,
+    ) -> Result<Self, String> {
+        let mut rules = Self::default();
+        for name in grammar.inheritance_chain().iter().filter_map(|g| g.name()) {
+            let Some(&(_, source)) = files.iter().find(|(layer, _)| *layer == name) else {
+                continue;
+            };
+            for (i, line) in source.lines().enumerate() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with("//") {
+                    continue;
+                }
+                rules
+                    .assign(grammar, line, &accepts)
+                    .map_err(|e| format!("{name}/{tool}.arbeto:{}: {e}", i + 1))?;
+            }
+        }
+        Ok(rules)
+    }
+
+    fn assign(
+        &mut self,
+        grammar: &Grammar<'_>,
+        line: &'r str,
+        accepts: impl Fn(&str) -> bool,
+    ) -> Result<(), String> {
+        let mut words = line.split_whitespace();
+        let selector = words.next().unwrap();
+        let Some(role) = words
+            .next()
+            .and_then(|s| s.strip_prefix('@'))
+            .filter(|role| !role.is_empty() && words.next().is_none())
+        else {
+            return Err(format!("expected SELECTOR @role, got {line:?}"));
+        };
+        if !accepts(role) {
+            return Err(format!("unknown role @{role}"));
+        }
+        let (target, binding) = split(selector, ':');
+        let (target, label) = split(target, '#');
+        // Qualifying a rule selects the view from that ancestor, e.g. a
+        // shadowed declaration still reachable by a super call.
+        let (scope, name) = if let Some((layer, name)) = target.split_once('.') {
+            let ancestor = grammar
+                .inheritance_chain()
+                .into_iter()
+                .find(|g| g.name() == Some(layer))
+                .ok_or_else(|| format!("unknown grammar {layer:?}"))?;
+            (ancestor, name)
+        } else {
+            (grammar, target)
+        };
+        let rule = scope
+            .effective_rule(name)
+            .ok_or_else(|| format!("unknown rule {name:?}"))?;
+        let mut selected = false;
+        for (id, branch) in scope
+            .alternative_ids(rule.id)
+            .zip(rule.rule.expression.alternatives())
+        {
+            if label.is_some() && label != branch.alternative_name() {
+                continue;
+            }
+            if let Some(binding) = binding
+                && (rule.rule.shape == RuleShape::Token || !binds(branch, binding))
+            {
+                continue;
+            }
+            let author = scope
+                .declaration(id.declaration)
+                .expect("grammar owns branch");
+            if rule.rule.shape == RuleShape::Inline
+                && branch.alternative_name().is_none()
+                && author.action.is_none()
+                && author.annotations.is_empty()
+            {
+                return Err(format!("{target} is inline, select retained syntax"));
+            }
+            if let Some(binding) = binding {
+                self.0.entry(id).or_default().bindings.insert(binding, role);
+            } else {
+                self.0.entry(id).or_default().node = Some(role);
+            }
+            selected = true;
+        }
+        if !selected {
+            return Err(format!(
+                "no matching alternative or binding for {selector:?}"
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn get(&self, element: SyntaxElement<'_, '_>) -> Option<&str> {
+        self.0.get(&element.origin?)?.node
+    }
+
+    /// An incoming binding can specialize even an anonymous literal.
+    pub fn child(
+        &self,
+        parent: SyntaxElement<'_, '_>,
+        child: SyntaxElement<'_, '_>,
+    ) -> Option<&str> {
+        if let (Some(id), Some(name)) = (parent.origin, child.binding_name)
+            && let Some(role) = self.0.get(&id).and_then(|r| r.bindings.get(name))
+        {
+            return Some(role);
+        }
+        self.get(child)
+    }
+}
+
+fn split(s: &str, separator: char) -> (&str, Option<&str>) {
+    s.split_once(separator)
+        .map_or((s, None), |(a, b)| (a, Some(b)))
+}
+
+// Bindings belong to one branch. Do not descend through rule calls,
+// outer bindings or predicates that discard their matched children.
+fn binds(branch: &RuleExpression<'_>, binding: &str) -> bool {
+    use RuleExpression::*;
+    match branch {
+        Named { name, .. } => *name == binding,
+        Choice(items) | Sequence(items) => items.iter().any(|e| binds(e, binding)),
+        Optional(e) | OneOrMore(e) | ZeroOrMore(e) | Cut(e) | Transform { input: e, .. } => {
+            binds(e, binding)
+        }
+        Alternative { inner, .. } => binds(inner, binding),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arbeto::parse_grammar_source;
+
+    #[test]
+    fn a_dialect_can_specialize_one_branch_and_target_a_shadowed_token() {
+        let g = Grammar::compose(
+            parse_grammar_source(
+                "grammar base
+                rule item = word #normal
+                rule word token = [a]",
+            ),
+            [parse_grammar_source(
+                "grammar child extends base
+                rule item += super.word #original
+                rule word token := [b]",
+            )],
+        )
+        .unwrap();
+        let rules = Rules::compile(
+            &g,
+            "test",
+            &[
+                ("child", "item#original @special\nbase.word @old"),
+                ("base", "item @default\nword @new"),
+            ],
+            |_| true,
+        )
+        .unwrap();
+        for (source, outer, inner) in [("a", "special", "old"), ("b", "default", "new")] {
+            let parse = g.parser().parse("item", source, 0).unwrap();
+            let root = parse.matched().unwrap();
+            assert_eq!(rules.get(root.element()), Some(outer));
+            assert_eq!(
+                rules.get(root.find_rule("word").unwrap().element()),
+                Some(inner)
+            );
+        }
+    }
+
+    #[test]
+    fn a_binding_can_target_only_the_retained_branch_of_an_inline_rule() {
+        let g = Grammar::compile(
+            "grammar base
+            rule root = item
+            rule item inline = x:[a] #kept | [z]",
+        )
+        .unwrap();
+        let rules = Rules::compile(&g, "test", &[("base", "item:x @value")], |_| true).unwrap();
+        let tree = g.parser().parse("root", "a", 0).unwrap();
+        let item = tree.root().find_rule("item").unwrap();
+        let child = item.child_by_binding("x").unwrap();
+        assert_eq!(rules.child(item.element(), child.element()), Some("value"));
+    }
+
+    #[test]
+    fn invalid_selectors_point_at_the_file_and_line_before_matching_input() {
+        let g = Grammar::compose(
+            parse_grammar_source(
+                "grammar base
+                rule item = x:word #kept | [z] #gone
+                rule word inline = [a]",
+            ),
+            [parse_grammar_source(
+                "grammar child extends base
+                rule item -= gone",
+            )],
+        )
+        .unwrap();
+        for bad in ["item#gone", "item#kept:y", "missing", "word", "absent.item"] {
+            let file = format!("// test\n{bad} @value");
+            let result = Rules::compile(&g, "test", &[("base", &file)], |_| true);
+            assert!(
+                result.err().unwrap().starts_with("base/test.arbeto:2: "),
+                "{bad}"
+            );
+        }
+        assert!(Rules::compile(&g, "test", &[("base", "item @unsupported")], |_| false).is_err());
+    }
+}
