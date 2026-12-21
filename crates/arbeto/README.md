@@ -70,11 +70,21 @@ let mut doc = Document::with_subtrees(grammar.parser(), "block", "statement").un
 let before = "one; two; three;";
 let after = "one; longer; three;";
 doc.update(0, before, &[Span::new(0, before.len())]).unwrap();
-let change = doc.update(1, after, &[Span::new(0, after.len())]).unwrap();
+// The editor replaced "two". The block still has the same boundaries.
+let index = doc.region_for_edit(Span::new(5, 8)).unwrap();
+let change = doc.replace_region(1, index, after).unwrap();
 
 assert_eq!(change.reused_subtrees, 2);
 assert_eq!(doc.regions()[0].root().text(), after);
 ```
+
+[`Document::region_for_edit`] looks up an edit by its old byte range.
+An insertion between adjacent records is ambiguous. Use the host's
+framing rules to resolve it or supply an updated region map.
+[`Document::replace_region`] accepts the new text of one existing record.
+A length change shifts later spans and diagnostics automatically. Continue
+using [`Document::update`] when inserting or removing records, changing
+gaps, or when an edit might change where the next record starts in the grammar.
 
 For a file of independent records, create one [`Parser`](crate::Parser) with
 [`Grammar::parser`]. Each record gets fresh matching state and its
