@@ -3133,6 +3133,28 @@ fn error_positions_are_bounded_utf8_offsets() {
 }
 
 #[test]
+fn an_empty_inline_item_satisfies_a_required_repetition_once() {
+    for item in ["[a]?", "![a]"] {
+        let source = alloc::format!("rule file = item+\nrule item inline = {item}");
+        let grammar = Grammar::compile(&source).unwrap();
+        let mut parser = grammar.parser();
+        for input in ["", "   "] {
+            let tree = parser.parse_repetition_with("file", input, 100, || panic!("valid"));
+            assert!(tree.errors.is_empty());
+            assert_eq!(tree.matched().unwrap().text(), input);
+            assert_eq!(
+                tree.root()
+                    .leaves()
+                    .map(|n| n.text())
+                    .collect::<alloc::string::String>(),
+                input
+            );
+            assert_eq!(tree.metrics.rule_attempts, 1);
+        }
+    }
+}
+
+#[test]
 fn recovery_preserves_raw_item_boundaries_and_nullable_first_matches() {
     let grammar = Grammar::compile("rule root = item+\nrule item raw = [a ]?\n").unwrap();
     for input in ["", "a a "] {

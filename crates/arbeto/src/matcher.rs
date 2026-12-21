@@ -703,11 +703,13 @@ fn match_repetition<'g>(
     let mut position = if raw { 0 } else { context.skip_trivia(0) };
     let mut skipped = None;
     let mut retry_item = None;
+    // An inline item may succeed without emitting any children, even at
+    // EOF. Its success still satisfies the first iteration of item+.
+    let mut needs_first = required;
     loop {
         if !raw && !item_raw {
             position = context.skip_trivia(position);
         }
-        let needs_first = required && context.arena.pending.is_empty() && skipped.is_none();
         if position == source.len() && !needs_first {
             break;
         }
@@ -727,6 +729,7 @@ fn match_repetition<'g>(
                 );
             }
             context.arena.push_child(node);
+            needs_first = false;
             position = context.node_end(node);
             continue;
         }
@@ -753,6 +756,7 @@ fn match_repetition<'g>(
                     .push_leaf(SyntaxKind::Missing { rule: item }, position, position);
                 break;
             }
+            needs_first = false;
             retry_item = Some(item);
             skipped = Some(position);
         }
