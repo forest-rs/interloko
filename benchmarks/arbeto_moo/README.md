@@ -68,3 +68,23 @@ in `CARGO_TARGET_DIR`, which defaults to `target/moo-compare`.
 DHAT counts the whole new block on a reallocation. The comparison's
 `stats_alloc` build counts only growth. Compare cumulative bytes within
 one profiler. Use DHAT's peak live bytes for simultaneous heap usage.
+
+## Editing a verb
+
+```sh
+LAMBDACORE_DB="$db/core.db" benchmarks/arbeto_moo/run.sh edits
+```
+
+This mode needs only the pinned file. Each verb body is an independent
+input for the standalone verb grammar. The host supplies the addresses,
+terminators and byte ranges. The textdump grammar instead needs the
+terminator inside each program, as shown in the textdump example.
+
+One batch applies an edit and undoes it. Both directions have already
+been checked against fresh parses of every verb. Compare rebuilding two
+documents with updating one retained document twice. The unchanged pair
+measures validation and comparison overhead. The isolated pair parses
+only the affected verb twice with a warm parser. Source construction,
+host framing, grammar compilation and correctness checks are excluded.
+All rows include the cost of owning each newly parsed region. Allocation
+bytes measure cumulative traffic across the pair.

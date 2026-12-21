@@ -8,12 +8,14 @@ rustc -V
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$root/target/moo-compare"}
-if [ "$#" -gt 0 ]; then
-    sh "$root/benchmarks/arbeto_moo/profile.sh" "$1" "$root" "$work" "$db"
-    exit
-fi
-moor=$(cd "${MOOR:-$root/../../custodian/moor}" && pwd)
-git -C "$moor" rev-parse HEAD
+case "${1:-}" in
+    edits) driver=edits ;;
+    "") driver=main ;;
+    *)
+        sh "$root/benchmarks/arbeto_moo/profile.sh" "$1" "$root" "$work" "$db"
+        exit
+        ;;
+esac
 cat > "$work/Cargo.toml" <<EOF
 [workspace]
 [package]
@@ -23,12 +25,18 @@ version = "0.0.0"
 publish = false
 [[bin]]
 name = "compare"
-path = "$root/benchmarks/arbeto_moo/main.rs"
+path = "$root/benchmarks/arbeto_moo/$driver.rs"
 [dependencies]
 arbeto = { path = "$root/crates/arbeto" }
-moor-compiler = { path = "$moor/crates/compiler" }
 stats_alloc = { version = "0.1.10", optional = true }
+EOF
+if [ "$driver" = main ]; then
+    moor=$(cd "${MOOR:-$root/../../custodian/moor}" && pwd)
+    git -C "$moor" rev-parse HEAD
+    cat >> "$work/Cargo.toml" <<EOF
+moor-compiler = { path = "$moor/crates/compiler" }
 rowan = "0.16"
 EOF
+fi
 cargo run -q --release --manifest-path "$work/Cargo.toml" --features stats_alloc -- "$db"
 cargo run -q --release --manifest-path "$work/Cargo.toml" --locked -- "$db"
