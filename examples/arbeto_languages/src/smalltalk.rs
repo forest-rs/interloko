@@ -4,18 +4,17 @@ mod ast;
 #[cfg(test)]
 mod pharo;
 
-use arbeto::{CompiledGrammar, ExpectedFragment, SyntaxTree};
+use arbeto::{ExpectedFragment, Grammar, Parse};
 use ast::Method;
 
 pub const SAMPLE: &str = include_str!("../select.st");
 pub const DAMAGED: &str = include_str!("../recover.st");
 const GRAMMAR: &str = include_str!("../smalltalk.arbeto");
 
-fn method<'s>(grammar: &CompiledGrammar<'static>, source: &'s str) -> Result<Method<'s>, String> {
+fn method<'s>(grammar: &Grammar<'static>, source: &'s str) -> Result<Method<'s>, String> {
     let tree = grammar
         .parser()
-        .parse_syntax("method", source, 0)
-        .into_result()
+        .parse("method", source, 0)
         .map_err(|error| {
             // Only pay for farthest-failure tracking after an unsuccessful parse.
             let detail = grammar.diagnose("method", source, 0, 0);
@@ -100,7 +99,7 @@ enum Shape {
     Keyword(usize),
 }
 
-fn shape(grammar: &CompiledGrammar<'static>, name: &str) -> Result<Shape, String> {
+fn shape(grammar: &Grammar<'static>, name: &str) -> Result<Shape, String> {
     // The grammar already recognizes complete selectors in symbol literals.
     let tree = super::recognize(grammar, "symbol-name", name)
         .map_err(|_| format!("invalid Smalltalk selector {name:?}"))?;
@@ -261,7 +260,7 @@ fn rename_requires_a_valid_matching_selector_with_the_same_shape() {
     assert!(rename("bad ^ [", "bad", "good").is_err());
 }
 
-pub fn recover(source: &str) -> SyntaxTree<'static, '_> {
+pub fn recover(source: &str) -> Parse<'static, '_> {
     let g = super::compile(GRAMMAR, &[include_str!("../smalltalk-recover.arbeto")]);
     g.parser().parse_recovering("method", source, 0)
 }
@@ -290,9 +289,9 @@ fn multiple_errors_stay_local_to_the_method_block_and_array() {
         failures,
         ["1 + .", "record: .", "2 + ."].map(|s| DAMAGED.find(s).unwrap() + s.len() - 1)
     );
-    let damaged = |n: arbeto::SyntaxCursor<'_, '_, '_>| {
+    let damaged = |n: arbeto::SyntaxNode<'_, '_, '_>| {
         n.walk()
-            .filter(|n| n.element().kind == arbeto::RuleNodeKind::RecoveryError)
+            .filter(|n| n.element().kind == arbeto::SyntaxKind::RecoveryError)
             .count()
     };
     assert_eq!(damaged(tree), 3);

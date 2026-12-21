@@ -14,7 +14,7 @@ fn main() {
     let run = || {
         let mut parser = grammar.parser();
         for &(_, src) in &verbs {
-            black_box(parser.parse_syntax("verb", black_box(src), 0).into_result().unwrap());
+            black_box(parser.parse("verb", black_box(src), 0).unwrap());
         }
     };
     #[cfg(feature = "dhat")]

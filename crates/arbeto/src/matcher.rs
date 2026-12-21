@@ -9,7 +9,7 @@ mod parser;
 mod syntax;
 pub use events::{SyntaxElement, SyntaxEvent};
 pub use parser::Parser;
-pub use syntax::{SyntaxCursor, SyntaxSnapshot, SyntaxTree};
+pub use syntax::{Parse, SyntaxNode, SyntaxTree};
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -24,10 +24,10 @@ use crate::grammar::program::{
     Application, Arm, Body, Call, CutTarget, Group, Guard, Op, Program, Terminal, match_input,
 };
 use crate::grammar::{
-    AlternativeId, CompiledGrammar, DeclarationId, First, ResolvedRule, RuleShape,
-    SourceAuthoredRule, TriviaMode, TriviaPolicy,
+    AlternativeId, DeclarationId, First, Grammar, ResolvedRule, RuleShape, SourceAuthoredRule,
+    TriviaMode, TriviaPolicy,
 };
-use crate::tree::{ParseMetrics, RuleNodeKind};
+use crate::tree::{ParseMetrics, SyntaxKind};
 
 /// Successful expression match.
 ///
@@ -73,7 +73,7 @@ struct MatchNode<'g> {
     inline: bool,
     origin: Option<AlternativeId>,
     alternative_name: Option<&'g str>,
-    kind: RuleNodeKind<'g>,
+    kind: SyntaxKind<'g>,
     /// Region-relative matched byte range.
     start: usize,
     end: usize,
@@ -133,7 +133,7 @@ impl<'g> MatchArena<'g> {
     }
 
     /// Records a childless node and pushes it as a pending child.
-    fn push_leaf(&mut self, kind: RuleNodeKind<'g>, start: usize, end: usize) {
+    fn push_leaf(&mut self, kind: SyntaxKind<'g>, start: usize, end: usize) {
         if self.in_token {
             return;
         }
@@ -185,7 +185,7 @@ impl<'g> MatchArena<'g> {
         if shape == RuleShape::Token {
             self.pending.truncate(from);
             return self.record(
-                RuleNodeKind::Token { name },
+                SyntaxKind::Token { name },
                 start,
                 end,
                 0..0,
@@ -209,7 +209,7 @@ impl<'g> MatchArena<'g> {
         let children = self.store_links(from);
         self.pending.truncate(from);
         let node = self.record(
-            RuleNodeKind::Rule { name },
+            SyntaxKind::Rule { name },
             start,
             end,
             children,
@@ -234,7 +234,7 @@ impl<'g> MatchArena<'g> {
 
     fn record(
         &mut self,
-        kind: RuleNodeKind<'g>,
+        kind: SyntaxKind<'g>,
         start: usize,
         end: usize,
         children: Range<usize>,
@@ -313,7 +313,7 @@ impl<'g> ParseStorage<'g> {
         &'a mut self,
         source: &'s str,
         source_offset: usize,
-        root_lookup: &'a CompiledGrammar<'g>,
+        root_lookup: &'a Grammar<'g>,
     ) -> ParseContext<'a, 'g, 's> {
         ParseContext {
             source,
@@ -348,7 +348,7 @@ struct ParseContext<'a, 'g, 's> {
     /// resolve through this root grammar so a child grammar that overrides
     /// `trivia` (or sets an explicit [`TriviaPolicy`]) governs trivia skipping
     /// even inside rules inherited from an ancestor grammar.
-    root_lookup: &'a CompiledGrammar<'g>,
+    root_lookup: &'a Grammar<'g>,
     trivia_first: First,
     arena: &'a mut MatchArena<'g>,
     memo: &'a mut MemoTables<'g>,
@@ -357,7 +357,7 @@ struct ParseContext<'a, 'g, 's> {
     // Region matching first tests the grammar without allocating expectations.
     // Recovery also defers them until a skipped region needs a diagnostic.
     collect_expected: bool,
-    /// The farthest failure, tracked only for [`CompiledGrammar::diagnose`].
+    /// The farthest failure, tracked only for [`Grammar::diagnose`].
     farthest: Option<Option<ParseFailure<'g>>>,
     /// How many lookaheads and raw (token) rules enclose the expression
     /// being matched. A failure inside a lookahead is how it succeeds or
@@ -708,7 +708,7 @@ fn match_repetition<'g>(
         {
             if let Some(start) = skipped.take() {
                 context.arena.push_leaf(
-                    RuleNodeKind::RecoveryError,
+                    SyntaxKind::RecoveryError,
                     start,
                     context.arena.nodes[node].start,
                 );
@@ -742,7 +742,7 @@ fn match_repetition<'g>(
     if let Some(start) = skipped {
         context
             .arena
-            .push_leaf(RuleNodeKind::RecoveryError, start, source.len());
+            .push_leaf(SyntaxKind::RecoveryError, start, source.len());
     }
     let root = context.arena.finish(
         &target,
@@ -808,7 +808,7 @@ fn match_region<'g>(
     (Some(root), error)
 }
 
-impl<'g> CompiledGrammar<'g> {
+impl<'g> Grammar<'g> {
     /// Diagnose a rule at a region-relative byte position using fresh scratch storage.
     ///
     /// This helper is for diagnostics and recovery. It does not require the full
@@ -835,8 +835,8 @@ impl<'g> CompiledGrammar<'g> {
 }
 
 fn interpret_rule_error_with<'g>(
-    entry: &CompiledGrammar<'g>,
-    lookup: &CompiledGrammar<'g>,
+    entry: &Grammar<'g>,
+    lookup: &Grammar<'g>,
     rule_name: &'g str,
     source: &str,
     position: usize,
@@ -877,7 +877,7 @@ enum RuleUse {
 
 fn interpret_rule<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
-    lookup: &CompiledGrammar<'g>,
+    lookup: &Grammar<'g>,
     name: &'g str,
     position: usize,
     usage: RuleUse,
@@ -890,7 +890,7 @@ fn interpret_rule<'g>(
 
 fn call_rule<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
-    lookup: &CompiledGrammar<'g>,
+    lookup: &Grammar<'g>,
     target: ResolvedRule<'_, 'g>,
     position: usize,
     usage: RuleUse,
@@ -1041,7 +1041,7 @@ struct Checkpoint {
 /// within an edited choice, independently of the application bindings.
 #[derive(Clone, Copy)]
 struct Environment<'a, 'g> {
-    owner: &'a CompiledGrammar<'g>,
+    owner: &'a Grammar<'g>,
     program: &'a Program<'g>,
     bindings: Option<&'a CallFrame<'a, 'g>>,
 }
@@ -1298,7 +1298,7 @@ fn unwind<'g>(
 
 fn execute_call<'g>(
     context: &mut ParseContext<'_, 'g, '_>,
-    owner: &CompiledGrammar<'g>,
+    owner: &Grammar<'g>,
     call: Call,
     position: usize,
     raw: bool,
@@ -1474,7 +1474,7 @@ fn match_terminal<'g>(
             }
             context
                 .arena
-                .push_leaf(RuleNodeKind::Literal { value }, start, end);
+                .push_leaf(SyntaxKind::Literal { value }, start, end);
             Ok(ExpressionMatch::at(end))
         }
         Terminal::Class(value) => {
@@ -1496,7 +1496,7 @@ fn match_terminal<'g>(
             let end = start + ch.len_utf8();
             context
                 .arena
-                .push_leaf(RuleNodeKind::CharacterClass { value }, start, end);
+                .push_leaf(SyntaxKind::CharacterClass { value }, start, end);
             Ok(ExpressionMatch::at(end))
         }
         Terminal::Until(value) => {
@@ -1509,7 +1509,7 @@ fn match_terminal<'g>(
                 })
                 .unwrap_or(context.source.len());
             context.arena.push_leaf(
-                RuleNodeKind::OpaqueRegion { delimiter: value },
+                SyntaxKind::OpaqueRegion { delimiter: value },
                 start,
                 relative_end,
             );
@@ -1662,8 +1662,8 @@ impl<'g> Program<'g> {
     fn run_class<'a>(
         &self,
         pc: usize,
-        owner: &'a CompiledGrammar<'g>,
-        entry: &'a CompiledGrammar<'g>,
+        owner: &'a Grammar<'g>,
+        entry: &'a Grammar<'g>,
     ) -> Option<&'g str> {
         match self.op(pc) {
             Op::Match(index) => match self.terminal(index).0 {
@@ -1764,7 +1764,7 @@ mod tests {
 
     #[test]
     fn only_capacity_survives_between_regions() {
-        let g = CompiledGrammar::compile(parse_grammar_source(
+        let g = Grammar::compile(parse_grammar_source(
             "rule trivia raw = [_]+
              rule root = pair<digit>+ `!`
              rule pair<x> = x x
@@ -1784,7 +1784,7 @@ mod tests {
             let report = syntax::parse(&mut storage.start(source, offset, &g), "root", None);
             assert_eq!(report.errors.is_empty(), valid);
             // Includes work counters, diagnostic expectations and absolute spans.
-            assert_eq!(report, g.parser().parse_syntax("root", source, offset));
+            assert_eq!(report, g.parser().inspect("root", source, offset));
 
             assert!(storage.arena.nodes.is_empty());
             assert!(storage.choices.is_empty());

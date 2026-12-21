@@ -1,6 +1,6 @@
 //! Recursive matching must fit ordinary host thread stacks in debug builds.
 
-use arbeto::{CompiledGrammar, Span, SyntaxEvent, parse_grammar_source};
+use arbeto::{Grammar, Span, SyntaxEvent, parse_grammar_source};
 
 #[test]
 fn consuming_recursion_fits_a_two_megabyte_stack() {
@@ -10,7 +10,7 @@ fn consuming_recursion_fits_a_two_megabyte_stack() {
             let grammar = "grammar nested\nrule root = `(` root `)` | `x`\nend\n";
             let rules = parse_grammar_source(grammar);
             let source = format!("{}x{}", "(".repeat(96), ")".repeat(96));
-            let parsed = CompiledGrammar::compile(rules)
+            let parsed = Grammar::compile(rules)
                 .parser()
                 .parse("root", &source, 37)
                 .expect("nested source");
@@ -24,7 +24,7 @@ fn consuming_recursion_fits_a_two_megabyte_stack() {
 
 #[test]
 fn deep_left_associative_tree_emits_and_drops_without_recursive_visits() {
-    let g = CompiledGrammar::compile(parse_grammar_source(
+    let g = Grammar::compile(parse_grammar_source(
         "rule sum = sum `+` digit | digit
          rule digit token = [0-9]",
     ));
@@ -32,10 +32,7 @@ fn deep_left_associative_tree_emits_and_drops_without_recursive_visits() {
     let count = 20_000;
     let mut source = "1+".repeat(count - 1);
     source.push('1');
-    let tree = parser
-        .parse_syntax("sum", &source, 7)
-        .into_result()
-        .unwrap();
+    let tree = parser.parse("sum", &source, 7).unwrap();
     let root = tree.root();
     assert_eq!(root.walk().filter(|n| n.is_rule("sum")).count(), count);
     assert_eq!(root.path_to_offset(7).count(), count + 2);
@@ -49,12 +46,12 @@ fn deep_left_associative_tree_emits_and_drops_without_recursive_visits() {
         })
         .unwrap();
     assert_eq!(depth, 0);
-    assert!(parser.parse_syntax("sum", "2", 0).errors.is_empty());
+    assert!(parser.inspect("sum", "2", 0).errors.is_empty());
 }
 
 #[test]
 fn a_panicking_visitor_does_not_leave_open_branches() {
-    let g = CompiledGrammar::compile(parse_grammar_source(
+    let g = Grammar::compile(parse_grammar_source(
         "rule pair = word word
          rule word token = [a-z]",
     ));
@@ -69,6 +66,6 @@ fn a_panicking_visitor_does_not_leave_open_branches() {
             .unwrap();
     }));
     assert!(aborted.is_err());
-    let fresh = g.parser().parse_syntax("word", "c", 17);
-    assert_eq!(parser.parse_syntax("word", "c", 17), fresh);
+    let fresh = g.parser().inspect("word", "c", 17);
+    assert_eq!(parser.inspect("word", "c", 17), fresh);
 }

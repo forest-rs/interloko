@@ -3,7 +3,7 @@
 use std::io::{self, Read};
 use std::{env, fs, process::ExitCode};
 
-use arbeto::{CompiledGrammar, SyntaxTree, parse_grammar_source_full};
+use arbeto::{Grammar, Parse, parse_grammar_source_full};
 
 mod smalltalk;
 mod turtle;
@@ -62,7 +62,7 @@ fn run() -> Result<(), String> {
                 || n.is_rule("keyword")
                 || n.is_rule("triple-statement")
                 || n.is_rule("return")
-                || n.element().kind == arbeto::RuleNodeKind::RecoveryError
+                || n.element().kind == arbeto::SyntaxKind::RecoveryError
         }) {
             println!(
                 "{}..{} {} {:?}",
@@ -100,8 +100,8 @@ fn main() -> ExitCode {
     }
 }
 
-fn compile(base: &'static str, layers: &[&'static str]) -> CompiledGrammar<'static> {
-    CompiledGrammar::compose(
+fn compile(base: &'static str, layers: &[&'static str]) -> Grammar<'static> {
+    Grammar::compose(
         parse_grammar_source_full(base),
         layers.iter().copied().map(parse_grammar_source_full),
     )
@@ -109,14 +109,13 @@ fn compile(base: &'static str, layers: &[&'static str]) -> CompiledGrammar<'stat
 }
 
 fn recognize<'s>(
-    grammar: &CompiledGrammar<'static>,
+    grammar: &Grammar<'static>,
     root: &'static str,
     source: &'s str,
-) -> Result<SyntaxTree<'static, 's>, String> {
+) -> Result<Parse<'static, 's>, String> {
     grammar
         .parser()
-        .parse_syntax(root, source, 0)
-        .into_result()
+        .parse(root, source, 0)
         .map_err(|error| diagnostic(source, &error, None))
 }
 

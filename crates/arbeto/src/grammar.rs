@@ -3,7 +3,7 @@
 //! This module owns [`TRIVIA_RULE_NAME`], [`TriviaMode`], [`TriviaPolicy`],
 //! [`RuleDefinitionKind`], [`RuleAnnotation`], [`SourceAuthoredRule`],
 //! [`EffectiveRuleResolution`], [`OverriddenRule`], [`EffectiveRule`],
-//! and [`CompiledGrammar`].
+//! and [`Grammar`].
 
 mod analysis;
 mod composition;
@@ -34,10 +34,10 @@ use crate::source::{GrammarSourceHeader, ParsedGrammarSource};
 /// Conventional rule name used for grammar-authored trivia skipping.
 ///
 /// When a grammar defines a rule named `trivia` (for example
-/// `rule trivia raw = [\s] | hash-comment`), [`CompiledGrammar::compile`] and
+/// `rule trivia raw = [\s] | hash-comment`), [`Grammar::compile`] and
 /// the slice-taking matching entry points automatically select
 /// [`TriviaPolicy::Rule("trivia")`](TriviaPolicy::Rule) unless the caller
-/// overrides the policy explicitly via [`CompiledGrammar::with_trivia_policy`].
+/// overrides the policy explicitly via [`Grammar::with_trivia_policy`].
 pub const TRIVIA_RULE_NAME: &str = "trivia";
 
 /// How a successful rule contributes to the syntax tree.
@@ -179,7 +179,7 @@ pub enum RuleDefinitionKind {
     /// Explicit override of an ancestor rule (`rule name := body`).
     ///
     /// Replaces the ancestor rule of the same name and fails
-    /// [`CompiledGrammar::validate_inheritance`] when no ancestor defines that
+    /// [`Grammar::validate_inheritance`] when no ancestor defines that
     /// rule.
     Override,
     /// Explicit extension of an ancestor rule (`rule name += body`).
@@ -213,7 +213,7 @@ impl fmt::Display for RuleDefinitionKind {
     }
 }
 
-/// How an effective rule in a [`CompiledGrammar`] was resolved.
+/// How an effective rule in a [`Grammar`] was resolved.
 ///
 /// Marked `#[non_exhaustive]` so future kernel commits can add resolution
 /// classifications without forcing a breaking change.
@@ -272,12 +272,12 @@ pub struct RuleId(usize);
 ///
 /// Unlike a [`RuleId`], this identifies a particular definition, override
 /// or edit. IDs of earlier declarations survive pushing more layers.
-/// Use [`CompiledGrammar::declaration`] with the same stack. IDs are
+/// Use [`Grammar::declaration`] with the same stack. IDs are
 /// positional and can be reused after popping a layer.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct DeclarationId(usize);
 
-/// Read-only descriptor for one effective rule in a [`CompiledGrammar`].
+/// Read-only descriptor for one effective rule in a [`Grammar`].
 ///
 /// Combines the resolved [`SourceAuthoredRule`] with its inheritance
 /// provenance: whether the rule was introduced directly, inherited unchanged
@@ -335,7 +335,7 @@ pub struct NamedAlternative<'a, 'g> {
 /// A rule parsed from grammar source.
 ///
 /// [`parse_grammar_source`](crate::parse_grammar_source) returns a list of these. Pass that list to
-/// [`CompiledGrammar::compile`] before matching input. Callers may
+/// [`Grammar::compile`] before matching input. Callers may
 /// adjust policy fields, such as [`SourceAuthoredRule::excluded_text`], before
 /// interpreting.
 ///
@@ -391,7 +391,7 @@ impl<'g> SourceAuthoredRule<'g> {
     ///
     /// Useful for callers that already hold parsed [`RuleExpression`] values
     /// (such as compiler-projected grammars) and want to assemble a
-    /// [`CompiledGrammar`] without re-serializing to `.arbeto` source.
+    /// [`Grammar`] without re-serializing to `.arbeto` source.
     #[must_use]
     pub fn new(name: &'g str, expression: RuleExpression<'g>) -> Self {
         Self {
@@ -469,7 +469,7 @@ impl<'g> SourceAuthoredRule<'g> {
 
 /// A grammar with a precomputed name index for fast rule lookup.
 ///
-/// [`CompiledGrammar::compile`] takes a list of rules (typically from
+/// [`Grammar::compile`] takes a list of rules (typically from
 /// [`parse_grammar_source`](crate::parse_grammar_source)) and builds a sorted index alongside them. The
 /// parser uses that index for O(log n) name lookup. Each declaration gets a dense ID for
 /// memoization. Plain choices and sequences like `term (op term)*` can
@@ -480,7 +480,7 @@ impl<'g> SourceAuthoredRule<'g> {
 /// borrow parsed sources or take ownership of them. Each layer owns its
 /// index and any choices it edits.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CompiledGrammar<'g> {
+pub struct Grammar<'g> {
     // One-based from the base, so pushing another layer leaves existing
     // action references valid. The rule name identifies the declaration.
     layer: NonZeroU32,
@@ -502,7 +502,7 @@ pub struct CompiledGrammar<'g> {
     /// Previous composition state. Each branch uses its authoring
     /// layer for `local` helpers and `super`. Ordinary calls dispatch
     /// through the entry grammar.
-    parent: Option<Box<CompiledGrammar<'g>>>,
+    parent: Option<Box<Grammar<'g>>>,
     edits: BTreeMap<&'g str, Edit<'g>>,
     /// Grammar-wide policy for skipping trivia in non-`raw` rules.
     trivia_policy: TriviaPolicy<'g>,
@@ -582,7 +582,7 @@ fn sorted_indices(slots: &[RuleSlot<'_>]) -> Vec<(u64, usize)> {
     indices
 }
 
-// Keep CompiledGrammar covariant so a long-lived parent can contribute
+// Keep Grammar covariant so a long-lived parent can contribute
 // to a shorter-lived dialect. Cow's associated Owned type makes it invariant.
 #[derive(Clone, Debug, Eq)]
 enum Declarations<'g> {
@@ -622,7 +622,7 @@ fn default_trivia_policy_for_rules<'g>(rules: &[SourceAuthoredRule<'g>]) -> Triv
     }
 }
 
-impl<'g> CompiledGrammar<'g> {
+impl<'g> Grammar<'g> {
     /// Builds a compiled grammar from a rule list.
     ///
     /// When `rules` includes a rule named [`TRIVIA_RULE_NAME`] (`"trivia"`),
@@ -689,14 +689,11 @@ impl<'g> CompiledGrammar<'g> {
     /// ancestor rule). Use [`try_compile_with_parent`], [`resolve_stack`],
     /// or [`validate`] when strict compile-time validation is required.
     ///
-    /// [`try_compile_with_parent`]: CompiledGrammar::try_compile_with_parent
-    /// [`resolve_stack`]: CompiledGrammar::resolve_stack
-    /// [`validate`]: CompiledGrammar::validate
+    /// [`try_compile_with_parent`]: Grammar::try_compile_with_parent
+    /// [`resolve_stack`]: Grammar::resolve_stack
+    /// [`validate`]: Grammar::validate
     #[must_use]
-    pub fn compile_with_parent(
-        rules: Vec<SourceAuthoredRule<'g>>,
-        parent: &CompiledGrammar<'g>,
-    ) -> Self {
+    pub fn compile_with_parent(rules: Vec<SourceAuthoredRule<'g>>, parent: &Grammar<'g>) -> Self {
         let mut grammar = parent.clone();
         grammar.push_rules(GrammarSourceHeader::default(), Declarations::Owned(rules));
         grammar
@@ -710,7 +707,7 @@ impl<'g> CompiledGrammar<'g> {
     pub fn compile_named_with_parent(
         name: &'g str,
         rules: Vec<SourceAuthoredRule<'g>>,
-        parent: &CompiledGrammar<'g>,
+        parent: &Grammar<'g>,
     ) -> Self {
         Self::compile_with_parent(rules, parent).with_name(name)
     }
@@ -786,13 +783,13 @@ impl<'g> CompiledGrammar<'g> {
     /// ([`validate_parametric_arity`]) and explicit `:=` / `+=` / `-=` override/edit
     /// targets ([`validate_inheritance`]).
     ///
-    /// [`compile_with_parent`]: CompiledGrammar::compile_with_parent
-    /// [`validate`]: CompiledGrammar::validate
-    /// [`validate_parametric_arity`]: CompiledGrammar::validate_parametric_arity
-    /// [`validate_inheritance`]: CompiledGrammar::validate_inheritance
+    /// [`compile_with_parent`]: Grammar::compile_with_parent
+    /// [`validate`]: Grammar::validate
+    /// [`validate_parametric_arity`]: Grammar::validate_parametric_arity
+    /// [`validate_inheritance`]: Grammar::validate_inheritance
     pub fn try_compile_with_parent(
         rules: Vec<SourceAuthoredRule<'g>>,
-        parent: &CompiledGrammar<'g>,
+        parent: &Grammar<'g>,
     ) -> Result<Self, Vec<GrammarSourceDiagnostic>> {
         let compiled = Self::compile_with_parent(rules, parent);
         let diagnostics = compiled.validate();
@@ -815,7 +812,7 @@ impl<'g> CompiledGrammar<'g> {
     /// The base alone is valid input.
     ///
     /// Pass references to reuse sources across grammars, e.g.
-    /// `CompiledGrammar::compose(&base, [&color, &print])`. The sources
+    /// `Grammar::compose(&base, [&color, &print])`. The sources
     /// must then outlive the grammar. Pass owned sources to move them in.
     pub fn compose<S>(
         base: S,
@@ -1043,14 +1040,14 @@ impl<'g> CompiledGrammar<'g> {
     /// Returns the previous composition state, which supplies `super`.
     /// Use [`Self::header`] to inspect the declared dependency.
     #[must_use]
-    pub fn parent(&self) -> Option<&CompiledGrammar<'g>> {
+    pub fn parent(&self) -> Option<&Grammar<'g>> {
         self.parent.as_deref()
     }
 
     /// Returns the inheritance chain from the base ancestor to `self`
     /// (`[base, ..., parent, self]`).
     #[must_use]
-    pub fn inheritance_chain(&self) -> Vec<&CompiledGrammar<'g>> {
+    pub fn inheritance_chain(&self) -> Vec<&Grammar<'g>> {
         let ancestors = core::iter::successors(Some(self), |grammar| grammar.parent());
         let mut chain = Vec::with_capacity(ancestors.clone().count());
         chain.extend(ancestors);
@@ -1284,7 +1281,7 @@ impl<'g> CompiledGrammar<'g> {
     /// Walks the parent chain `depth` levels and returns the resulting
     /// grammar (or `self` for `depth == 0`). Returns `None` when the
     /// chain is shorter than `depth`.
-    fn ancestor(&self, depth: u32) -> Option<&CompiledGrammar<'g>> {
+    fn ancestor(&self, depth: u32) -> Option<&Grammar<'g>> {
         let mut current = self;
         for _ in 0..depth {
             current = current.parent.as_deref()?;
@@ -1377,7 +1374,7 @@ fn compile_stack_entry<'g>(
     sources: &[ParsedGrammarSource<'g>],
     names: &[&'g str],
     parent_indices: &[Option<usize>],
-    compiled: &mut [Option<CompiledGrammar<'g>>],
+    compiled: &mut [Option<Grammar<'g>>],
 ) -> Result<(), GrammarInheritanceError<'g>> {
     if compiled[index].is_some() {
         return Ok(());
@@ -1388,9 +1385,9 @@ fn compile_stack_entry<'g>(
         let parent = compiled[parent_index]
             .as_ref()
             .expect("parent was compiled first");
-        CompiledGrammar::compile_with_parent(rules, parent)
+        Grammar::compile_with_parent(rules, parent)
     } else {
-        CompiledGrammar::compile(rules)
+        Grammar::compile(rules)
     };
     grammar.header = sources[index].header;
     grammar.validate_layer(names[index])?;
@@ -1402,7 +1399,7 @@ pub(crate) struct ResolvedRule<'a, 'g> {
     pub id: DeclarationId,
     pub first: First,
     pub rule: &'a SourceAuthoredRule<'g>,
-    pub owner: &'a CompiledGrammar<'g>,
+    pub owner: &'a Grammar<'g>,
 }
 
 impl<'a, 'g> ResolvedRule<'a, 'g> {
@@ -1427,7 +1424,7 @@ impl<'a, 'g> ResolvedRule<'a, 'g> {
     }
 }
 
-impl<'g> CompiledGrammar<'g> {
+impl<'g> Grammar<'g> {
     pub(crate) fn branch(&self, origins: &[Origin], index: usize) -> &Self {
         origins
             .get(index)

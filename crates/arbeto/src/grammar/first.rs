@@ -4,7 +4,7 @@
 
 use alloc::vec;
 
-use super::{CompiledGrammar, RuleExpression, TriviaMode};
+use super::{Grammar, RuleExpression, TriviaMode};
 
 /// Conservative set of possible leading ASCII characters. A full set
 /// also covers nullable expressions. Non-ASCII input uses normal matching.
@@ -56,7 +56,7 @@ impl First {
     }
 }
 
-impl CompiledGrammar<'_> {
+impl Grammar<'_> {
     pub(super) fn compute_first_sets(&mut self) {
         // Recompute against the effective slots. An override can change the
         // first byte of every inherited rule that calls it.

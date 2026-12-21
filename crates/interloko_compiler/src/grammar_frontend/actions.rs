@@ -13,7 +13,7 @@ use crate::syntax::Span;
 use super::{
     FrontendBinaryOp, FrontendExpression, FrontendForm, FrontendSlot, expected_message,
     frontend_expression_source_data, frontend_form_source_data, frontend_slot_source_data,
-    grammar::{CompiledGrammar, Node},
+    grammar::{Grammar, Node},
     grammar_action_source_data, source_span_data, valid_calculator_function_name,
     valid_record_field_name, valid_record_type_fragment, valid_type_name,
 };
@@ -87,7 +87,7 @@ fn expected_message_arg(id: &'static str, name: &'static str, value: &str) -> Di
 }
 
 pub(super) fn evaluate_rule_action(
-    rules: &CompiledGrammar,
+    rules: &Grammar,
     node: Node<'_>,
 ) -> Result<Option<GrammarActionOutput>, GrammarActionError> {
     let Some(action) = node.action(rules) else {
@@ -152,7 +152,7 @@ pub(super) fn evaluate_rule_action(
 }
 
 fn evaluate_emit_class(
-    rules: &CompiledGrammar,
+    rules: &Grammar,
     node: Node<'_>,
     action: &GrammarAction<'static>,
 ) -> Result<FrontendForm, GrammarActionError> {
@@ -232,7 +232,7 @@ fn evaluate_emit_slot(
 }
 
 fn evaluate_emit_function(
-    rules: &CompiledGrammar,
+    rules: &Grammar,
     node: Node<'_>,
     action: &GrammarAction<'static>,
 ) -> Result<FrontendForm, GrammarActionError> {
@@ -304,7 +304,7 @@ fn evaluate_emit_name(
 }
 
 fn evaluate_emit_call(
-    rules: &CompiledGrammar,
+    rules: &Grammar,
     node: Node<'_>,
     action: &GrammarAction<'static>,
 ) -> Result<FrontendExpression, GrammarActionError> {
@@ -318,7 +318,7 @@ fn evaluate_emit_call(
 }
 
 fn evaluate_fold_binary(
-    rules: &CompiledGrammar,
+    rules: &Grammar,
     node: Node<'_>,
     action: &GrammarAction<'static>,
 ) -> Result<FrontendExpression, GrammarActionError> {
@@ -400,7 +400,7 @@ fn captured_child<'a>(
 }
 
 fn action_expression_arg(
-    rules: &CompiledGrammar,
+    rules: &Grammar,
     node: Node<'_>,
     action: &GrammarAction<'static>,
     name: &str,
@@ -417,7 +417,7 @@ fn action_expression_arg(
 }
 
 fn action_expression_list_arg(
-    rules: &CompiledGrammar,
+    rules: &Grammar,
     node: Node<'_>,
     action: &GrammarAction<'static>,
     name: &str,
@@ -445,7 +445,7 @@ fn action_expression_list_arg(
 }
 
 fn action_binary_tails_arg(
-    rules: &CompiledGrammar,
+    rules: &Grammar,
     node: Node<'_>,
     action: &GrammarAction<'static>,
     name: &str,
@@ -464,7 +464,7 @@ fn action_binary_tails_arg(
 }
 
 fn action_capture_value(
-    rules: &CompiledGrammar,
+    rules: &Grammar,
     node: Node<'_>,
     action: &GrammarAction<'static>,
     name: &str,
@@ -475,7 +475,7 @@ fn action_capture_value(
 }
 
 fn evaluate_node_value(
-    rules: &CompiledGrammar,
+    rules: &Grammar,
     node: Node<'_>,
 ) -> Result<GrammarActionValue, GrammarActionError> {
     if let Some(output) = evaluate_rule_action(rules, node)? {
@@ -510,7 +510,7 @@ fn action_bool_arg(action: &GrammarAction<'static>, name: &str) -> Option<bool> 
 }
 
 fn action_list_arg(
-    rules: &CompiledGrammar,
+    rules: &Grammar,
     node: Node<'_>,
     action: &GrammarAction<'static>,
     name: &str,
@@ -618,7 +618,7 @@ fn grammar_action_value_source_data(value: &GrammarActionValue) -> SourceData {
 #[test]
 fn composed_actions_use_the_matching_declaration() {
     use arbeto::parse_grammar_source_full;
-    let grammar = CompiledGrammar::compose(
+    let grammar = Grammar::compose(
         parse_grammar_source_full(
             "grammar expressions\nrule atom = value:[0-9] => emit-integer(value: value)",
         ),

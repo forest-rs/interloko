@@ -1,8 +1,8 @@
 use super::*;
 use crate::{parse_grammar_source, parse_grammar_source_full as source};
 
-fn grammar(text: &str) -> CompiledGrammar<'_> {
-    CompiledGrammar::compose(source(text), []).unwrap()
+fn grammar(text: &str) -> Grammar<'_> {
+    Grammar::compose(source(text), []).unwrap()
 }
 
 #[test]
@@ -139,7 +139,7 @@ fn recursive_argument_growth_is_bounded() {
 
 #[test]
 fn unresolved_calls_in_unchecked_grammars_cannot_prove_progress() {
-    let g = CompiledGrammar::compile(parse_grammar_source("rule root = missing* | super.other+"));
+    let g = Grammar::compile(parse_grammar_source("rule root = missing* | super.other+"));
     let report = g.consumption();
     assert!(report.widened());
     assert_eq!(report.repetitions().len(), 2);

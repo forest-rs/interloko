@@ -227,7 +227,7 @@ fn recovery_retains_nested_blocks_and_skips_delimiters_inside_strings() {
 fn return_has_one_identifier_token_and_only_real_operators_create_branches() {
     let verb = parse("return foo;");
     let syntax = verb.syntax.root();
-    let names = |root: arbeto::SyntaxCursor<'_, 'static, '_>| {
+    let names = |root: arbeto::SyntaxNode<'_, 'static, '_>| {
         root.walk().filter_map(|n| n.name()).collect::<Vec<_>>()
     };
     assert_eq!(
@@ -239,7 +239,7 @@ fn return_has_one_identifier_token_and_only_real_operators_create_branches() {
     let id = syntax.find_rule("identifier").unwrap();
     assert!(matches!(
         id.element().kind,
-        arbeto::RuleNodeKind::Token { .. }
+        arbeto::SyntaxKind::Token { .. }
     ));
     assert_eq!(id.span(), arbeto::Span::new(7, 10));
 

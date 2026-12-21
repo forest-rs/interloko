@@ -3,7 +3,7 @@
 mod ast;
 mod fixture;
 
-use arbeto::{CompiledGrammar, Parser};
+use arbeto::{Grammar, Parser};
 use moor_compiler::{CompileOptions, parse_program_frontend, parse_to_cst};
 use std::hint::black_box;
 
@@ -51,7 +51,7 @@ fn measure_batch(name: &str, run: impl Fn()) {
 // Only the lifetime of the parser changes.
 fn compare_storage(
     name: &str,
-    grammar: &CompiledGrammar<'static>,
+    grammar: &Grammar<'static>,
     corpus: &[&str],
     parse: impl Fn(&mut Parser<'_, 'static>, &str),
 ) {
@@ -68,20 +68,20 @@ fn compare_storage(
 // kinds once, outside the timed region. No actions or captures are needed
 // by this syntax-only client.
 fn green(parser: &mut Parser<'_, 'static>, rules: &[&str], source: &str) -> rowan::GreenNode {
-    use arbeto::{RuleNodeKind, SyntaxEvent};
-    use rowan::{GreenNodeBuilder, SyntaxKind};
-    let named = |name| SyntaxKind(1 + u16::try_from(rules.binary_search(&name).unwrap()).unwrap());
+    use arbeto::{SyntaxKind, SyntaxEvent};
+    use rowan::{GreenNodeBuilder, SyntaxKind as RowanKind};
+    let named = |name| RowanKind(1 + u16::try_from(rules.binary_search(&name).unwrap()).unwrap());
     let mut b = GreenNodeBuilder::new();
     parser
         .visit_lossless("verb", source, 0, |event| match event {
-            SyntaxEvent::Start(e) => b.start_node(e.kind.name().map_or(SyntaxKind(0), named)),
+            SyntaxEvent::Start(e) => b.start_node(e.kind.name().map_or(RowanKind(0), named)),
             SyntaxEvent::Token(e) => {
                 let kind = match e.kind {
-                    RuleNodeKind::Token { name, .. } => named(name),
-                    RuleNodeKind::Trivia { .. } => SyntaxKind(u16::MAX),
-                    RuleNodeKind::Literal { .. } => SyntaxKind(u16::MAX - 1),
-                    RuleNodeKind::CharacterClass { .. } => SyntaxKind(u16::MAX - 2),
-                    _ => SyntaxKind(u16::MAX - 3),
+                    SyntaxKind::Token { name, .. } => named(name),
+                    SyntaxKind::Trivia { .. } => RowanKind(u16::MAX),
+                    SyntaxKind::Literal { .. } => RowanKind(u16::MAX - 1),
+                    SyntaxKind::CharacterClass { .. } => RowanKind(u16::MAX - 2),
+                    _ => RowanKind(u16::MAX - 3),
                 };
                 b.token(kind, e.text);
             }
@@ -130,7 +130,7 @@ fn main() {
     let mut parser = grammar.parser();
     for (address, source) in fixture::verbs(&file) {
         let tree = parser.parse("verb", source, 0).unwrap();
-        let syntax = parser.parse_syntax("verb", source, 19);
+        let syntax = parser.inspect("verb", source, 19);
         assert!(syntax.errors.is_empty(), "{address}");
         let region = syntax.root_at(0).unwrap();
         assert_eq!(region.leaves().map(|n| n.text()).collect::<String>(), source);
@@ -170,7 +170,7 @@ fn main() {
         black_box(parse_to_cst(s));
     });
     compare_storage("Arbeto syntax", &grammar, &corpus, |parser, s| {
-        black_box(parser.parse_syntax("verb", s, 0));
+        black_box(parser.inspect("verb", s, 0));
     });
     compare_storage("Arbeto events", &grammar, &corpus, |parser, s| {
         parser
@@ -186,7 +186,7 @@ fn main() {
         black_box(parse_program_frontend(s, CompileOptions::default()).unwrap());
     });
     compare_storage("Arbeto indexed AST", &grammar, &lowered, |parser, s| {
-        let tree = parser.parse_syntax("verb", s, 0).into_result().unwrap();
+        let tree = parser.parse("verb", s, 0).unwrap();
         let ast = ast::Ast::lower(tree.root().find_rule("verb").unwrap()).unwrap();
         black_box((tree, ast));
     });

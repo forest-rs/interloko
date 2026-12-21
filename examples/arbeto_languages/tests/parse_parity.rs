@@ -1,11 +1,9 @@
 //! Compare public parse results without depending on arena IDs or work counters.
 
-use arbeto::{
-    CompiledGrammar, RuleNodeKind, Span, SyntaxCursor, SyntaxEvent, parse_grammar_source_full,
-};
+use arbeto::{Grammar, Span, SyntaxEvent, SyntaxKind, SyntaxNode, parse_grammar_source_full};
 
-fn grammar(base: &'static str, layers: &[&'static str]) -> CompiledGrammar<'static> {
-    CompiledGrammar::compose(
+fn grammar(base: &'static str, layers: &[&'static str]) -> Grammar<'static> {
+    Grammar::compose(
         parse_grammar_source_full(base),
         layers.iter().copied().map(parse_grammar_source_full),
     )
@@ -14,12 +12,9 @@ fn grammar(base: &'static str, layers: &[&'static str]) -> CompiledGrammar<'stat
 
 // Walking in preorder alone misses a Finish emitted at the wrong depth.
 // Empty named rules still have a Start and a Finish.
-fn events<'g, 's>(cursor: SyntaxCursor<'_, 'g, 's>, out: &mut Vec<SyntaxEvent<'g, 's>>) {
+fn events<'g, 's>(cursor: SyntaxNode<'_, 'g, 's>, out: &mut Vec<SyntaxEvent<'g, 's>>) {
     let element = cursor.element();
-    if matches!(
-        element.kind,
-        RuleNodeKind::Region | RuleNodeKind::Rule { .. }
-    ) {
+    if matches!(element.kind, SyntaxKind::Region | SyntaxKind::Rule { .. }) {
         out.push(SyntaxEvent::Start(element));
         for child in cursor.children() {
             events(child, out);
@@ -35,10 +30,10 @@ fn check<'s>(
     rule: &'static str,
     input: &'s str,
     offset: usize,
-) -> arbeto::SyntaxTree<'static, 's> {
+) -> arbeto::Parse<'static, 's> {
     let g = parser.grammar();
-    let report = parser.parse_syntax(rule, input, offset);
-    assert_eq!(report, g.parser().parse_syntax(rule, input, offset));
+    let report = parser.inspect(rule, input, offset);
+    assert_eq!(report, g.parser().inspect(rule, input, offset));
     let region = report.root();
     assert_eq!(region.span(), Span::new(offset, offset + input.len()));
     assert_eq!(region.leaves().map(|n| n.text()).collect::<String>(), input);
@@ -52,13 +47,13 @@ fn check<'s>(
         result,
         g.parser().visit_lossless(rule, input, offset, |_| {})
     );
-    assert_eq!(g.parser().parse_syntax(rule, input, offset), report);
+    assert_eq!(g.parser().inspect(rule, input, offset), report);
     assert_eq!(
         result.err().as_slice(),
         report.errors,
         "{rule} on {input:?}"
     );
-    let strict = g.parser().parse_syntax(rule, input, offset).into_result();
+    let strict = g.parser().parse(rule, input, offset);
     if let Some(error) = report.errors.first() {
         assert_eq!(&strict.unwrap_err(), error);
         assert!(actual.is_empty(), "emitted a failed attempt on {input:?}");
@@ -152,7 +147,7 @@ fn missing_terminator_preserves_the_following_clause() {
 #[test]
 fn smalltalk_cascade_edits_agree_with_a_fresh_parser() {
     let rules = arbeto::parse_grammar_source(include_str!("../smalltalk.arbeto"));
-    let g = CompiledGrammar::compile(rules);
+    let g = Grammar::compile(rules);
     let source = r#"build ^ List new add: "π" x; yourself"#;
     let mut parser = g.parser();
     let mut compare = |input: &str| {

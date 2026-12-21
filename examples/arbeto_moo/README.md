@@ -31,7 +31,7 @@ so a forward scan can compute subtree information without recursion.
 The last ID is the root.
 
 The parser stores lossless syntax in a separate flat buffer. The AST
-builder reads [`SyntaxCursor`](../../crates/arbeto/src/matcher/syntax.rs)
+builder reads [`SyntaxNode`](../../crates/arbeto/src/matcher/syntax.rs)
 values and keeps only IDs and spans. The syntax tree retains the original
 spelling, delimiters, whitespace and block comments. String statements such as `"note";`
 remain visible in both representations. `--round-trip` writes the

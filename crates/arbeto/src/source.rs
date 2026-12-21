@@ -21,7 +21,7 @@ use crate::grammar::{
 /// Parses the small line-oriented grammar source format.
 ///
 /// Returns one [`SourceAuthoredRule`] per `rule ... = ...` line. Pass the
-/// returned rules to [`crate::CompiledGrammar::compile`] to match source text, or inspect the
+/// returned rules to [`crate::Grammar::compile`] to match source text, or inspect the
 /// rules to build documentation, projections, or caller-owned action tables.
 ///
 /// This entry point silently discards malformed lines. Use

@@ -5,7 +5,7 @@
 use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use core::{num::NonZeroU32, ops::Range};
 
-use super::{CompiledGrammar, Origin, RuleExpression, RuleId};
+use super::{Grammar, Origin, RuleExpression, RuleId};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Program<'g> {
@@ -166,7 +166,7 @@ impl Scope {
 }
 
 impl<'g> Program<'g> {
-    pub(crate) fn compile(grammar: &'_ CompiledGrammar<'g>) -> Self {
+    pub(crate) fn compile(grammar: &'_ Grammar<'g>) -> Self {
         let mut program = Self::default();
         let mut pool = Pool {
             layer: grammar.layer_id(),
@@ -212,7 +212,7 @@ impl<'g> Program<'g> {
 
     fn group<'a>(
         &mut self,
-        grammar: &'a CompiledGrammar<'g>,
+        grammar: &'a Grammar<'g>,
         expr: &'a RuleExpression<'g>,
         pool: &mut Pool<'a, 'g>,
         name: &str,
@@ -256,7 +256,7 @@ impl<'g> Program<'g> {
 
     fn lower_choice<'a>(
         &mut self,
-        grammar: &'a CompiledGrammar<'g>,
+        grammar: &'a Grammar<'g>,
         items: &'a [RuleExpression<'g>],
         pool: &mut Pool<'a, 'g>,
         forward_label: bool,
@@ -313,7 +313,7 @@ impl<'g> Program<'g> {
 
     fn lower<'a>(
         &mut self,
-        grammar: &'a CompiledGrammar<'g>,
+        grammar: &'a Grammar<'g>,
         expr: &'a RuleExpression<'g>,
         pool: &mut Pool<'a, 'g>,
         scope: Scope,
@@ -449,7 +449,7 @@ impl<'g> Program<'g> {
 }
 
 impl Call {
-    pub(super) fn bind(author: &'_ CompiledGrammar<'_>, expr: &RuleExpression<'_>) -> Option<Self> {
+    pub(super) fn bind(author: &'_ Grammar<'_>, expr: &RuleExpression<'_>) -> Option<Self> {
         use RuleExpression::{Apply, Rule, Super};
         match expr {
             Rule(name) | Apply { rule: name, .. } => {
@@ -468,9 +468,9 @@ impl Call {
 
     pub(crate) fn target<'a, 'g>(
         self,
-        entry: &'a CompiledGrammar<'g>,
-        author: &'a CompiledGrammar<'g>,
-    ) -> Option<(&'a CompiledGrammar<'g>, RuleId)> {
+        entry: &'a Grammar<'g>,
+        author: &'a Grammar<'g>,
+    ) -> Option<(&'a Grammar<'g>, RuleId)> {
         Some(match self {
             Self::Entry(id) => (entry, id),
             Self::Local(id) => (author, id),
@@ -557,21 +557,21 @@ fn peel_self_reference<'g>(expr: &RuleExpression<'g>, rule_name: &str) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::CompiledGrammar;
+    use crate::Grammar;
     use crate::parse_grammar_source_full as source;
 
-    fn check_reuse(g: &CompiledGrammar<'_>, name: &str, inputs: &[&str]) {
+    fn check_reuse(g: &Grammar<'_>, name: &str, inputs: &[&str]) {
         let mut parser = g.parser();
         for &input in inputs {
-            let actual = parser.parse_syntax(name, input, 17);
-            let expected = g.parser().parse_syntax(name, input, 17);
+            let actual = parser.inspect(name, input, 17);
+            let expected = g.parser().inspect(name, input, 17);
             assert_eq!(actual, expected, "{name} on {input:?}");
         }
     }
 
     #[test]
     fn argument_cuts_propagate_at_substitution_and_stop_at_the_application() {
-        let g = CompiledGrammar::compile(crate::parse_grammar_source(
+        let g = Grammar::compile(crate::parse_grammar_source(
             "rule committed = test<^[a]>
              rule failed = test<(^[a] [b])>
              rule outer = test<^[a]> | [a] #fallback
@@ -588,7 +588,7 @@ mod tests {
 
     #[test]
     fn a_forwarded_argument_keeps_the_callers_lexical_scope() {
-        let g = CompiledGrammar::compose(
+        let g = Grammar::compose(
             source(
                 "grammar base
                     rule helper local = [a]
@@ -618,7 +618,7 @@ mod tests {
 
     #[test]
     fn explicit_empty_arguments_keep_application_semantics_on_recursive_rules() {
-        let g = CompiledGrammar::compile(crate::parse_grammar_source(
+        let g = Grammar::compile(crate::parse_grammar_source(
             "rule root = expr<>
              rule expr = expr [+] digit | digit
              rule digit = [0-9]",
@@ -632,7 +632,7 @@ mod tests {
 
     #[test]
     fn winning_sequence_discards_the_failed_prefix_and_shares_terminals() {
-        let g = CompiledGrammar::compose(
+        let g = Grammar::compose(
             source(
                 "grammar sample
              rule root = prefix [λx] `!` | prefix [λx] `?`
@@ -668,7 +668,7 @@ mod tests {
         use alloc::vec;
 
         let branch = || E::alternative("inner", E::character_class("a"));
-        let grammar = CompiledGrammar::compile(vec![
+        let grammar = Grammar::compile(vec![
             SourceAuthoredRule::new("optional", E::optional(E::named("part", branch()))),
             SourceAuthoredRule::new("outer", E::alternative("outer", branch())),
             SourceAuthoredRule::new("loop", E::one_or_more(branch())),
@@ -692,7 +692,7 @@ mod tests {
 
     #[test]
     fn edited_alternatives_keep_their_author_across_retries_and_inheritance() {
-        let grammar = CompiledGrammar::compose(
+        let grammar = Grammar::compose(
             source(
                 "grammar base
                  rule helper local = [a]
@@ -731,7 +731,7 @@ mod tests {
 
     #[test]
     fn captures_belong_to_the_winning_path_even_after_a_memo_hit() {
-        let grammar = CompiledGrammar::compose(
+        let grammar = Grammar::compose(
             source(
                 "grammar pairs
                  rule root = lost:pair [!] #first | kept:pair [x] #second => emit()
@@ -743,7 +743,7 @@ mod tests {
         )
         .unwrap();
         check_reuse(&grammar, "root", &["abx", "ab!", "ab", "a", ""]);
-        let report = grammar.parser().parse_syntax("root", "abx", 0);
+        let report = grammar.parser().inspect("root", "abx", 0);
         assert!(report.metrics.memo_hits > 0);
         let parsed_tree = report.into_result().unwrap();
         let node = parsed_tree.matched().unwrap();
@@ -763,7 +763,7 @@ mod tests {
 
     #[test]
     fn nested_choices_predicates_and_retries_restore_their_own_children() {
-        let g = CompiledGrammar::compose(
+        let g = Grammar::compose(
             source(
                 "grammar nested
                  rule root = (&pair pair)* (!pair letter)? [!]
@@ -775,7 +775,7 @@ mod tests {
         )
         .unwrap();
         let good = "abacda!";
-        let tree = g.parser().parse_syntax("root", good, 17);
+        let tree = g.parser().inspect("root", good, 17);
         let root = tree.root();
         // Predicates inspect complete rules, but contribute no children.
         assert_eq!(root.walk().filter(|node| node.is_rule("letter")).count(), 3);
@@ -788,7 +788,7 @@ mod tests {
 
     #[test]
     fn empty_iterations_keep_only_the_required_first_match() {
-        let g = CompiledGrammar::compose(
+        let g = Grammar::compose(
             source(
                 "grammar empty
                  rule optional = blank* [x]
@@ -800,7 +800,7 @@ mod tests {
         )
         .unwrap();
         for (name, count) in [("optional", 0), ("required", 1)] {
-            let tree = g.parser().parse_syntax(name, "x", 17);
+            let tree = g.parser().inspect(name, "x", 17);
             let root = tree.root();
             assert_eq!(
                 root.walk().filter(|node| node.is_rule("blank")).count(),
@@ -812,7 +812,7 @@ mod tests {
 
     #[test]
     fn replay_merges_only_eligible_failures_and_hides_lookahead() {
-        let g = CompiledGrammar::compose(
+        let g = Grammar::compose(
             source(
                 "grammar errors
              rule root = [a] [b] [c] | [a] [d] | [a] [e]
@@ -849,7 +849,7 @@ mod tests {
 
     #[test]
     fn cuts_commit_after_success_through_nested_captures() {
-        let g = CompiledGrammar::compose(
+        let g = Grammar::compose(
             source(
                 "grammar commit
                  rule root = part:(item:(^[a] [b])) [!] #first | [ac] #fallback
@@ -888,7 +888,7 @@ mod tests {
 
     #[test]
     fn an_extension_can_commit_before_an_inherited_fallback() {
-        let g = CompiledGrammar::compose(
+        let g = Grammar::compose(
             source("grammar base\nrule item = [ab] #plain"),
             [source(
                 "grammar tagged extends base
@@ -908,7 +908,7 @@ mod tests {
 
     #[test]
     fn cuts_cannot_escape_their_choice_operand_or_rule() {
-        let g = CompiledGrammar::compose(
+        let g = Grammar::compose(
             source(
                 "grammar bounded
                  rule first = (^[a] [b] | [a]) #inner | [a] #outer
@@ -939,7 +939,7 @@ mod tests {
 
     #[test]
     fn token_runs_resolve_the_active_helper_before_scanning() {
-        let mut g = CompiledGrammar::compose(
+        let mut g = Grammar::compose(
             source(
                 "grammar words
                     rule word raw token = letter+
@@ -951,7 +951,7 @@ mod tests {
         )
         .unwrap();
         let input = "a".repeat(2048);
-        let report = g.parser().parse_syntax("word", &input, 0);
+        let report = g.parser().inspect("word", &input, 0);
         assert!(report.errors.is_empty());
         assert!(report.metrics.memo_entries < 4);
         check_reuse(&g, "word", &["", "a", "abc", "a!"]);
@@ -967,7 +967,7 @@ mod tests {
 
     #[test]
     fn missing_rules_and_missing_operands_use_different_trivia_scopes() {
-        let g = CompiledGrammar::compile(crate::parse_grammar_source(
+        let g = Grammar::compile(crate::parse_grammar_source(
             "rule call raw = [a] missing
              rule parent raw = [a] super.missing
              rule application raw = [a] missing<[b]>",
@@ -983,7 +983,7 @@ mod tests {
     #[test]
     fn unchecked_missing_calls_fail_only_the_path_that_uses_them() {
         // Unchecked compilation permits an unresolved call after a terminal.
-        let g = CompiledGrammar::compile(crate::parse_grammar_source(
+        let g = Grammar::compile(crate::parse_grammar_source(
             "grammar fallback
                  rule broken = [a] missing | [a] [c]
                  rule root = [c] | [a]
@@ -1003,7 +1003,7 @@ mod tests {
 
     #[test]
     fn inherited_code_keeps_lexical_calls_and_dynamic_overrides_distinct() {
-        let g = CompiledGrammar::compose(
+        let g = Grammar::compose(
             source(
                 "grammar base
              rule item = digit digit
@@ -1038,7 +1038,7 @@ mod tests {
             ]
         ));
         let text = "11_m_1";
-        assert!(g.parser().parse_syntax("item", text, 17).errors.is_empty());
+        assert!(g.parser().inspect("item", text, 17).errors.is_empty());
         check_reuse(&g, "item", &[text, "11x1", "00m0", "11_m", ""]);
     }
 }

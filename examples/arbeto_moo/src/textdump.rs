@@ -1,8 +1,8 @@
 //! Indexed, borrowed records from a classic format-4 textdump. The host
 //! handles counted repetitions and frames each program before parsing it.
 
-use super::{CompiledGrammar, Verb, compose};
-use arbeto::{Parser, Span, SyntaxTree};
+use super::{Grammar, Verb, compose};
+use arbeto::{Parse, Parser, Span};
 
 #[derive(Debug, PartialEq)]
 enum Value<'s> {
@@ -48,7 +48,7 @@ struct Reader<'g, 's> {
 }
 
 impl<'g, 's> Reader<'g, 's> {
-    fn new(file: &'s str, grammar: &'g CompiledGrammar<'static>) -> Self {
+    fn new(file: &'s str, grammar: &'g Grammar<'static>) -> Self {
         Self {
             parser: grammar.parser(),
             file,
@@ -97,14 +97,9 @@ impl<'g, 's> Reader<'g, 's> {
         Ok(n)
     }
 
-    fn parse(
-        &mut self,
-        rule: &'static str,
-        start: usize,
-    ) -> Result<SyntaxTree<'static, 's>, String> {
+    fn parse(&mut self, rule: &'static str, start: usize) -> Result<Parse<'static, 's>, String> {
         self.parser
-            .parse_syntax(rule, &self.file[start..self.pos], start)
-            .into_result()
+            .parse(rule, &self.file[start..self.pos], start)
             .map_err(|e| format!("invalid {rule} at byte {}", e.span.start))
     }
 

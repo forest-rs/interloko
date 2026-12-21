@@ -6,11 +6,11 @@ use alloc::vec::Vec;
 
 use super::{ParseContext, SyntaxElement, SyntaxEvent, events, match_region};
 use crate::tree::Selector;
-use crate::{CompiledGrammar, GrammarAction, ParseError, ParseMetrics, RuleNodeKind, Span};
+use crate::{Grammar, GrammarAction, ParseError, ParseMetrics, Span, SyntaxKind};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Entry<'g> {
-    kind: RuleNodeKind<'g>,
+    kind: SyntaxKind<'g>,
     origin: Option<crate::AlternativeId>,
     alternative_name: Option<&'g str>,
     binding_name: Option<&'g str>,
@@ -22,11 +22,11 @@ struct Entry<'g> {
 
 /// A lossless region stored in one flat buffer, including any unparsed bytes.
 ///
-/// Create with [`Parser::parse_syntax`](crate::Parser::parse_syntax). The tree
+/// Create with [`Parser::inspect`](crate::Parser::inspect). The tree
 /// borrows grammar names and source text and can outlive the parser. A failed
-/// parse still has a region root and a [`RuleNodeKind::RecoveryError`] leaf.
+/// parse still has a region root and a [`SyntaxKind::RecoveryError`] leaf.
 #[derive(Debug, PartialEq, Eq)]
-pub struct SyntaxTree<'g, 's> {
+pub struct Parse<'g, 's> {
     entries: Vec<Entry<'g>>,
     source: &'s str,
     offset: usize,
@@ -39,21 +39,21 @@ pub struct SyntaxTree<'g, 's> {
 
 /// A syntax index and its source, retained independently of the input buffer.
 ///
-/// [`SyntaxTree::into_snapshot`] transfers the index and copies the source
+/// [`Parse::into_tree`] transfers the index and copies the source
 /// once. Grammar names still borrow the grammar source. Diagnostics and
 /// parser counters belong to the parse and are not part of the snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SyntaxSnapshot<'g> {
+pub struct SyntaxTree<'g> {
     entries: Vec<Entry<'g>>,
     source: String,
     offset: usize,
 }
 
-impl<'g> SyntaxSnapshot<'g> {
+impl<'g> SyntaxTree<'g> {
     /// Visit the entire region, including trivia and any unparsed bytes.
     #[must_use]
-    pub fn root(&self) -> SyntaxCursor<'_, 'g, '_> {
-        SyntaxCursor {
+    pub fn root(&self) -> SyntaxNode<'_, 'g, '_> {
+        SyntaxNode {
             entries: &self.entries,
             text: &self.source,
             offset: self.offset,
@@ -61,12 +61,12 @@ impl<'g> SyntaxSnapshot<'g> {
     }
 }
 
-impl<'g, 's> SyntaxTree<'g, 's> {
+impl<'g, 's> Parse<'g, 's> {
     /// Keep the syntax after the input buffer goes away. This consumes
     /// the tree and discards its diagnostics and work counters.
     #[must_use]
-    pub fn into_snapshot(self) -> SyntaxSnapshot<'g> {
-        SyntaxSnapshot {
+    pub fn into_tree(self) -> SyntaxTree<'g> {
+        SyntaxTree {
             entries: self.entries,
             source: String::from(self.source),
             offset: self.offset,
@@ -87,14 +87,14 @@ impl<'g, 's> SyntaxTree<'g, 's> {
     /// A trailing-input error can leave a matched prefix. Outer trivia
     /// and any unmatched suffix belong to [`Self::root`].
     #[must_use]
-    pub fn matched(&self) -> Option<SyntaxCursor<'_, 'g, 's>> {
+    pub fn matched(&self) -> Option<SyntaxNode<'_, 'g, 's>> {
         self.root().named_children().next()
     }
 
     /// Visits the region at the source offset supplied to the parser.
     #[must_use]
-    pub fn root(&self) -> SyntaxCursor<'_, 'g, 's> {
-        SyntaxCursor {
+    pub fn root(&self) -> SyntaxNode<'_, 'g, 's> {
+        SyntaxNode {
             entries: &self.entries,
             text: self.source,
             offset: self.offset,
@@ -105,29 +105,29 @@ impl<'g, 's> SyntaxTree<'g, 's> {
     /// Returns `None` if its end would overflow. Only cursor spans move.
     /// [`Self::errors`] retain their original coordinates.
     #[must_use]
-    pub fn root_at(&self, offset: usize) -> Option<SyntaxCursor<'_, 'g, 's>> {
+    pub fn root_at(&self, offset: usize) -> Option<SyntaxNode<'_, 'g, 's>> {
         offset.checked_add(self.source.len())?;
-        Some(SyntaxCursor {
+        Some(SyntaxNode {
             offset,
             ..self.root()
         })
     }
 }
 
-/// A borrowed subtree of a [`SyntaxTree`] or [`SyntaxSnapshot`].
+/// A borrowed subtree of a [`Parse`] or [`SyntaxTree`].
 ///
 /// Copying a cursor copies no nodes. Equality compares the byte offset,
 /// spelling and complete subtree, including trivia and declaration IDs.
 /// IDs are relative to the grammar stack. Comparing subtrees can take
 /// linear time and does not compare parser metrics or diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SyntaxCursor<'a, 'g, 's> {
+pub struct SyntaxNode<'a, 'g, 's> {
     entries: &'a [Entry<'g>],
     text: &'s str,
     offset: usize,
 }
 
-impl<'a, 'g, 's> SyntaxCursor<'a, 'g, 's> {
+impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
     /// Returns the kind, spelling, absolute span, binding and alternative label.
     #[must_use]
     pub fn element(self) -> SyntaxElement<'g, 's> {
@@ -158,7 +158,7 @@ impl<'a, 'g, 's> SyntaxCursor<'a, 'g, 's> {
     /// or token. Pass the same grammar stack used to create the tree.
     /// Recovery leaves and trivia never dispatch actions.
     #[must_use]
-    pub fn action<'b>(self, grammar: &'b CompiledGrammar<'g>) -> Option<&'b GrammarAction<'g>> {
+    pub fn action<'b>(self, grammar: &'b Grammar<'g>) -> Option<&'b GrammarAction<'g>> {
         self.name()?;
         grammar
             .declaration(self.entries[0].origin?.declaration)?
@@ -313,8 +313,8 @@ impl<'a, 'g, 's> SyntaxCursor<'a, 'g, 's> {
 pub(super) fn parse<'g, 's>(
     context: &mut ParseContext<'_, 'g, 's>,
     rule: &'g str,
-    editing: Option<&CompiledGrammar<'g>>,
-) -> SyntaxTree<'g, 's> {
+    editing: Option<&Grammar<'g>>,
+) -> Parse<'g, 's> {
     let (root, error) = match_region(context, rule);
     let mut builder = Builder::new(context, root);
     let mut errors = Vec::new();
@@ -339,11 +339,11 @@ pub(super) fn parse<'g, 's>(
 }
 
 pub(super) fn repetition<'g, 's>(
-    base: &CompiledGrammar<'g>,
+    base: &Grammar<'g>,
     context: &mut ParseContext<'_, 'g, 's>,
     rule: &'g str,
     layer: impl FnOnce() -> Option<crate::ParsedGrammarSource<'g>>,
-) -> SyntaxTree<'g, 's> {
+) -> Parse<'g, 's> {
     let Some(matched) = super::match_repetition(context, rule) else {
         return parse(context, rule, None);
     };
@@ -373,7 +373,7 @@ pub(super) fn repetition<'g, 's>(
         |_| false,
         |event| {
             if let SyntaxEvent::Token(skipped) = event
-                && skipped.kind == RuleNodeKind::RecoveryError
+                && skipped.kind == SyntaxKind::RecoveryError
             {
                 let original = failures.next().expect("one diagnostic per skipped run");
                 let repair =
@@ -454,8 +454,8 @@ impl<'g> Builder<'g> {
 
     fn append_repair(
         &mut self,
-        base: &CompiledGrammar<'g>,
-        repair: SyntaxTree<'g, '_>,
+        base: &Grammar<'g>,
+        repair: Parse<'g, '_>,
         errors: &mut Vec<ParseError<'g>>,
     ) -> bool {
         // A root mismatch or unparsed suffix is a direct child of the region.
@@ -463,7 +463,7 @@ impl<'g> Builder<'g> {
             || repair
                 .root()
                 .children()
-                .any(|child| child.element().kind == RuleNodeKind::RecoveryError)
+                .any(|child| child.element().kind == SyntaxKind::RecoveryError)
         {
             return false;
         }
@@ -484,9 +484,9 @@ impl<'g> Builder<'g> {
         self,
         context: &ParseContext<'_, 'g, 's>,
         errors: Vec<ParseError<'g>>,
-    ) -> SyntaxTree<'g, 's> {
+    ) -> Parse<'g, 's> {
         debug_assert_eq!(self.open, usize::MAX);
-        SyntaxTree {
+        Parse {
             entries: self.entries,
             source: context.source,
             offset: context.source_offset,
@@ -499,16 +499,16 @@ impl<'g> Builder<'g> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CompiledGrammar, parse_grammar_source};
+    use crate::{Grammar, parse_grammar_source};
 
     #[test]
     fn snapshot_keeps_the_index_after_the_input_is_dropped() {
-        let g = CompiledGrammar::compile(parse_grammar_source("rule root = [λ]"));
+        let g = Grammar::compile(parse_grammar_source("rule root = [λ]"));
         let snapshot = {
             let input = String::from(" λ ?");
-            let tree = g.parser().parse_syntax("root", &input, 12);
+            let tree = g.parser().inspect("root", &input, 12);
             let entries = tree.entries.as_ptr();
-            let snapshot = tree.into_snapshot();
+            let snapshot = tree.into_tree();
             assert_eq!(snapshot.entries.as_ptr(), entries);
             snapshot
         };
@@ -520,7 +520,7 @@ mod tests {
 
     #[test]
     fn relocation_preserves_trivia_empty_siblings_and_damaged_regions() {
-        let g = CompiledGrammar::compile(parse_grammar_source(
+        let g = Grammar::compile(parse_grammar_source(
             "rule trivia raw = [ ]+ #space | [#] [a-z]+ #comment
              rule pair = left:word empty right:word #both => emit()
              rule word raw token = [λa]+
@@ -528,9 +528,9 @@ mod tests {
         ));
         let mut parser = g.parser();
         for text in [" λ #note a ", " λ a ?", " λ", "", " #only "] {
-            let tree = parser.parse_syntax("pair", text, 13);
+            let tree = parser.inspect("pair", text, 13);
             assert_eq!(tree.errors.is_empty(), text == " λ #note a ", "{text:?}");
-            let moved = parser.parse_syntax("pair", text, 71);
+            let moved = parser.inspect("pair", text, 71);
             parser.release_storage();
             let cursor = tree.root_at(71).unwrap();
             assert_eq!(tree.metrics, moved.metrics);
@@ -573,12 +573,12 @@ mod tests {
 
 #[cfg(test)]
 mod origins {
-    use crate::{CompiledGrammar, RuleNodeKind, parse_grammar_source, parse_grammar_source_full};
+    use crate::{Grammar, SyntaxKind, parse_grammar_source, parse_grammar_source_full};
     use alloc::vec::Vec;
 
     #[test]
     fn edited_tokens_retain_unlabeled_origins_after_backtracking_and_relocation() {
-        let g = CompiledGrammar::compose(
+        let g = Grammar::compose(
             parse_grammar_source_full(
                 "grammar base
                 rule root = field:item
@@ -609,7 +609,7 @@ mod origins {
         assert_ne!(ids[1].declaration, ids[2].declaration);
         for (text, expected) in ["yy", "a", "y", "z"].into_iter().zip(ids) {
             let source = alloc::format!(" {text} ?");
-            let tree = g.parser().parse_syntax("root", &source, 12);
+            let tree = g.parser().inspect("root", &source, 12);
             assert!(!tree.errors.is_empty());
             let mut children = tree.root_at(90).unwrap().children();
             assert_eq!(children.next().unwrap().element().origin, None);
@@ -624,14 +624,14 @@ mod origins {
             assert_eq!(token.binding_name, Some("field"));
             assert_eq!(token.span.start, 91);
             let error = children.last().unwrap().element();
-            assert_eq!(error.kind, RuleNodeKind::RecoveryError);
+            assert_eq!(error.kind, SyntaxKind::RecoveryError);
             assert_eq!(error.origin, None);
         }
     }
 
     #[test]
     fn repetition_preserves_trivia_unicode_and_required_eof_errors() {
-        let g = CompiledGrammar::compile(parse_grammar_source(
+        let g = Grammar::compile(parse_grammar_source(
             "rule file = item+
              rule item = [0-9]",
         ));
@@ -653,13 +653,13 @@ mod origins {
         }
         assert_eq!(
             parser.parse_repetition("item", "1 ?", 5),
-            parser.parse_syntax("item", "1 ?", 5)
+            parser.inspect("item", "1 ?", 5)
         );
     }
 
     #[test]
     fn editing_layer_only_replaces_complete_repairs_in_skipped_runs() {
-        let g = CompiledGrammar::compile_named(
+        let g = Grammar::compile_named(
             "base",
             parse_grammar_source(
                 "rule file = item*
@@ -690,7 +690,7 @@ mod origins {
         );
         let damaged = root
             .walk()
-            .filter(|n| n.element().kind == RuleNodeKind::RecoveryError)
+            .filter(|n| n.element().kind == SyntaxKind::RecoveryError)
             .map(|n| n.text())
             .collect::<Vec<_>>();
         assert_eq!(damaged, ["?", "(?) ! ", "(x) ", "?"]);
@@ -716,7 +716,7 @@ mod origins {
 
     #[test]
     fn recovery_uses_the_winning_declaration_and_keeps_original_diagnostics() {
-        let g = CompiledGrammar::compose(
+        let g = Grammar::compose(
             parse_grammar_source_full(
                 "grammar base
                 rule item = [0-9]
@@ -733,7 +733,7 @@ mod origins {
         .unwrap();
         let mut parser = g.parser();
         let source = "x y 3 x ?";
-        let plain = parser.parse_syntax("list", source, 10);
+        let plain = parser.inspect("list", source, 10);
         let tree = parser.parse_recovering("list", source, 10);
         assert_eq!(plain.errors.len(), 1);
         assert_eq!(tree.errors.last(), plain.errors.first());
@@ -745,10 +745,10 @@ mod origins {
         let list = root.children().next().unwrap();
         let nodes = list
             .children()
-            .filter(|c| !matches!(c.element().kind, RuleNodeKind::Trivia { .. }))
+            .filter(|c| !matches!(c.element().kind, SyntaxKind::Trivia { .. }))
             .map(|c| c.element())
             .collect::<Vec<_>>();
-        assert_eq!(nodes[0].kind, RuleNodeKind::RecoveryError);
+        assert_eq!(nodes[0].kind, SyntaxKind::RecoveryError);
         assert_eq!(nodes[0].origin, nodes[3].origin);
         assert_eq!(nodes[0].span.start, 100);
         assert_eq!(nodes[1].kind.name(), Some("fallback"));
@@ -760,7 +760,7 @@ mod origins {
 
     #[test]
     fn cursor_actions_follow_the_author_and_captures_follow_edges() {
-        let g = CompiledGrammar::compose(
+        let g = Grammar::compose(
             parse_grammar_source_full(
                 "grammar base
                 rule name token = [a-z]
@@ -780,7 +780,7 @@ mod origins {
             ("a b", "old", "second", "b"),
             ("x!", "new", "value", "x"),
         ] {
-            let tree = p.parse_syntax("pair", text, 0).into_result().unwrap();
+            let tree = p.parse("pair", text, 0).unwrap();
             let node = tree.root().find_rule("pair").unwrap();
             let action = node.action(&g).unwrap();
             assert_eq!(action.name, expected);
@@ -796,11 +796,11 @@ mod origins {
 
     #[test]
     fn each_left_recursive_growth_step_retains_its_own_branch() {
-        let g = CompiledGrammar::compile(parse_grammar_source(
+        let g = Grammar::compile(parse_grammar_source(
             "rule expr = expr `+` digit | expr `-` digit | digit
              rule digit token = [0-9]",
         ));
-        let tree = g.parser().parse_syntax("expr", "1+2-3", 0);
+        let tree = g.parser().inspect("expr", "1+2-3", 0);
         assert!(tree.errors.is_empty());
         let mut node = tree.root();
         for index in [1, 0, 2] {

@@ -8,9 +8,7 @@ use alloc::{collections::BTreeMap, vec, vec::Vec};
 use bounds::{Bounds, Width};
 use core::ops::Range;
 
-use super::{
-    AlternativeId, CompiledGrammar, DeclarationId, RuleExpression, RuleId, analysis::Reference,
-};
+use super::{AlternativeId, DeclarationId, Grammar, RuleExpression, RuleId, analysis::Reference};
 
 /// Lower bounds on input consumed by successful matches in one composition.
 ///
@@ -60,7 +58,7 @@ impl<'a, 'g> Consumption<'a, 'g> {
     }
 }
 
-impl<'g> CompiledGrammar<'g> {
+impl<'g> Grammar<'g> {
     /// Computes conservative input bounds on demand. Starts with every
     /// effective non-parametric rule. Follows explicit calls in all branches,
     /// including predicates and argument expressions. Trivia can add bytes.
@@ -70,9 +68,9 @@ impl<'g> CompiledGrammar<'g> {
     /// zero-width arguments. See [`Consumption::widened`].
     ///
     /// ```
-    /// use arbeto::{CompiledGrammar, parse_grammar_source_full};
+    /// use arbeto::{Grammar, parse_grammar_source_full};
     ///
-    /// let grammar = CompiledGrammar::compose(parse_grammar_source_full("
+    /// let grammar = Grammar::compose(parse_grammar_source_full("
     ///     grammar lists
     ///     rule first = list<[a]?, [b]>
     ///     rule second = list<[a], [b]?>
@@ -109,14 +107,14 @@ impl<'g> CompiledGrammar<'g> {
 }
 
 struct Body<'a, 'g> {
-    grammar: &'a CompiledGrammar<'g>,
+    grammar: &'a Grammar<'g>,
     rule: RuleId,
     args: Range<usize>,
     output: Width,
 }
 
 struct Scope<'a, 'g> {
-    author: &'a CompiledGrammar<'g>,
+    author: &'a Grammar<'g>,
     params: &'a [&'g str],
     arguments: Range<usize>,
     branch: AlternativeId,
@@ -124,7 +122,7 @@ struct Scope<'a, 'g> {
 }
 
 struct Builder<'a, 'g> {
-    entry: &'a CompiledGrammar<'g>,
+    entry: &'a Grammar<'g>,
     bounds: Bounds,
     roots: Vec<Option<Width>>,
     arguments: Vec<Width>,
@@ -140,12 +138,7 @@ impl<'a, 'g> Builder<'a, 'g> {
         Bounds::ZERO
     }
 
-    fn call(
-        &mut self,
-        grammar: &'a CompiledGrammar<'g>,
-        rule: RuleId,
-        args: Range<usize>,
-    ) -> Width {
+    fn call(&mut self, grammar: &'a Grammar<'g>, rule: RuleId, args: Range<usize>) -> Width {
         let id = grammar.slot_declaration(rule);
         if grammar.resolve_slot(grammar.slots[rule.0]).0.params.len() != args.len() {
             return self.unknown();

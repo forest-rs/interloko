@@ -21,23 +21,22 @@ pub use expr::{
     GrammarAction, GrammarActionArg, GrammarActionTerm, RuleExpression, TransformOutput,
 };
 pub use grammar::{
-    AlternativeChange, AlternativeChangeKind, AlternativeExplanation, AlternativeId,
-    CompiledGrammar, Consumption, DeclarationId, EffectiveRule, EffectiveRuleResolution,
-    GrammarAnalysis, NamedAlternative, OverriddenRule, Repetition, RuleAnnotation, RuleCall,
-    RuleDefinitionKind, RuleId, RuleShape, SourceAuthoredRule, TRIVIA_RULE_NAME, TriviaMode,
-    TriviaPolicy,
+    AlternativeChange, AlternativeChangeKind, AlternativeExplanation, AlternativeId, Consumption,
+    DeclarationId, EffectiveRule, EffectiveRuleResolution, Grammar, GrammarAnalysis,
+    NamedAlternative, OverriddenRule, Repetition, RuleAnnotation, RuleCall, RuleDefinitionKind,
+    RuleId, RuleShape, SourceAuthoredRule, TRIVIA_RULE_NAME, TriviaMode, TriviaPolicy,
 };
-pub use matcher::{Parser, SyntaxCursor, SyntaxElement, SyntaxEvent, SyntaxSnapshot, SyntaxTree};
+pub use matcher::{Parse, Parser, SyntaxElement, SyntaxEvent, SyntaxNode, SyntaxTree};
 pub use source::{
     GrammarSourceHeader, ParsedGrammarSource, parse_grammar_action,
     parse_grammar_action_with_bindings, parse_grammar_source, parse_grammar_source_full,
     parse_grammar_source_with_diagnostics, parse_rule_expression,
 };
-pub use tree::{ParseMetrics, RuleNodeKind, RuleNodeKindLabel, RuleNodeRole};
+pub use tree::{ParseMetrics, SyntaxKind, SyntaxKindLabel, SyntaxRole};
 
 /// A byte span in parsed source.
 ///
-/// [`Parser::parse`] uses spans to report where a [`SyntaxTree`] or
+/// [`Parser::parse`] uses spans to report where a [`Parse`] or
 /// [`ParseError`] lands in the caller's source. `source_offset` is folded into
 /// every produced span so embedded regions can preserve coordinates in a larger
 /// file.

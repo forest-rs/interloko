@@ -3,7 +3,7 @@
 use alloc::{vec, vec::Vec};
 use core::ops::Range;
 
-use super::{AlternativeId, CompiledGrammar, DeclarationId, RuleExpression, RuleId};
+use super::{AlternativeId, DeclarationId, Grammar, RuleExpression, RuleId};
 
 /// A syntactic call site in an effective rule body.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -122,11 +122,11 @@ pub(super) enum Reference<'a, 'g> {
     Parameter(usize),
     Call {
         name: &'g str,
-        target: Option<(&'a CompiledGrammar<'g>, RuleId)>,
+        target: Option<(&'a Grammar<'g>, RuleId)>,
     },
 }
 
-impl<'g> CompiledGrammar<'g> {
+impl<'g> Grammar<'g> {
     pub(super) fn reference<'a>(
         &'a self,
         author: &'a Self,
@@ -152,7 +152,7 @@ impl<'g> CompiledGrammar<'g> {
     /// and this grammar as the dispatch entry. No analysis is cached.
     ///
     /// ```
-    /// use arbeto::{CompiledGrammar, parse_grammar_source_full};
+    /// use arbeto::{Grammar, parse_grammar_source_full};
     ///
     /// let base = parse_grammar_source_full("
     ///     grammar base
@@ -165,7 +165,7 @@ impl<'g> CompiledGrammar<'g> {
     ///     rule digit := [0-9a-f]
     ///     end
     /// ");
-    /// let grammar = CompiledGrammar::compose(base, [hex]).unwrap();
+    /// let grammar = Grammar::compose(base, [hex]).unwrap();
     /// let number = grammar.effective_rule("number").unwrap();
     /// let digit = grammar.effective_rule("digit").unwrap();
     /// let graph = grammar.analyze();
@@ -229,7 +229,7 @@ mod tests {
 
     #[test]
     fn edited_branches_keep_lexical_calls_but_dispatch_other_calls_to_the_entry() {
-        let mut g = CompiledGrammar::compose(
+        let mut g = Grammar::compose(
             parse_grammar_source_full(
                 "grammar base
                  rule token local = digit
@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn overrides_create_cycles_and_subtraction_breaks_them() {
-        let mut g = CompiledGrammar::compose(
+        let mut g = Grammar::compose(
             parse_grammar_source_full(
                 "grammar base
                  rule root = item | tail
@@ -327,7 +327,7 @@ mod tests {
 
     #[test]
     fn cycle_through_super_includes_the_shadowed_body() {
-        let g = CompiledGrammar::compose(
+        let g = Grammar::compose(
             parse_grammar_source_full(
                 "grammar base
                  rule start = [x] other
@@ -356,8 +356,7 @@ mod tests {
 
     #[test]
     fn unchecked_calls_remain_visible_even_when_unresolved() {
-        let g =
-            CompiledGrammar::compile(parse_grammar_source("rule root = missing | super.missing"));
+        let g = Grammar::compile(parse_grammar_source("rule root = missing | super.missing"));
         let graph = g.analyze();
         let root = g.effective_rule("root").unwrap().declaration_id;
         let calls = graph.calls(root).unwrap();

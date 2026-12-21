@@ -153,7 +153,7 @@ pub enum TransformOutput<'g> {
 ///
 /// [`parse_grammar_action`](crate::parse_grammar_action) and [`parse_grammar_source`](crate::parse_grammar_source) produce this from
 /// transform output such as `=> emit-form(name: name)`. The value is inert:
-/// callers inspect it alongside a matched [`SyntaxCursor`](crate::SyntaxCursor) and decide what it
+/// callers inspect it alongside a matched [`SyntaxNode`](crate::SyntaxNode) and decide what it
 /// means.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GrammarAction<'g> {
@@ -167,7 +167,7 @@ pub struct GrammarAction<'g> {
 ///
 /// [`GrammarAction::args`] stores these. Each argument names a capture,
 /// capture-all, literal, or boolean term that a caller-owned action evaluator
-/// can interpret against a [`SyntaxCursor`](crate::SyntaxCursor).
+/// can interpret against a [`SyntaxNode`](crate::SyntaxNode).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GrammarActionArg<'g> {
     /// Argument name.
@@ -179,7 +179,7 @@ pub struct GrammarActionArg<'g> {
 /// A small grammar action value expression.
 ///
 /// [`parse_grammar_action`](crate::parse_grammar_action) produces these for action arguments. The grammar
-/// host can use [`SyntaxCursor::captures`](crate::SyntaxCursor::captures) to select
+/// host can use [`SyntaxNode::captures`](crate::SyntaxNode::captures) to select
 /// matched children before interpreting an action.
 ///
 /// Marked `#[non_exhaustive]` so future action term forms can be added

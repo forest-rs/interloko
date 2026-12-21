@@ -1,13 +1,13 @@
 //! Smalltalk syntax after resolving message precedence. All spans index
 //! the original file, including when only a method region was parsed.
 
-use arbeto::{CompiledGrammar, Span, SyntaxCursor, SyntaxTree};
+use arbeto::{Grammar, Parse, Span, SyntaxNode};
 
-type Node<'a, 's> = SyntaxCursor<'a, 'static, 's>;
+type Node<'a, 's> = SyntaxNode<'a, 'static, 's>;
 
 #[derive(Debug)]
 pub(super) struct Method<'s> {
-    pub syntax: SyntaxTree<'static, 's>,
+    pub syntax: Parse<'static, 's>,
     pub header: Message,
     pub body: Vec<Expr>,
 }
@@ -55,10 +55,7 @@ pub(super) enum Kind {
 }
 
 impl<'s> Method<'s> {
-    pub fn lower(
-        grammar: &CompiledGrammar<'static>,
-        syntax: SyntaxTree<'static, 's>,
-    ) -> Result<Self, String> {
+    pub fn lower(grammar: &Grammar<'static>, syntax: Parse<'static, 's>) -> Result<Self, String> {
         let builder = Builder(grammar);
         let root = syntax.root();
         let pattern = root.find_rule("pattern").ok_or("missing method pattern")?;
@@ -127,7 +124,7 @@ impl Message {
     }
 }
 
-struct Builder<'a>(&'a CompiledGrammar<'static>);
+struct Builder<'a>(&'a Grammar<'static>);
 
 impl Builder<'_> {
     fn message(&self, node: Node<'_, '_>) -> Result<Message, String> {

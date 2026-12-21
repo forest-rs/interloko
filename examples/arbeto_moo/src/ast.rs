@@ -3,9 +3,9 @@
 
 use std::ops::{Index, Range};
 
-use arbeto::{Span, SyntaxCursor};
+use arbeto::{Span, SyntaxNode};
 
-type Syntax<'a, 's> = SyntaxCursor<'a, 'static, 's>;
+type Syntax<'a, 's> = SyntaxNode<'a, 'static, 's>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct NodeId(usize);

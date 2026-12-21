@@ -1,12 +1,12 @@
 //! Expand top-level comma and semicolon shorthand while preserving RDF terms.
 
-use arbeto::{Span, SyntaxTree};
+use arbeto::{Parse, Span};
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
 pub const SAMPLE: &str = include_str!("../garden.ttl");
 
-fn grammar() -> arbeto::CompiledGrammar<'static> {
+fn grammar() -> arbeto::Grammar<'static> {
     super::compile(
         include_str!("../turtle.arbeto"),
         &[include_str!("../sparql.arbeto")],
@@ -16,7 +16,7 @@ fn grammar() -> arbeto::CompiledGrammar<'static> {
 // Preserve the relationship between expanded triples and their shared
 // source statement. A term points to its complete original spelling.
 struct Document<'s> {
-    syntax: SyntaxTree<'static, 's>,
+    syntax: Parse<'static, 's>,
     items: Vec<Item>,
 }
 
@@ -311,7 +311,7 @@ fn expanded_triples_share_source_locations_and_keep_comments() {
     assert_eq!(round_trip(input).unwrap(), input);
 }
 
-pub fn recover(source: &str) -> SyntaxTree<'static, '_> {
+pub fn recover(source: &str) -> Parse<'static, '_> {
     let mut g = grammar();
     g.push_layer(arbeto::parse_grammar_source_full(include_str!(
         "../turtle-recover.arbeto"

@@ -1209,7 +1209,7 @@ pub struct FrontendParseArtifact {
     /// With [`FrontendParseSource::StagedRegionsBlanked`] the retained text
     /// has staged regions blanked out. Keep the original file alongside the
     /// snapshot and slice it by span to retrieve the original spelling.
-    pub parse_tree: Option<arbeto::SyntaxSnapshot<'static>>,
+    pub parse_tree: Option<arbeto::SyntaxTree<'static>>,
     /// Number of CST nodes produced by projection.
     pub cst_node_count: usize,
     /// Number of parser diagnostics attached to the syntax tree.
@@ -1409,7 +1409,7 @@ pub trait GrammarEnvironmentProvider: Sync {
     /// The default preserves the parser selected by the environment slug.
     /// Providers that compose layers can project the same compiled stack
     /// they return for matching. Both products must describe the same rules.
-    fn prepare(&self) -> (arbeto::CompiledGrammar<'static>, GrammarFrontendRecords) {
+    fn prepare(&self) -> (arbeto::Grammar<'static>, GrammarFrontendRecords) {
         let records = self.records();
         (
             compile_grammar_for_environment(&records.environment.slug),
@@ -1725,7 +1725,7 @@ pub fn compare_parser_products(
 /// environment; otherwise returns plain base-loko. Unknown slugs map
 /// to base-loko so the fallback path in
 /// [`parse_file_with_registry`] still produces a parse.
-fn compile_grammar_for_environment(environment_slug: &str) -> grammar::CompiledGrammar {
+fn compile_grammar_for_environment(environment_slug: &str) -> grammar::Grammar {
     if environment_slug == DERIVED_HOST_ENVIRONMENT_SLUG {
         DERIVED_HOST_ENVIRONMENT_PROVIDER.compile()
     } else {
@@ -1736,7 +1736,7 @@ fn compile_grammar_for_environment(environment_slug: &str) -> grammar::CompiledG
 fn parse_file_with_records(
     source_file: SourceFileId,
     source: &str,
-    (grammar, records): (grammar::CompiledGrammar, GrammarFrontendRecords),
+    (grammar, records): (grammar::Grammar, GrammarFrontendRecords),
 ) -> GrammarParseReport {
     let base_parse = base_loko_primary::parse_file(&grammar, source_file, source);
     let parse_metrics = base_parse.metrics;
@@ -2432,7 +2432,7 @@ impl GrammarEnvironmentProvider for BaseLokoEnvironmentProvider {
         self.prepare().1
     }
 
-    fn prepare(&self) -> (grammar::CompiledGrammar, GrammarFrontendRecords) {
+    fn prepare(&self) -> (grammar::Grammar, GrammarFrontendRecords) {
         let grammar = grammar::compile_base_loko_grammar();
         let records = loko_records(&grammar, self.environment_name());
         (grammar, records)
@@ -2444,7 +2444,7 @@ impl GrammarEnvironmentProvider for BaseLokoEnvironmentProvider {
 }
 
 impl DerivedHostEnvironmentProvider {
-    fn compile(&self) -> grammar::CompiledGrammar {
+    fn compile(&self) -> grammar::Grammar {
         grammar::compile_loko_layers(self.0.iter().copied())
     }
 }
@@ -2462,7 +2462,7 @@ impl GrammarEnvironmentProvider for DerivedHostEnvironmentProvider {
         self.prepare().1
     }
 
-    fn prepare(&self) -> (grammar::CompiledGrammar, GrammarFrontendRecords) {
+    fn prepare(&self) -> (grammar::Grammar, GrammarFrontendRecords) {
         let grammar = self.compile();
         let records = loko_records(&grammar, self.environment_name());
         (grammar, records)
@@ -2927,10 +2927,7 @@ fn loko_grammar_name(name: &str) -> &str {
     }
 }
 
-fn loko_records(
-    grammar: &grammar::CompiledGrammar,
-    environment_name: &str,
-) -> GrammarFrontendRecords {
+fn loko_records(grammar: &grammar::Grammar, environment_name: &str) -> GrammarFrontendRecords {
     let slug = grammar.name().expect("named Loko grammar");
     let mut grammars = Vec::new();
     let mut rules = Vec::new();
@@ -3010,7 +3007,7 @@ pub fn staged_calculator_records() -> GrammarFrontendRecords {
 fn prepare_staged_grammar(
     adapter_names: &[&str],
     registry: &GrammarFrontendRegistry,
-) -> (grammar::CompiledGrammar, GrammarFrontendRecords) {
+) -> (grammar::Grammar, GrammarFrontendRecords) {
     let (base_compiled, base_environment) = BASE_LOKO_ENVIRONMENT_PROVIDER.prepare();
     let base_grammar_id = base_environment.active_grammar;
     let base_rules = base_environment.rules;
@@ -3095,7 +3092,7 @@ fn grammar_rule_expression_data_from_expr(
     name: &str,
     expression: &RuleExpression<'_>,
     annotations: &[RuleAnnotation<'_>],
-    grammar: Option<&grammar::CompiledGrammar>,
+    grammar: Option<&grammar::Grammar>,
     location: &str,
 ) -> SourceData {
     let mut fields = vec![
@@ -3148,7 +3145,7 @@ fn grammar_rule_annotation_source_data(annotations: &[RuleAnnotation<'_>]) -> Ve
 // reverse-engineering punctuation from the flattened parse tree.
 fn grammar_list_pattern_source_data(
     expression: &RuleExpression<'_>,
-    grammar: Option<&grammar::CompiledGrammar>,
+    grammar: Option<&grammar::Grammar>,
 ) -> Vec<SourceData> {
     let mut patterns = Vec::new();
     collect_grammar_list_patterns(expression, false, grammar, &mut patterns);
@@ -3158,7 +3155,7 @@ fn grammar_list_pattern_source_data(
 fn collect_grammar_list_patterns(
     expression: &RuleExpression<'_>,
     optional_context: bool,
-    grammar: Option<&grammar::CompiledGrammar>,
+    grammar: Option<&grammar::Grammar>,
     out: &mut Vec<SourceData>,
 ) {
     match expression {
@@ -3249,17 +3246,17 @@ fn expression_label(expression: &RuleExpression<'_>) -> String {
 fn compiled_adapter_grammar<'a>(
     grammar_name: &'a str,
     direct_rules: &'a [GrammarRule],
-    parent: &arbeto::CompiledGrammar<'a>,
-) -> arbeto::CompiledGrammar<'a> {
+    parent: &arbeto::Grammar<'a>,
+) -> arbeto::Grammar<'a> {
     let authored: Vec<arbeto::SourceAuthoredRule<'a>> = direct_rules
         .iter()
         .map(|rule| arbeto::SourceAuthoredRule::new(rule.name.as_str(), rule.expression.clone()))
         .collect();
-    arbeto::CompiledGrammar::compile_named_with_parent(grammar_name, authored, parent)
+    arbeto::Grammar::compile_named_with_parent(grammar_name, authored, parent)
 }
 
 fn projected_effective_rules(
-    compiled: &arbeto::CompiledGrammar<'_>,
+    compiled: &arbeto::Grammar<'_>,
     target_grammar: GrammarId,
     target_slug: &str,
 ) -> Vec<EffectiveGrammarRule> {
@@ -3800,10 +3797,9 @@ mod tests {
         let rules = arbeto::parse_grammar_source("rule expr = [0-9] #digit | [a-z] #letter");
         let grammar = rule_expression_source_data(&rules[0].expression);
         assert!(source_data::dump(&grammar).contains("named-alternative"));
-        let parsed = arbeto::CompiledGrammar::compile(rules)
+        let parsed = arbeto::Grammar::compile(rules)
             .parser()
-            .parse_syntax("expr", "a", 0)
-            .into_result()
+            .parse("expr", "a", 0)
             .unwrap();
         let tree = grammar::syntax_source_data(parsed.root().find_rule("expr").unwrap());
         assert!(source_data::dump(&tree).contains("alternative: letter"));
@@ -3947,8 +3943,7 @@ mod tests {
         let rules = grammar::parse_source_authored_grammar(grammar);
         let parse = rules
             .parser()
-            .parse_syntax("pair", "radius: <integer>", 100)
-            .into_result()
+            .parse("pair", "radius: <integer>", 100)
             .expect("pair parses");
         let node = parse.root().named_children().next().unwrap();
 
@@ -3972,8 +3967,7 @@ mod tests {
 
         let tree = rules
             .parser()
-            .parse_syntax("identifier", "area?", 10)
-            .into_result()
+            .parse("identifier", "area?", 10)
             .expect("identifier parses");
         let identifier = tree.root().named_children().next().unwrap();
         assert_eq!(identifier.span(), GrammarSpan::new(10, 15));
@@ -3989,8 +3983,7 @@ mod tests {
 
         let tree = rules
             .parser()
-            .parse_syntax("digits", "123", 20)
-            .into_result()
+            .parse("digits", "123", 20)
             .expect("digits parse");
         let digits = tree.root().named_children().next().unwrap();
         assert_eq!(digits.span(), GrammarSpan::new(20, 23));
@@ -3998,8 +3991,7 @@ mod tests {
 
         let error = rules
             .parser()
-            .parse_syntax("digits", "", 30)
-            .into_result()
+            .parse("digits", "", 30)
             .expect_err("one-or-more requires one match");
         assert_eq!(error.span, GrammarSpan::new(30, 30));
         assert_eq!(
@@ -4016,8 +4008,7 @@ mod tests {
         let rules = grammar::parse_source_authored_grammar(grammar);
         let tree = rules
             .parser()
-            .parse_syntax("block", "begin 1 + 2\nend", 40)
-            .into_result()
+            .parse("block", "begin 1 + 2\nend", 40)
             .expect("block parses");
         let node = tree.root().named_children().next().unwrap();
 
@@ -4043,8 +4034,7 @@ mod tests {
         let rules = grammar::parse_source_authored_grammar(grammar);
         let tree = rules
             .parser()
-            .parse_syntax("name", "required-init-keyword", 0)
-            .into_result()
+            .parse("name", "required-init-keyword", 0)
             .expect("name parses");
         let node = tree.root().named_children().next().unwrap();
         assert_eq!(node.text(), "required-init-keyword");
@@ -4057,8 +4047,7 @@ mod tests {
         let source = "slot radius :: <integer>, required-init-keyword: radius:;";
         let tree = rules
             .parser()
-            .parse_syntax("slot-declaration", source, 0)
-            .into_result()
+            .parse("slot-declaration", source, 0)
             .expect("slot parses");
         let node = tree.root().named_children().next().unwrap();
         assert_eq!(node.text(), source);
@@ -4071,8 +4060,7 @@ mod tests {
         let source = "define class <circle> (<object>)\n                        slot radius :: <integer>, required-init-keyword: radius:;\n                      end";
         let tree = rules
             .parser()
-            .parse_syntax("class-definition", source, 0)
-            .into_result()
+            .parse("class-definition", source, 0)
             .expect("class parses");
         let node = tree.root().named_children().next().unwrap();
         assert_eq!(node.text(), source);
@@ -4086,8 +4074,7 @@ mod tests {
         let rules = grammar::parse_source_authored_grammar(grammar);
         let error = rules
             .parser()
-            .parse_syntax("root", "anything", 40)
-            .into_result()
+            .parse("root", "anything", 40)
             .expect_err("unknown rule cannot be interpreted by hidden builtins");
 
         assert_eq!(error.span, GrammarSpan::new(40, 48));
@@ -4343,7 +4330,7 @@ mod tests {
         let base_source = include_str!("../grammars/base_loko.arbeto");
         let parsed_base = arbeto::parse_grammar_source_full(base_source);
         assert!(parsed_base.diagnostics.is_empty());
-        let base_compiled = arbeto::CompiledGrammar::compile(parsed_base.rules);
+        let base_compiled = arbeto::Grammar::compile(parsed_base.rules);
 
         let parsed_derived =
             arbeto::parse_grammar_source_full(super::grammar::DERIVED_HOST_GRAMMAR_SOURCE);
@@ -4351,7 +4338,7 @@ mod tests {
         assert_eq!(parsed_derived.header.name, Some("derived-host"));
         assert_eq!(parsed_derived.header.extends, Some("base-loko"));
 
-        arbeto::CompiledGrammar::try_compile_with_parent(parsed_derived.rules, &base_compiled)
+        arbeto::Grammar::try_compile_with_parent(parsed_derived.rules, &base_compiled)
             .expect("derived_host.arbeto must compile against base-loko");
     }
 
@@ -4450,8 +4437,8 @@ mod tests {
         let source = &report.syntax.source;
         assert_eq!(root.leaves().map(|n| n.text()).collect::<String>(), *source);
         for (text, role) in [
-            ("λ", arbeto::RuleNodeRole::Trivia),
-            ("💥", arbeto::RuleNodeRole::RecoveryError),
+            ("λ", arbeto::SyntaxRole::Trivia),
+            ("💥", arbeto::SyntaxRole::RecoveryError),
         ] {
             let leaf = root
                 .path_to_offset(source.find(text).unwrap())
@@ -4513,7 +4500,7 @@ mod tests {
         assert_eq!(report.syntax.root.child_nodes(CstKind::Function).count(), 2);
         let damage = tree
             .walk()
-            .filter(|n| n.element().kind.role() == arbeto::RuleNodeRole::RecoveryError)
+            .filter(|n| n.element().kind.role() == arbeto::SyntaxRole::RecoveryError)
             .map(|n| n.text())
             .collect::<Vec<_>>();
         assert_eq!(damage, ["let x = \";\" + ;", "let y = ;"]);
@@ -4561,7 +4548,7 @@ mod tests {
         assert_eq!(functions, 2, "parse tree retains both function definitions");
         assert!(
             parse_tree.walk().any(|node| node.element().kind.role()
-                == arbeto::RuleNodeRole::RecoveryError
+                == arbeto::SyntaxRole::RecoveryError
                 && node.text().contains("not a definition")),
             "parse tree includes a recovery node for skipped text",
         );

@@ -20,7 +20,7 @@ fn both_orders_agree_through_projection_and_lowering() {
     // Declaration IDs depend on layer order. Compare every other field,
     // including trivia, and the arity at every step of the preorder walk.
     fn shape<'a>(
-        tree: &'a arbeto::SyntaxSnapshot<'static>,
+        tree: &'a arbeto::SyntaxTree<'static>,
     ) -> impl Iterator<Item = (arbeto::SyntaxElement<'static, 'a>, usize)> {
         tree.root().walk().map(|node| {
             let mut element = node.element();
@@ -73,13 +73,8 @@ fn layers_are_independent_and_match_is_contextual() {
         ("point { x: 1", [false; 4]),
         ("match (1) 1 => 2;", [false; 4]),
     ] {
-        let results = [&base, &contextual, &braces, &both].map(|grammar| {
-            grammar
-                .parser()
-                .parse_syntax("expression", text, 0)
-                .into_result()
-                .is_ok()
-        });
+        let results = [&base, &contextual, &braces, &both]
+            .map(|grammar| grammar.parser().parse("expression", text, 0).is_ok());
         assert_eq!(results, accepted, "{text}");
     }
 }

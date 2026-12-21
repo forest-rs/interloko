@@ -9,16 +9,16 @@ use crate::identity::SourceFileId;
 use crate::syntax::{self, CstElement, CstKind, CstNode, Span, SyntaxTree, Token, TokenKind};
 
 use super::expected_message;
-use super::grammar::{CompiledGrammar, Node, ParseError};
+use super::grammar::{Grammar, Node, ParseError};
 
 pub(super) struct BaseLokoParseOutput {
     pub(super) syntax: SyntaxTree,
-    pub(super) parse_tree: Option<arbeto::SyntaxSnapshot<'static>>,
+    pub(super) parse_tree: Option<arbeto::SyntaxTree<'static>>,
     pub(super) metrics: arbeto::ParseMetrics,
 }
 
 pub(super) fn parse_file(
-    grammar: &CompiledGrammar,
+    grammar: &Grammar,
     source_file: SourceFileId,
     source: &str,
 ) -> BaseLokoParseOutput {
@@ -55,7 +55,7 @@ pub(super) fn parse_file(
             syntax.diagnostics.extend(disagreements);
             syntax.diagnostics.extend(diagnostics);
             BaseLokoParseOutput {
-                parse_tree: Some(report.into_snapshot()),
+                parse_tree: Some(report.into_tree()),
                 syntax,
                 metrics,
             }
@@ -146,7 +146,7 @@ fn syntax_tree_with_diagnostic(
 }
 
 fn base_loko_parse_error(
-    grammar: &super::grammar::CompiledGrammar,
+    grammar: &super::grammar::Grammar,
     source: &str,
     mut error: ParseError,
 ) -> ParseError {

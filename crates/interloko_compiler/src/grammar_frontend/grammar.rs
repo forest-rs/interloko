@@ -2,10 +2,10 @@ use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
 
-pub(super) type Node<'a> = arbeto::SyntaxCursor<'a, 'static, 'a>;
+pub(super) type Node<'a> = arbeto::SyntaxNode<'a, 'static, 'a>;
 pub(super) type ParseError = arbeto::ParseError<'static>;
 pub(super) type SourceAuthoredRule = arbeto::SourceAuthoredRule<'static>;
-pub(super) type CompiledGrammar = arbeto::CompiledGrammar<'static>;
+pub(super) type Grammar = arbeto::Grammar<'static>;
 
 use crate::source_data::{self, SourceData};
 
@@ -69,12 +69,12 @@ pub(super) fn parse_source_rules(source: &'static str) -> arbeto::ParsedGrammarS
     parsed
 }
 
-pub(super) fn parse_source_authored_grammar(source: &'static str) -> CompiledGrammar {
+pub(super) fn parse_source_authored_grammar(source: &'static str) -> Grammar {
     let parsed = parse_source_rules(source);
     let rules = parsed.rules;
     match parsed.header.name {
-        Some(name) => CompiledGrammar::compile_named(name, rules),
-        None => CompiledGrammar::compile(rules),
+        Some(name) => Grammar::compile_named(name, rules),
+        None => Grammar::compile(rules),
     }
 }
 
@@ -84,7 +84,7 @@ pub(super) fn parse_source_authored_grammar(source: &'static str) -> CompiledGra
 /// compilation so identifier matches don't accept Loko keywords as
 /// names. The result is fresh per call; callers that parse many files
 /// should compile once and reuse the returned grammar.
-pub(super) fn compile_base_loko_grammar() -> CompiledGrammar {
+pub(super) fn compile_base_loko_grammar() -> Grammar {
     parse_source_authored_grammar(BASE_LOKO_GRAMMAR_SOURCE)
 }
 
@@ -93,21 +93,19 @@ pub(super) const BRACE_CALL_SOURCE: &str = include_str!("../../grammars/brace_ca
 
 /// The host picks priority subject to each layer's declared dependencies.
 /// The environment contributes its own named entry layer last.
-pub(super) fn compile_loko_layers(
-    layers: impl IntoIterator<Item = &'static str>,
-) -> CompiledGrammar {
+pub(super) fn compile_loko_layers(layers: impl IntoIterator<Item = &'static str>) -> Grammar {
     let sources = layers
         .into_iter()
         .chain([DERIVED_HOST_GRAMMAR_SOURCE])
         .map(parse_source_rules);
-    CompiledGrammar::compose(parse_source_rules(BASE_LOKO_GRAMMAR_SOURCE), sources)
+    Grammar::compose(parse_source_rules(BASE_LOKO_GRAMMAR_SOURCE), sources)
         .expect("built-in Loko grammar layers must compose")
 }
 
-pub(super) fn syntax_source_data(node: arbeto::SyntaxCursor<'_, '_, '_>) -> SourceData {
+pub(super) fn syntax_source_data(node: arbeto::SyntaxNode<'_, '_, '_>) -> SourceData {
     let children = node
         .children()
-        .filter(|child| !matches!(child.element().kind, arbeto::RuleNodeKind::Trivia { .. }))
+        .filter(|child| !matches!(child.element().kind, arbeto::SyntaxKind::Trivia { .. }))
         .map(syntax_source_data)
         .collect();
     rule_source_data(node.element(), children)
@@ -126,19 +124,19 @@ fn rule_source_data(node: arbeto::SyntaxElement<'_, '_>, children: Vec<SourceDat
         fields.push(source_data::field("alternative", SourceData::symbol(label)));
     }
     match node.kind {
-        arbeto::RuleNodeKind::Rule { name, .. } => {
+        arbeto::SyntaxKind::Rule { name, .. } => {
             fields.push(source_data::field("rule", SourceData::symbol(name)));
         }
-        arbeto::RuleNodeKind::Literal { value } => {
+        arbeto::SyntaxKind::Literal { value } => {
             fields.push(source_data::field("literal", SourceData::string(value)));
         }
-        arbeto::RuleNodeKind::CharacterClass { value } => {
+        arbeto::SyntaxKind::CharacterClass { value } => {
             fields.push(source_data::field(
                 "character-class",
                 SourceData::string(value),
             ));
         }
-        arbeto::RuleNodeKind::OpaqueRegion { delimiter } => {
+        arbeto::SyntaxKind::OpaqueRegion { delimiter } => {
             fields.push(source_data::field(
                 "opaque-delimiter",
                 SourceData::string(delimiter),

@@ -2,7 +2,7 @@
 
 use std::process::Command;
 
-use arbeto::{RuleNodeRole, Span};
+use arbeto::{Span, SyntaxRole};
 
 use super::{GRAMMAR, Method};
 
@@ -61,8 +61,7 @@ fn pharo_methods_keep_file_coordinates() {
             let end = start + region.find("\n]\n").expect("method terminator") + 2;
             let input = &file[start..end];
             let syntax = parser
-                .parse_syntax("in-file", input, start)
-                .into_result()
+                .parse("in-file", input, start)
                 .unwrap_or_else(|error| panic!("{class} at {start}: {error:?}"));
             let method = Method::lower(&grammar, syntax).unwrap();
             let tree = method.syntax.root();
@@ -90,7 +89,7 @@ fn pharo_methods_keep_file_coordinates() {
                 nodes += 1;
                 if matches!(
                     node.element().kind.role(),
-                    RuleNodeRole::Region | RuleNodeRole::Trivia
+                    SyntaxRole::Region | SyntaxRole::Trivia
                 ) {
                     continue;
                 }

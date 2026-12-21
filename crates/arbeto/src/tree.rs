@@ -3,18 +3,18 @@
 use crate::GrammarActionTerm;
 use core::fmt;
 
-/// Structural role of a [`crate::SyntaxCursor`].
+/// Structural role of a [`crate::SyntaxNode`].
 ///
-/// [`RuleNodeKind::role`] returns this value so callers can distinguish named
+/// [`SyntaxKind::role`] returns this value so callers can distinguish named
 /// grammar-rule nodes from anonymous syntax leaves without parsing
-/// [`RuleNodeKind`] labels themselves. This is presentation and query metadata;
+/// [`SyntaxKind`] labels themselves. This is presentation and query metadata;
 /// it does not affect matching.
 ///
 /// Marked `#[non_exhaustive]` so future kernel commits can add roles without
 /// forcing a breaking change on downstream pattern matches.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
-pub enum RuleNodeRole {
+pub enum SyntaxRole {
     /// A node produced by a named grammar rule.
     NamedRule,
     /// A node produced by a literal token expression.
@@ -31,17 +31,17 @@ pub enum RuleNodeRole {
     RecoveryError,
 }
 
-/// Stable kind metadata for a [`crate::SyntaxCursor`].
+/// Stable kind metadata for a [`crate::SyntaxNode`].
 ///
 /// The kind borrows names, literal tokens, and delimiter text from the grammar
-/// rule that produced the node. [`crate::SyntaxCursor::text`] separately borrows the
+/// rule that produced the node. [`crate::SyntaxNode::text`] separately borrows the
 /// matched bytes from the parsed source.
 ///
 /// Marked `#[non_exhaustive]` so future kernel commits can add node kinds
 /// without forcing a breaking change.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
-pub enum RuleNodeKind<'g> {
+pub enum SyntaxKind<'g> {
     /// A node produced by a named grammar rule.
     Rule {
         /// Matched grammar rule name.
@@ -76,23 +76,23 @@ pub enum RuleNodeKind<'g> {
         rule: Option<&'g str>,
     },
     /// A skipped region, unparsed suffix or grammar-selected fallback.
-    /// [`crate::SyntaxCursor::span`] and [`crate::SyntaxCursor::text`]
+    /// [`crate::SyntaxNode::span`] and [`crate::SyntaxNode::text`]
     /// describe the exact source covered by this leaf.
     RecoveryError,
 }
 
-impl<'g> RuleNodeKind<'g> {
+impl<'g> SyntaxKind<'g> {
     /// Returns the structural role for this node kind.
     #[must_use]
-    pub const fn role(self) -> RuleNodeRole {
+    pub const fn role(self) -> SyntaxRole {
         match self {
-            Self::Rule { .. } | Self::Token { .. } => RuleNodeRole::NamedRule,
-            Self::Literal { .. } => RuleNodeRole::Literal,
-            Self::CharacterClass { .. } => RuleNodeRole::CharacterClass,
-            Self::OpaqueRegion { .. } => RuleNodeRole::OpaqueRegion,
-            Self::Region => RuleNodeRole::Region,
-            Self::Trivia { .. } => RuleNodeRole::Trivia,
-            Self::RecoveryError => RuleNodeRole::RecoveryError,
+            Self::Rule { .. } | Self::Token { .. } => SyntaxRole::NamedRule,
+            Self::Literal { .. } => SyntaxRole::Literal,
+            Self::CharacterClass { .. } => SyntaxRole::CharacterClass,
+            Self::OpaqueRegion { .. } => SyntaxRole::OpaqueRegion,
+            Self::Region => SyntaxRole::Region,
+            Self::Trivia { .. } => SyntaxRole::Trivia,
+            Self::RecoveryError => SyntaxRole::RecoveryError,
         }
     }
 
@@ -134,31 +134,31 @@ impl<'g> RuleNodeKind<'g> {
 
     /// Returns the stable display label used in diagnostics and reports.
     #[must_use]
-    pub fn label(self) -> RuleNodeKindLabel<'g> {
-        RuleNodeKindLabel(self)
+    pub fn label(self) -> SyntaxKindLabel<'g> {
+        SyntaxKindLabel(self)
     }
 }
 
-/// Display wrapper returned by [`RuleNodeKind::label`].
-pub struct RuleNodeKindLabel<'g>(RuleNodeKind<'g>);
+/// Display wrapper returned by [`SyntaxKind::label`].
+pub struct SyntaxKindLabel<'g>(SyntaxKind<'g>);
 
-impl fmt::Display for RuleNodeKindLabel<'_> {
+impl fmt::Display for SyntaxKindLabel<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
-            RuleNodeKind::Rule { name, .. } | RuleNodeKind::Token { name, .. } => {
+            SyntaxKind::Rule { name, .. } | SyntaxKind::Token { name, .. } => {
                 formatter.write_str(name)
             }
-            RuleNodeKind::Literal { value } => write!(formatter, "literal:{value}"),
-            RuleNodeKind::CharacterClass { value } => write!(formatter, "class:{value}"),
-            RuleNodeKind::OpaqueRegion { delimiter } => write!(formatter, "until:{delimiter}"),
-            RuleNodeKind::Region => formatter.write_str("region"),
-            RuleNodeKind::Trivia { .. } => formatter.write_str("trivia"),
-            RuleNodeKind::RecoveryError => formatter.write_str("recovery-error"),
+            SyntaxKind::Literal { value } => write!(formatter, "literal:{value}"),
+            SyntaxKind::CharacterClass { value } => write!(formatter, "class:{value}"),
+            SyntaxKind::OpaqueRegion { delimiter } => write!(formatter, "until:{delimiter}"),
+            SyntaxKind::Region => formatter.write_str("region"),
+            SyntaxKind::Trivia { .. } => formatter.write_str("trivia"),
+            SyntaxKind::RecoveryError => formatter.write_str("recovery-error"),
         }
     }
 }
 
-impl RuleNodeRole {
+impl SyntaxRole {
     /// Returns the stable role token used in dumps and reports.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -174,7 +174,7 @@ impl RuleNodeRole {
     }
 }
 
-impl fmt::Display for RuleNodeRole {
+impl fmt::Display for SyntaxRole {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(self.as_str())
     }

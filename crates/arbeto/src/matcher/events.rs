@@ -1,7 +1,7 @@
 //! Emit only the winning derivation. The consumer owns the output format.
 
 use super::{ChildLink, MemoKey, NodeId, ParseContext, RuleMatch, match_region};
-use crate::{AlternativeId, ParseError, ParseMetrics, RuleNodeKind, Span, TriviaPolicy};
+use crate::{AlternativeId, ParseError, ParseMetrics, Span, SyntaxKind, TriviaPolicy};
 
 /// Where to resume after emitting a child. A long left-associative chain
 /// can have a deep winning tree even when matching uses little stack.
@@ -15,13 +15,13 @@ pub(super) struct Ancestor {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SyntaxElement<'g, 's> {
     /// Matched rule (including action origin), region, or token kind.
-    pub kind: RuleNodeKind<'g>,
+    pub kind: SyntaxKind<'g>,
     /// Half-open byte range including the caller's source offset.
     pub span: Span,
     /// Exact input spelling, including interior trivia for a branch.
     pub text: &'s str,
     /// Authored top-level branch for a retained rule, token or custom trivia.
-    /// Resolve with [`crate::CompiledGrammar::declaration`] on the same grammar stack.
+    /// Resolve with [`crate::Grammar::declaration`] on the same grammar stack.
     /// Synthetic wrappers, unparsed bytes and anonymous terminals have no origin.
     /// This is independent of the optional label and any semantic action.
     pub origin: Option<AlternativeId>,
@@ -71,7 +71,7 @@ pub(super) fn emit_region<'g, 's>(
     let start = context.source_offset;
     let end = start + source.len();
     emit(SyntaxEvent::Start(SyntaxElement {
-        kind: RuleNodeKind::Region,
+        kind: SyntaxKind::Region,
         span: Span::new(start, end),
         text: source,
         alternative_name: None,
@@ -92,7 +92,7 @@ pub(super) fn emit_region<'g, 's>(
     context.trivia_between(cursor, suffix, |t| emit(SyntaxEvent::Token(t)));
     if error.is_some() {
         emit(SyntaxEvent::Token(SyntaxElement {
-            kind: RuleNodeKind::RecoveryError,
+            kind: SyntaxKind::RecoveryError,
             span: Span::new(suffix, end),
             text: &source[suffix - start..],
             alternative_name: None,
@@ -132,7 +132,7 @@ impl<'g, 's> ParseContext<'_, 'g, 's> {
             };
             self.trivia_between(cursor, span.start, |t| emit(SyntaxEvent::Token(t)));
             let damaged = element.kind.name().is_some() && recover(element);
-            if !damaged && matches!(element.kind, RuleNodeKind::Rule { .. }) {
+            if !damaged && matches!(element.kind, SyntaxKind::Rule { .. }) {
                 emit(SyntaxEvent::Start(element));
                 cursor = span.start;
                 self.arena.ancestors.push(Ancestor {
@@ -142,7 +142,7 @@ impl<'g, 's> ParseContext<'_, 'g, 's> {
             } else {
                 let token = if damaged {
                     SyntaxElement {
-                        kind: RuleNodeKind::RecoveryError,
+                        kind: SyntaxKind::RecoveryError,
                         ..element
                     }
                 } else {
@@ -211,7 +211,7 @@ impl<'g, 's> ParseContext<'_, 'g, 's> {
             };
             assert!(pos < next && next <= limit);
             emit(SyntaxElement {
-                kind: RuleNodeKind::Trivia { rule },
+                kind: SyntaxKind::Trivia { rule },
                 span: Span::new(self.source_offset + pos, self.source_offset + next),
                 text: &self.source[pos..next],
                 binding_name: None,

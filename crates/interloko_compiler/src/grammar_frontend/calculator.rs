@@ -9,8 +9,7 @@ use crate::source_data::{self, SourceData};
 use super::actions::{GrammarActionValue, evaluate_rule_action};
 use super::expected_message;
 use super::grammar::{
-    CompiledGrammar, Node, ParseError, parse_source_authored_grammar, rule_usage,
-    syntax_source_data,
+    Grammar, Node, ParseError, parse_source_authored_grammar, rule_usage, syntax_source_data,
 };
 use super::{
     CALCULATOR_GRAMMAR_NAME, GrammarId, GrammarProjection, GrammarRule, GrammarRuleId,
@@ -36,7 +35,7 @@ pub(super) fn parse_region(body: &str, source_offset: usize) -> StagedRegionEmis
     }
 }
 
-fn emit_region(grammar: &CompiledGrammar, region: Node<'_>) -> StagedRegionEmission {
+fn emit_region(grammar: &Grammar, region: Node<'_>) -> StagedRegionEmission {
     let mut forms = Vec::new();
     let mut diagnostics = Vec::new();
     let mut functions = Vec::new();

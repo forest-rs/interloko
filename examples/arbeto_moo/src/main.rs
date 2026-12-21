@@ -10,20 +10,18 @@ use std::fmt::Write;
 use std::io::{self, Read};
 use std::{env, fs, process::ExitCode};
 
-use arbeto::{
-    CompiledGrammar, Parser, SyntaxTree, line_column_at_byte_offset, parse_grammar_source_full,
-};
+use arbeto::{Grammar, Parse, Parser, line_column_at_byte_offset, parse_grammar_source_full};
 use ast::{Ast, Kind, NodeId};
 
 const SAMPLE: &str = include_str!("../sample.moo");
 const USAGE: &str = "usage: arbeto_moo [--moor|--toaststunt] [--ast|--recover|--round-trip|--textdump|--catalog|--value] [file|-]";
 
 #[cfg(test)]
-fn grammar() -> CompiledGrammar<'static> {
+fn grammar() -> Grammar<'static> {
     dialect(None)
 }
 
-fn dialect(name: Option<&str>) -> CompiledGrammar<'static> {
+fn dialect(name: Option<&str>) -> Grammar<'static> {
     let layers: &[&str] = match name {
         Some("--moor") => &[
             include_str!("../maps.arbeto"),
@@ -39,8 +37,8 @@ fn dialect(name: Option<&str>) -> CompiledGrammar<'static> {
     compose(std::iter::once(include_str!("../verb.arbeto")).chain(layers.iter().copied()))
 }
 
-fn compose(layers: impl IntoIterator<Item = &'static str>) -> CompiledGrammar<'static> {
-    CompiledGrammar::compose(
+fn compose(layers: impl IntoIterator<Item = &'static str>) -> Grammar<'static> {
+    Grammar::compose(
         parse_grammar_source_full(include_str!("../numbers.arbeto")),
         layers.into_iter().map(parse_grammar_source_full),
     )
@@ -48,16 +46,12 @@ fn compose(layers: impl IntoIterator<Item = &'static str>) -> CompiledGrammar<'s
 }
 
 struct Verb<'s> {
-    syntax: SyntaxTree<'static, 's>,
+    syntax: Parse<'static, 's>,
     ast: Ast,
 }
 
 impl<'s> Verb<'s> {
-    fn parse(
-        grammar: &CompiledGrammar<'static>,
-        source: &'s str,
-        offset: usize,
-    ) -> Result<Self, String> {
+    fn parse(grammar: &Grammar<'static>, source: &'s str, offset: usize) -> Result<Self, String> {
         Self::parse_region(&mut grammar.parser(), "verb", source, offset)
     }
 
@@ -67,25 +61,22 @@ impl<'s> Verb<'s> {
         source: &'s str,
         offset: usize,
     ) -> Result<Self, String> {
-        let syntax = parser
-            .parse_syntax(rule, source, offset)
-            .into_result()
-            .map_err(|error| {
-                let detail = parser.grammar().diagnose(rule, source, 0, offset);
-                let error = if detail.span.start > error.span.start {
-                    detail
-                } else {
-                    error
-                };
-                let (line, column) = line_column_at_byte_offset(source, error.span.start - offset);
-                let expected = error
-                    .expected
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(" or ");
-                format!("{line}:{column}: expected {expected}")
-            })?;
+        let syntax = parser.parse(rule, source, offset).map_err(|error| {
+            let detail = parser.grammar().diagnose(rule, source, 0, offset);
+            let error = if detail.span.start > error.span.start {
+                detail
+            } else {
+                error
+            };
+            let (line, column) = line_column_at_byte_offset(source, error.span.start - offset);
+            let expected = error
+                .expected
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" or ");
+            format!("{line}:{column}: expected {expected}")
+        })?;
         let ast = Ast::lower(
             syntax
                 .root()
@@ -166,7 +157,7 @@ impl<'s> Verb<'s> {
     }
 }
 
-fn recover<'s>(mut g: CompiledGrammar<'static>, source: &'s str) -> SyntaxTree<'static, 's> {
+fn recover<'s>(mut g: Grammar<'static>, source: &'s str) -> Parse<'static, 's> {
     g.push_layer(parse_grammar_source_full(include_str!("../recover.arbeto")))
         .expect("valid editing layer");
     g.parser().parse_recovering("block", source, 0)
@@ -220,9 +211,7 @@ fn run() -> Result<(), String> {
             .walk()
             .filter(|n| n.is_rule("block"))
             .flat_map(|block| block.children())
-            .filter(|n| {
-                n.name().is_some() || n.element().kind == arbeto::RuleNodeKind::RecoveryError
-            })
+            .filter(|n| n.name().is_some() || n.element().kind == arbeto::SyntaxKind::RecoveryError)
             .collect();
         statements.sort_by_key(|n| n.span().start);
         for node in statements {

@@ -4,8 +4,8 @@ use alloc::vec::Vec;
 use opinionated::{ListEdit, ListItemEffect, ListOp};
 
 use super::{
-    AlternativeId, CompiledGrammar, DeclarationId, NamedAlternative, RuleDefinitionKind,
-    RuleExpression, SourceAuthoredRule,
+    AlternativeId, DeclarationId, Grammar, NamedAlternative, RuleDefinitionKind, RuleExpression,
+    SourceAuthoredRule,
 };
 use crate::error::GrammarSourceDiagnosticCode as Code;
 
@@ -64,7 +64,7 @@ pub(super) struct Edit<'g> {
     pub(super) error: Option<Code>,
 }
 
-impl<'g> CompiledGrammar<'g> {
+impl<'g> Grammar<'g> {
     /// Explains one label without its leading `#`. Returns `None` if the
     /// rule or label never existed. Removed labels retain their history.
     ///

@@ -1,11 +1,11 @@
 //! Reuse match storage while keeping the result independent of the parser.
 
 use super::{ParseContext, ParseStorage, SyntaxEvent, events};
-use crate::{CompiledGrammar, ParseError, ParseMetrics};
+use crate::{Grammar, ParseError, ParseMetrics};
 
 /// A compiled grammar and scratch space for parsing independent source regions.
 ///
-/// Create one with [`CompiledGrammar::parser`]. Each call starts with empty
+/// Create one with [`Grammar::parser`]. Each call starts with empty
 /// memo tables and fresh metrics. The parser retains buffer capacity across
 /// calls. Use [`Self::release_storage`] to give it back after a large input.
 ///
@@ -13,9 +13,9 @@ use crate::{CompiledGrammar, ParseError, ParseMetrics};
 /// subsequent calls, even when parsing different inputs or root rules.
 ///
 /// ```
-/// use arbeto::{CompiledGrammar, Span, parse_grammar_source};
+/// use arbeto::{Grammar, Span, parse_grammar_source};
 ///
-/// let grammar = CompiledGrammar::compile(parse_grammar_source(
+/// let grammar = Grammar::compile(parse_grammar_source(
 ///     "rule name token = [a-z]+
 ///      rule number token = [0-9]+",
 /// ));
@@ -27,11 +27,11 @@ use crate::{CompiledGrammar, ParseError, ParseMetrics};
 /// assert_eq!(number.root().span(), Span::new(9, 10));
 /// ```
 pub struct Parser<'a, 'g> {
-    grammar: &'a CompiledGrammar<'g>,
+    grammar: &'a Grammar<'g>,
     storage: ParseStorage<'g>,
 }
 
-impl<'g> CompiledGrammar<'g> {
+impl<'g> Grammar<'g> {
     /// Creates a parser that can reuse its buffers across calls.
     /// Buffers are allocated on demand. Independent parsers can share this grammar.
     #[must_use]
@@ -46,7 +46,7 @@ impl<'g> CompiledGrammar<'g> {
 impl<'a, 'g> Parser<'a, 'g> {
     /// Returns the grammar used for matching and resolving action descriptors.
     #[must_use]
-    pub const fn grammar(&self) -> &'a CompiledGrammar<'g> {
+    pub const fn grammar(&self) -> &'a Grammar<'g> {
         self.grammar
     }
 
@@ -60,18 +60,17 @@ impl<'a, 'g> Parser<'a, 'g> {
     }
 
     /// Match the entire region. For partial syntax and diagnostics on failure,
-    /// use [`Self::parse_syntax`]. Offsets are absolute byte positions.
+    /// use [`Self::inspect`]. Offsets are absolute byte positions.
     pub fn parse<'s>(
         &mut self,
         root_rule: &'g str,
         source: &'s str,
         source_offset: usize,
-    ) -> Result<super::SyntaxTree<'g, 's>, ParseError<'g>> {
-        self.parse_syntax(root_rule, source, source_offset)
-            .into_result()
+    ) -> Result<super::Parse<'g, 's>, ParseError<'g>> {
+        self.inspect(root_rule, source, source_offset).into_result()
     }
 
-    /// Parses an immutable, indexed [`SyntaxTree`](crate::SyntaxTree).
+    /// Parses an immutable, indexed [`Parse`](crate::Parse).
     ///
     /// Emitting the winning tree uses an explicit stack in parser storage.
     /// Nested grammar calls during matching can still use the host stack.
@@ -82,12 +81,12 @@ impl<'a, 'g> Parser<'a, 'g> {
     /// before relying on a complete match. Both APIs preserve damaged input.
     ///
     /// ```
-    /// use arbeto::{CompiledGrammar, Span, parse_grammar_source};
+    /// use arbeto::{Grammar, Span, parse_grammar_source};
     ///
-    /// let grammar = CompiledGrammar::compile(parse_grammar_source(
+    /// let grammar = Grammar::compile(parse_grammar_source(
     ///     "rule name token = [a-z]+",
     /// ));
-    /// let tree = grammar.parser().parse_syntax("name", "oak ", 5);
+    /// let tree = grammar.parser().inspect("name", "oak ", 5);
     /// assert!(tree.errors.is_empty());
     /// let name = tree.root().children().next().unwrap().element();
     /// assert_eq!(name.text, "oak");
@@ -96,12 +95,12 @@ impl<'a, 'g> Parser<'a, 'g> {
     /// assert_eq!(moved.element().span, Span::new(20, 24));
     /// ```
     #[must_use]
-    pub fn parse_syntax<'s>(
+    pub fn inspect<'s>(
         &mut self,
         root_rule: &'g str,
         source: &'s str,
         source_offset: usize,
-    ) -> super::SyntaxTree<'g, 's> {
+    ) -> super::Parse<'g, 's> {
         super::syntax::parse(&mut self.start(source, source_offset), root_rule, None)
     }
 
@@ -111,14 +110,14 @@ impl<'a, 'g> Parser<'a, 'g> {
     /// where matching stopped. A required first item is checked even at EOF.
     ///
     /// Other root shapes, including tokens, unapplied parameterized rules
-    /// and whole-text exclusions, use [`Self::parse_syntax`].
+    /// and whole-text exclusions, use [`Self::inspect`].
     #[must_use]
     pub fn parse_repetition<'s>(
         &mut self,
         root_rule: &'g str,
         source: &'s str,
         source_offset: usize,
-    ) -> super::SyntaxTree<'g, 's> {
+    ) -> super::Parse<'g, 's> {
         super::syntax::repetition(
             self.grammar,
             &mut self.start(source, source_offset),
@@ -142,7 +141,7 @@ impl<'a, 'g> Parser<'a, 'g> {
         source: &'s str,
         source_offset: usize,
         layer: impl FnOnce() -> crate::ParsedGrammarSource<'g>,
-    ) -> super::SyntaxTree<'g, 's> {
+    ) -> super::Parse<'g, 's> {
         super::syntax::repetition(
             self.grammar,
             &mut self.start(source, source_offset),
@@ -156,7 +155,7 @@ impl<'a, 'g> Parser<'a, 'g> {
     /// its exact spelling and origin. Nested failures in that leaf are hidden.
     ///
     /// Diagnostics for the target rule precede any final region error.
-    /// Unmarked rules behave as in [`Self::parse_syntax`]. Use a separate
+    /// Unmarked rules behave as in [`Self::inspect`]. Use a separate
     /// grammar without fallback rules for strict validation.
     #[must_use]
     pub fn parse_recovering<'s>(
@@ -164,7 +163,7 @@ impl<'a, 'g> Parser<'a, 'g> {
         root_rule: &'g str,
         source: &'s str,
         source_offset: usize,
-    ) -> super::SyntaxTree<'g, 's> {
+    ) -> super::Parse<'g, 's> {
         let grammar = self.grammar;
         super::syntax::parse(
             &mut self.start(source, source_offset),
@@ -194,14 +193,14 @@ mod tests {
 
     #[test]
     fn releasing_capacity_preserves_results_and_allows_further_parses() {
-        let grammar = CompiledGrammar::compile(parse_grammar_source("rule item = [a-z]+"));
+        let grammar = Grammar::compile(parse_grammar_source("rule item = [a-z]+"));
         let mut parser = grammar.parser();
-        let first = parser.parse_syntax("item", "first", 0);
+        let first = parser.inspect("item", "first", 0);
         assert!(parser.storage.arena.nodes.capacity() > 0);
         assert!(parser.storage.memo.rules.entries.capacity() > 0);
         parser.release_storage();
         assert_eq!(parser.storage.arena.nodes.capacity(), 0);
         assert_eq!(parser.storage.memo.rules.entries.capacity(), 0);
-        assert_eq!(parser.parse_syntax("item", "first", 0), first);
+        assert_eq!(parser.inspect("item", "first", 0), first);
     }
 }

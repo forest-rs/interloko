@@ -21,7 +21,7 @@ arbeto = "0.1"
 Parse a tiny grammar, match a source region, and inspect the parse tree:
 
 ```rust
-use arbeto::{Span, CompiledGrammar, parse_grammar_source};
+use arbeto::{Span, Grammar, parse_grammar_source};
 
 let grammar = r"
     grammar records
@@ -32,7 +32,7 @@ let grammar = r"
 ";
 
 let rules = parse_grammar_source(grammar);
-let parse = CompiledGrammar::compile(rules).parser().parse("field", "radius: <integer>", 100)
+let parse = Grammar::compile(rules).parser().parse("field", "radius: <integer>", 100)
     .expect("field should parse");
 
 let field = parse.matched().unwrap();
@@ -45,14 +45,14 @@ assert!(field.named_children().any(|node| node.is_rule("name")));
 ### Parsing multiple regions
 
 For a file of independent records, create one [`Parser`](crate::Parser) with
-[`CompiledGrammar::parser`]. Each record gets fresh matching state and its
+[`Grammar::parser`]. Each record gets fresh matching state and its
 own byte offset. The parser reuses its allocation capacity. Returned trees
 can stay live while you parse later records.
 
 ```rust
-use arbeto::{CompiledGrammar, parse_grammar_source};
+use arbeto::{Grammar, parse_grammar_source};
 
-let grammar = CompiledGrammar::compile(parse_grammar_source(
+let grammar = Grammar::compile(parse_grammar_source(
     "rule item = name `;`
      rule name token = [a-z]+",
 ));
@@ -63,16 +63,23 @@ let second = parser.parse("item", &file[4..], 4).unwrap();
 assert_eq!(first.root().span().end, second.root().span().start);
 ```
 
-Use [`Parser::parse`] for a strict match, [`Parser::parse_syntax`] to
+Use [`Parser::parse`] for a strict match, [`Parser::inspect`] to
 inspect partial results, or [`Parser::visit_lossless`] to drive an external
 builder. Drop the parser or call `parser.release_storage()` to free buffers.
 
 ### Migrating to indexed syntax
 
+`CompiledGrammar` is now [`Grammar`]. The borrowed `SyntaxTree` is now
+[`Parse`], with its diagnostics and metrics. Call [`Parse::into_tree`]
+(formerly `into_snapshot`) to keep the source and index in a [`SyntaxTree`]
+(formerly `SyntaxSnapshot`). Both expose [`SyntaxNode`] (formerly
+`SyntaxCursor`). Match on [`SyntaxKind`] and [`SyntaxRole`] in place of
+`RuleNodeKind` and `RuleNodeRole`.
+
 Compile once and create a parser with `grammar.parser()`. Replace
 `interpret_region` and `interpret_region_compiled` with `parser.parse`.
 Replace the `inspect_region` family and the old lossless inspection APIs
-with `parser.parse_syntax`. Both return the same indexed syntax on success.
+with `parser.inspect`. Both return the same indexed syntax on success.
 Use `grammar.diagnose(...)` in place of `interpret_rule_error` and its
 compiled variant, and `parser.visit_lossless(...)` for `visit_region_lossless`.
 The former `ParseReport::error` corresponds to `tree.errors.first()`.
@@ -112,8 +119,8 @@ nesting such as `id<id<digit>>` works.
   [`parse_grammar_source`] with `grammar`, `rule`, and `end` lines.
 - **Rule expression**: [`RuleExpression`] data such as rule references,
   literals, character classes, choices, repetitions, and transforms.
-- **Parse tree**: a [`SyntaxCursor`] tree returned by [`Parser::parse`].
-- **Node role**: [`RuleNodeRole`] classification that separates named grammar
+- **Parse tree**: a [`SyntaxNode`] tree returned by [`Parser::parse`].
+- **Node role**: [`SyntaxRole`] classification that separates named grammar
   rules from anonymous literal, character-class, and opaque-region nodes.
 - **Rule annotation**: inert [`RuleAnnotation`] metadata attached to a rule
   header with `@name` or `@name=value`.
@@ -163,9 +170,9 @@ successful call contributes to its parent. Recognition, trivia policy and
 source coordinates stay the same.
 
 ```rust
-use arbeto::{CompiledGrammar, parse_grammar_source};
+use arbeto::{Grammar, parse_grammar_source};
 
-let grammar = CompiledGrammar::compile(parse_grammar_source(
+let grammar = Grammar::compile(parse_grammar_source(
     "grammar expressions
      rule line = sum `;`
      rule sum collapse = atom (`+` atom)*
@@ -175,12 +182,12 @@ let grammar = CompiledGrammar::compile(parse_grammar_source(
      end",
 ));
 let mut parser = grammar.parser();
-let simple = parser.parse_syntax("line", "foo;", 0).into_result().unwrap();
+let simple = parser.inspect("line", "foo;", 0).into_result().unwrap();
 assert!(simple.root().find_rule("sum").is_none());
 assert_eq!(simple.root().find_rule("word").unwrap().text(), "foo");
 
 let text = "foo + 1;";
-let parsed = parser.parse_syntax("line", text, 0).into_result().unwrap();
+let parsed = parser.parse("line", text, 0).unwrap();
 assert_eq!(parsed.root().find_rule("sum").unwrap().text(), "foo + 1");
 assert_eq!(parsed.root().leaves().map(|n| n.text()).collect::<String>(), text);
 ```
@@ -189,7 +196,7 @@ assert_eq!(parsed.root().leaves().map(|n| n.text()).collect::<String>(), text);
   the call applies to each child, as it does for a grouped expression.
 - `collapse` reuses a single unbound child if it covers the entire match.
   Operators, delimiters and additional children keep the branch visible.
-- `token` emits one [named leaf](RuleNodeKind::Token). It keeps its spelling,
+- `token` emits one [named leaf](SyntaxKind::Token). It keeps its spelling,
   span and rule metadata. Its interior is opaque, including any bindings
   and trivia. Use `raw` separately to disable implicit trivia skipping.
 
@@ -260,7 +267,7 @@ The child captured as `lhs` has label `atom`. A label identifies a branch
 even when it matches no children. It never introduces a capture. Owned
 trees preserve the label too.
 
-Use [`CompiledGrammar::named_alternatives`] to inspect labels in priority
+Use [`Grammar::named_alternatives`] to inspect labels in priority
 order, including their grammar of origin. An extension (`+=`) cannot
 reuse an inherited label. Replacement (`:=`) starts a new set.
 
@@ -278,13 +285,13 @@ commit is bounded by the innermost enclosing `|` choice: it does not bubble
 past an optional, a repetition, an outer choice, or a rule boundary.
 
 Transforms produce [`TransformOutput`] and optional [`GrammarAction`] values.
-Use [`GrammarAction::argument`] for literal values and [`SyntaxCursor::captures`]
+Use [`GrammarAction::argument`] for literal values and [`SyntaxNode::captures`]
 to read the direct children selected by a named argument. Argument order
 doesn't matter.
 
 ```rust
 use arbeto::{
-    CompiledGrammar, GrammarActionTerm,
+    Grammar, GrammarActionTerm,
     parse_grammar_source_full,
 };
 
@@ -297,7 +304,7 @@ let source = parse_grammar_source_full(r"
     end
 ");
 
-let grammar = CompiledGrammar::compose(source, []).unwrap();
+let grammar = Grammar::compose(source, []).unwrap();
 let tree = grammar.parser().parse("send", "at: i put: value", 0)
     .unwrap();
 let node = tree.matched().unwrap();
@@ -309,12 +316,12 @@ assert_eq!(parts.map(|part| part.text()).collect::<String>(), "at:put:");
 
 ### Resolving the matched action
 
-Use [`SyntaxCursor::action`] with the compiled grammar that produced the
+Use [`SyntaxNode::action`] with the compiled grammar that produced the
 tree. The host interprets the action after matching, so backtracking
 cannot run a discarded branch's effects.
 
 ```rust
-use arbeto::{CompiledGrammar, parse_grammar_source_full};
+use arbeto::{Grammar, parse_grammar_source_full};
 
 let base = parse_grammar_source_full(r"
     grammar base
@@ -328,7 +335,7 @@ let words = parse_grammar_source_full(r"
     end
 ");
 
-let grammar = CompiledGrammar::compose(base, [words]).unwrap();
+let grammar = Grammar::compose(base, [words]).unwrap();
 for (text, expected) in [("12", "integer"), ("hello", "word")] {
     let tree = grammar.parser().parse("value", text, 0).unwrap();
     let node = tree.matched().unwrap();
@@ -336,17 +343,17 @@ for (text, expected) in [("12", "integer"), ("hello", "word")] {
 }
 ```
 
-For retained syntax, pass the same grammar stack to [`SyntaxCursor::action`].
+For retained syntax, pass the same grammar stack to [`SyntaxNode::action`].
 The cursor resolves the declaration that contributed the winning branch.
 
 ## Parse Tree Inspection
 
-[`SyntaxCursor`] has small traversal and query helpers so callers can inspect parse
+[`SyntaxNode`] has small traversal and query helpers so callers can inspect parse
 trees without parsing presentation labels such as `literal::` or `class:A-Z`.
 
 ```rust
 use arbeto::{
-    RuleNodeRole, Span, CompiledGrammar, parse_grammar_source,
+    SyntaxRole, Span, Grammar, parse_grammar_source,
 };
 
 let rules = parse_grammar_source(r"
@@ -357,11 +364,11 @@ let rules = parse_grammar_source(r"
     end
 ");
 
-let parse = CompiledGrammar::compile(rules).parser().parse("field", "radius: <integer>", 100)
+let parse = Grammar::compile(rules).parser().parse("field", "radius: <integer>", 100)
     .expect("field should parse");
 
 let field = parse.matched().unwrap();
-assert_eq!(field.element().kind.role(), RuleNodeRole::NamedRule);
+assert_eq!(field.element().kind.role(), SyntaxRole::NamedRule);
 assert_eq!(field.walk().filter(|n| n.is_rule("name")).count(), 2);
 let colon = field.children().find(|n| n.element().kind.literal() == Some(":")).unwrap();
 assert_eq!(colon.text(), ":");
@@ -381,7 +388,7 @@ preserving coordinates in the larger source file.
 
 ```rust
 use arbeto::{
-    ExpectedFragment, Span, CompiledGrammar, parse_grammar_source,
+    ExpectedFragment, Span, Grammar, parse_grammar_source,
 };
 
 let rules = parse_grammar_source(r"
@@ -390,18 +397,18 @@ let rules = parse_grammar_source(r"
     end
 ");
 
-let error = CompiledGrammar::compile(rules).parser().parse("digits", "", 30)
+let error = Grammar::compile(rules).parser().parse("digits", "", 30)
     .expect_err("empty source is not digits");
 
 assert_eq!(error.span, Span::new(30, 30));
 assert_eq!(error.expected, vec![ExpectedFragment::CharacterClass("0-9")]);
 ```
 
-For tooling, [`Parser::parse_syntax`] preserves a partial root when the root rule
+For tooling, [`Parser::inspect`] preserves a partial root when the root rule
 matched but complete-region parsing failed on trailing input:
 
 ```rust
-use arbeto::{Span, CompiledGrammar, parse_grammar_source};
+use arbeto::{Span, Grammar, parse_grammar_source};
 
 let rules = parse_grammar_source(r"
     grammar one
@@ -409,7 +416,7 @@ let rules = parse_grammar_source(r"
     end
 ");
 
-let report = CompiledGrammar::compile(rules).parser().parse_syntax("root", "ok nope", 5);
+let report = Grammar::compile(rules).parser().inspect("root", "ok nope", 5);
 
 assert!(!report.errors.is_empty());
 assert_eq!(report.matched().map(|root| root.text()), Some("ok"));
@@ -424,7 +431,7 @@ to collect expectations. Work counters include both passes, and
 `memo_entries` describes the final table.
 
 ```rust
-use arbeto::{CompiledGrammar, parse_grammar_source};
+use arbeto::{Grammar, parse_grammar_source};
 
 let rules = parse_grammar_source(r"
     grammar tiny
@@ -434,7 +441,7 @@ let rules = parse_grammar_source(r"
     end
 ");
 
-let report = CompiledGrammar::compile(rules).parser().parse_syntax("root", "ay", 0);
+let report = Grammar::compile(rules).parser().inspect("root", "ay", 0);
 
 assert!(report.errors.is_empty());
 assert_eq!(report.metrics.memo_hits, 1);
@@ -445,8 +452,8 @@ assert_eq!(report.metrics.memo_hits, 1);
 By default, non-`raw` rules skip whitespace and `//` line comments
 ([`TriviaPolicy::Default`]). A grammar can customize trivia skipping by
 defining a rule named `trivia` ([`TRIVIA_RULE_NAME`]), or by setting an
-explicit [`TriviaPolicy`] on [`CompiledGrammar`] via
-[`CompiledGrammar::with_trivia_policy`] (`TriviaPolicy::Rule("space")` for a
+explicit [`TriviaPolicy`] on [`Grammar`] via
+[`Grammar::with_trivia_policy`] (`TriviaPolicy::Rule("space")` for a
 custom rule name, or `TriviaPolicy::None` to disable automatic skipping).
 
 While skipping trivia, recursive trivia skipping is suspended. Matched
@@ -456,7 +463,7 @@ their parent's trivia policy unless they declare or override `trivia`.
 
 ```rust
 use arbeto::{
-    CompiledGrammar, TriviaPolicy, parse_grammar_source,
+    Grammar, TriviaPolicy, parse_grammar_source,
 };
 
 let grammar = r"
@@ -467,7 +474,7 @@ let grammar = r"
     end
 ";
 
-let compiled = CompiledGrammar::compile(parse_grammar_source(grammar));
+let compiled = Grammar::compile(parse_grammar_source(grammar));
 assert_eq!(compiled.trivia_policy(), TriviaPolicy::Rule("trivia"));
 
 let parse = compiled.parser().parse("pair",
@@ -484,19 +491,19 @@ assert!(compiled.parser().parse("pair", "// nope\nalpha: beta", 0).is_err());
 
 ### Lossless syntax trees
 
-[`Parser::parse_syntax`] retains the region in one indexed tree. Each
+[`Parser::inspect`] retains the region in one indexed tree. Each
 retained rule, token and grammar-defined trivia match carries its
 [`SyntaxElement::origin`], even on an unlabeled branch without an action.
 Resolve that ID against the same grammar stack. For code constructing
 `SyntaxElement` values directly, supply `origin: None` for synthetic elements.
 
 ```rust
-use arbeto::{CompiledGrammar, parse_grammar_source};
+use arbeto::{Grammar, parse_grammar_source};
 
-let grammar = CompiledGrammar::compile(parse_grammar_source(
+let grammar = Grammar::compile(parse_grammar_source(
     "rule name token = [a-z]+ | [0-9]+",
 ));
-let tree = grammar.parser().parse_syntax("name", "42", 0);
+let tree = grammar.parser().inspect("name", "42", 0);
 let token = tree.root().children().next().unwrap().element();
 let branch = token.origin.unwrap();
 assert_eq!(branch.index, 1);
@@ -509,13 +516,13 @@ finish events plus tokens, including trivia. Events carry byte spans,
 grammar metadata and the actual source spelling. Failed parses emit nothing.
 
 ```rust
-use arbeto::{CompiledGrammar, SyntaxEvent, parse_grammar_source};
+use arbeto::{Grammar, SyntaxEvent, parse_grammar_source};
 
 let rules = parse_grammar_source(r"
     rule word = i`example`
 ");
 
-let grammar = CompiledGrammar::compile(rules);
+let grammar = Grammar::compile(rules);
 let mut text = String::new();
 grammar.parser().visit_lossless("word", " Example ", 40, |event| {
     if let SyntaxEvent::Token(token) = event {
@@ -525,16 +532,16 @@ grammar.parser().visit_lossless("word", " Example ", 40, |event| {
 assert_eq!(text, " Example ");
 ```
 
-Use [`Parser::parse_syntax`] to keep whitespace and comments. The
+Use [`Parser::inspect`] to keep whitespace and comments. The
 region wrapper contains the original rule and any leading and trailing
 trivia. Interior trivia appears between children. Prefer named captures
 over child indices when switching from ordinary parsing. A skipped match
-has role [`RuleNodeRole::Trivia`] and carries the matched alternative label.
+has role [`SyntaxRole::Trivia`] and carries the matched alternative label.
 The default policy uses `whitespace` and `comment`. Custom grammars choose
 their own labels.
 
 ```rust
-use arbeto::{CompiledGrammar, RuleNodeRole, parse_grammar_source};
+use arbeto::{Grammar, SyntaxRole, parse_grammar_source};
 
 let rules = parse_grammar_source(r"
     rule trivia raw = [\s]+ #space | `#` [^\r\n]* #comment
@@ -542,39 +549,39 @@ let rules = parse_grammar_source(r"
     rule word = [a-z]+
 ");
 
-let grammar = CompiledGrammar::compile(rules);
+let grammar = Grammar::compile(rules);
 let source = "# π\r\nx + y  ";
-let tree = grammar.parser().parse_syntax("pair", source, 20).into_result().unwrap();
+let tree = grammar.parser().parse("pair", source, 20).unwrap();
 let region = tree.root();
 let comment = region.leaves()
     .find(|n| n.element().alternative_name == Some("comment"))
     .unwrap();
-assert_eq!(comment.element().kind.role(), RuleNodeRole::Trivia);
+assert_eq!(comment.element().kind.role(), SyntaxRole::Trivia);
 assert_eq!(region.text_at(comment.span()), Some("# π"));
 assert_eq!(region.leaves().map(|n| n.text()).collect::<String>(), source);
 ```
 
-[`SyntaxCursor::text_at`] resolves a semantic object's span even if the region
-starts partway through a file. [`SyntaxCursor::path_to_offset`] finds
+[`SyntaxNode::text_at`] resolves a semantic object's span even if the region
+starts partway through a file. [`SyntaxNode::path_to_offset`] finds
 the chain of enclosing nodes at a byte position without allocating.
 
 ### Retaining syntax after parsing
 
 To migrate from `RuleNode::to_owned_tree` and `OwnedRuleNode`, call
-[`SyntaxTree::into_snapshot`] on an indexed parse. Take any diagnostics
+[`Parse::into_tree`] on an indexed parse. Take any diagnostics
 and counters you need first. The snapshot keeps a single copy of the input
 and borrows grammar names, so the grammar source must still live long enough.
 Replace `interpret_region_recovering` and `RecoveryReport` with
-[`Parser::parse_repetition`] and [`SyntaxTree::errors`] to resume after
+[`Parser::parse_repetition`] and [`Parse::errors`] to resume after
 bad items. Replace `ParseReport::with_recovery` with [`Parser::parse_recovering`]
 to diagnose explicit fallbacks using the winning declaration. To combine
 both strategies, [`Parser::parse_repetition_with`] retries skipped runs with
 an editing layer and preserves the original diagnostic on partial repairs.
 
 ```rust
-use arbeto::{CompiledGrammar, Span, parse_grammar_source};
+use arbeto::{Grammar, Span, parse_grammar_source};
 
-let grammar = CompiledGrammar::compile(parse_grammar_source(
+let grammar = Grammar::compile(parse_grammar_source(
     "rule file = word*
      rule word token = [a-z]+",
 ));
@@ -582,7 +589,7 @@ let snapshot = {
     let input = String::from("one ? two");
     let tree = grammar.parser().parse_repetition("file", &input, 0);
     assert_eq!(tree.errors.len(), 1);
-    tree.into_snapshot()
+    tree.into_tree()
 };
 let region = snapshot.root();
 let file = region.named_children().next().unwrap();
@@ -591,11 +598,11 @@ assert_eq!(word.text(), "two");
 assert_eq!(word.span(), Span::new(6, 9));
 ```
 
-Read names and labels through `cursor.element()` and match on [`RuleNodeKind`].
-[`SyntaxCursor::walk`] includes trivia. For the former `descendants_in_span`
+Read names and labels through `cursor.element()` and match on [`SyntaxKind`].
+[`SyntaxNode::walk`] includes trivia. For the former `descendants_in_span`
 query, filter the walk with `span.contains_span(node.span())`.
 Byte queries skip empty matches. For a zero-width selection, use
-[`SyntaxCursor::smallest_covering_span`] to include them.
+[`SyntaxNode::smallest_covering_span`] to include them.
 
 ### Recovering within a rule
 
@@ -614,7 +621,7 @@ and consumes a bounded piece of input. Here a closing brace belongs to
 the enclosing block, so a damaged item cannot swallow it.
 
 ```rust
-use arbeto::{CompiledGrammar, parse_grammar_source_full};
+use arbeto::{Grammar, parse_grammar_source_full};
 
 let base = parse_grammar_source_full(r"
     grammar records
@@ -633,7 +640,7 @@ let editing = parse_grammar_source_full(r"
     end
 ");
 
-let grammar = CompiledGrammar::compose(base, [editing]).unwrap();
+let grammar = Grammar::compose(base, [editing]).unwrap();
 let source = "{1; x; 3;}";
 let tree = grammar.parser().parse_recovering("block", source, 0);
 let block = tree.root().find_rule("block").unwrap();
@@ -645,7 +652,7 @@ assert_eq!(block.leaves().map(|n| n.text()).collect::<String>(), source);
 
 ## Grammar composition
 
-Use [`CompiledGrammar::compose`] to combine independent layers in host order.
+Use [`Grammar::compose`] to combine independent layers in host order.
 The base comes first. Later layers take priority. Each layer can omit `extends`
 or name an earlier layer it requires. All layers share a rule namespace.
 Give independent helpers distinct names. Two definitions of `helper` with
@@ -653,7 +660,7 @@ Give independent helpers distinct names. Two definitions of `helper` with
 calls resolve within the shared namespace.
 
 ```rust
-use arbeto::{CompiledGrammar, parse_grammar_source_full};
+use arbeto::{Grammar, parse_grammar_source_full};
 
 let base = parse_grammar_source_full(r"
     grammar base
@@ -674,8 +681,8 @@ let strict = parse_grammar_source_full(r"
     end
 ");
 
-let plain = CompiledGrammar::compose(&base, []).unwrap();
-let grammar = CompiledGrammar::compose(&base, [&flags, &strict]).unwrap();
+let plain = Grammar::compose(&base, []).unwrap();
+let grammar = Grammar::compose(&base, [&flags, &strict]).unwrap();
 assert_eq!(grammar.header().extends, Some("base"));
 assert_eq!(grammar.parent().unwrap().name(), Some("flags"));
 assert!(plain.parser().parse("value", "nil", 0).is_ok());
@@ -695,19 +702,19 @@ Use the same form for the base and layers in `compose`. Each `push_layer`
 accepts either form independently.
 
 In `strict`, `super.value` sees both `base` and `flags`. Call
-[`CompiledGrammar::resolve_target`] instead to follow only the declared
+[`Grammar::resolve_target`] instead to follow only the declared
 parent links.
 
 ### Explaining a choice
 
-[`CompiledGrammar::explain_alternative`] returns the changes to one label
+[`Grammar::explain_alternative`] returns the changes to one label
 in composition order. Each change points to the original declaration and
 its source span. A removed label has a history and no active branch. A label
 that never existed returns `None`. The query scans the authored edits for
 that label and looks up the final branch only if the label survived.
 
 ```rust
-use arbeto::{AlternativeChangeKind::*, CompiledGrammar, parse_grammar_source_full};
+use arbeto::{AlternativeChangeKind::*, Grammar, parse_grammar_source_full};
 
 let turtle = parse_grammar_source_full(r"
     grammar Turtle
@@ -727,7 +734,7 @@ let print = parse_grammar_source_full(r"
     end
 ");
 
-let mut grammar = CompiledGrammar::compose(&turtle, [&color]).unwrap();
+let mut grammar = Grammar::compose(&turtle, [&color]).unwrap();
 grammar.push_layer(&print).unwrap();
 
 let wait = grammar.explain_alternative("command", "wait").unwrap();
@@ -750,19 +757,19 @@ assert_eq!(wait.changes.len(), 1);
 
 A whole-rule replacement (`:=`) can remove labels or supply new bodies
 for existing ones. Inspect [`AlternativeChange::rule`] to distinguish a
-replacement from an explicit subtraction. Use [`CompiledGrammar::named_alternatives`]
+replacement from an explicit subtraction. Use [`Grammar::named_alternatives`]
 for the active labels in matching order.
 
 ### Changing the stack
 
-Use [`CompiledGrammar::push_layer`] to try a new dialect on an existing
+Use [`Grammar::push_layer`] to try a new dialect on an existing
 grammar. It builds and checks one new effective rule table. A failed push
-leaves the grammar unchanged. [`CompiledGrammar::pop_layer`] restores the
+leaves the grammar unchanged. [`Grammar::pop_layer`] restores the
 previous table without recompiling. At the base it returns `false`.
 
 To change an earlier layer, pop back to the last unchanged layer and push
 the revised sources in order. Borrow the parsed sources you want to reuse.
-[`CompiledGrammar::compose`] remains the one-call option for a fixed stack.
+[`Grammar::compose`] remains the one-call option for a fixed stack.
 
 ### Inheritance and effective rules
 
@@ -795,7 +802,7 @@ compilation keeps the declaration for inspection and gives the rule an
 empty choice that cannot match. Strict compilation reports
 `unknown-super-rule`.
 
-[`CompiledGrammar::resolve_stack`] and [`CompiledGrammar::resolve_target`]
+[`Grammar::resolve_stack`] and [`Grammar::resolve_target`]
 resolve a set of [`ParsedGrammarSource`] values by header name and `extends`
 clauses, checking for missing parents, inheritance cycles, duplicate names,
 invalid edit targets, unresolved references and argument counts.
@@ -837,7 +844,7 @@ Calling `digit` directly in the dialect selects its new definition.
 - After `+=` or `-=`, the effective rule's [`SourceAuthoredRule::action`] is
   `None`. Use `node.action(&grammar)` to get the winning action even on an
   unlabeled branch. When migrating pattern matches, write
-  `RuleNodeKind::Rule { name }`. Declaration IDs replace `action_layer`.
+  `SyntaxKind::Rule { name }`. Declaration IDs replace `action_layer`.
 - `name*` now follows the same binding precedence as `name`. Rename a
   colliding binding if you meant to collect every child of a rule.
   Hosts matching action terms directly should handle
@@ -848,7 +855,7 @@ Calling `digit` directly in the dialect selects its new definition.
   rules as any other body.
 
 Use [`parse_grammar_source_with_diagnostics`] for source checks and
-[`CompiledGrammar::validate`] after composition. Unchecked compilation is
+[`Grammar::validate`] after composition. Unchecked compilation is
 available to tools inspecting incomplete grammars.
 
 ### Extending a left-recursive rule
@@ -859,7 +866,7 @@ can grow it. Given ``expr = expr `+` digit | digit``, prepending `[x]` to
 To extend the operands, give them a separate rule.
 
 ```rust
-use arbeto::{CompiledGrammar, parse_grammar_source};
+use arbeto::{Grammar, parse_grammar_source};
 
 let rules = parse_grammar_source(r"
     rule expr = expr `+` atom #sum | atom
@@ -871,8 +878,8 @@ let variables = parse_grammar_source(r"
     rule atom += [x] #variable
 ");
 
-let base = CompiledGrammar::compile(rules);
-let grammar = CompiledGrammar::try_compile_with_parent(variables, &base).unwrap();
+let base = Grammar::compile(rules);
+let grammar = Grammar::try_compile_with_parent(variables, &base).unwrap();
 let parsed = grammar.parser().parse("expr", "x+1", 0).unwrap();
 assert_eq!(parsed.matched().unwrap().element().alternative_name, Some("sum"));
 ```
@@ -889,14 +896,14 @@ identifies one definition or edit in the stack. Adding a dialect preserves the
 slots of inherited names, even when their implementations change.
 
 ```rust
-use arbeto::{CompiledGrammar, parse_grammar_source_full};
+use arbeto::{Grammar, parse_grammar_source_full};
 
 let base = parse_grammar_source_full("
     grammar base
     rule digit = [0-9]
     end
 ");
-let mut grammar = CompiledGrammar::compose(base, []).unwrap();
+let mut grammar = Grammar::compose(base, []).unwrap();
 let digit = grammar.effective_rule("digit").unwrap();
 let (slot, original) = (digit.id, digit.declaration_id);
 
@@ -926,19 +933,19 @@ action and source span. Labeled branches expose the same ID through
 
 ### Inspecting a compiled grammar
 
-Inherited rules live in their original layer. [`CompiledGrammar::rules`]
+Inherited rules live in their original layer. [`Grammar::rules`]
 now iterates over borrowed effective rules in base-first order. Replace
 `grammar.rules().iter()` with `grammar.rules()` and use
-[`CompiledGrammar::rule`] for lookup by name. [`CompiledGrammar::direct_rules`]
+[`Grammar::rule`] for lookup by name. [`Grammar::direct_rules`]
 returns the layer's original declarations as a borrowed slice.
 
-[`CompiledGrammar::direct_rules`] and [`CompiledGrammar::effective_rules`]
+[`Grammar::direct_rules`] and [`Grammar::effective_rules`]
 expose read-only inspection of direct vs effective rules with owning-grammar
 provenance ([`EffectiveRule`], [`EffectiveRuleResolution`], [`OverriddenRule`]).
 
 ```rust
 use arbeto::{
-    CompiledGrammar, EffectiveRuleResolution,
+    Grammar, EffectiveRuleResolution,
     parse_grammar_source_full,
 };
 
@@ -957,7 +964,7 @@ let extended = parse_grammar_source_full(r"
     end
 ");
 
-let compiled = CompiledGrammar::resolve_target(&[base, extended], "hex_ext")
+let compiled = Grammar::resolve_target(&[base, extended], "hex_ext")
     .expect("inheritance stack resolves cleanly");
 
 assert!(compiled.parser().parse("expr", "0xFF", 0).is_ok());
@@ -986,7 +993,7 @@ Hosts can supply reserved words to exclude from identifier matches.
 
 ```rust
 use arbeto::{
-    ExpectedFragment, Span, CompiledGrammar, parse_grammar_source,
+    ExpectedFragment, Span, Grammar, parse_grammar_source,
 };
 
 let names = parse_grammar_source(r"
@@ -999,7 +1006,7 @@ let rules = names.into_iter()
     .map(|rule| rule.with_excluded_text(vec!["define"]))
     .collect::<Vec<_>>();
 
-let error = CompiledGrammar::compile(rules).parser().parse("name", "define", 10)
+let error = Grammar::compile(rules).parser().parse("name", "define", 10)
     .expect_err("caller excluded this word");
 
 assert_eq!(error.span, Span::new(10, 16));
@@ -1008,7 +1015,7 @@ assert_eq!(error.expected, vec![ExpectedFragment::Rule("name")]);
 
 ## Extension Points
 
-Use [`CompiledGrammar::parser`] to match input. Inspect [`SyntaxCursor`]
+Use [`Grammar::parser`] to match input. Inspect [`SyntaxNode`]
 subtrees and [`GrammarAction`] descriptors and interpret actions in the host.
 
 For Interloko, that caller-owned layer lives in `interloko_compiler`: it turns
@@ -1028,12 +1035,12 @@ parse-tree and action-descriptor data.
 - Packrat memoization is per parse and in-memory only; there is no persistent
   parser cache across calls.
 
-[`CompiledGrammar`]: crate::CompiledGrammar
-[`CompiledGrammar::direct_rules`]: crate::CompiledGrammar::direct_rules
-[`CompiledGrammar::effective_rules`]: crate::CompiledGrammar::effective_rules
-[`CompiledGrammar::resolve_stack`]: crate::CompiledGrammar::resolve_stack
-[`CompiledGrammar::resolve_target`]: crate::CompiledGrammar::resolve_target
-[`CompiledGrammar::with_trivia_policy`]: crate::CompiledGrammar::with_trivia_policy
+[`Grammar`]: crate::Grammar
+[`Grammar::direct_rules`]: crate::Grammar::direct_rules
+[`Grammar::effective_rules`]: crate::Grammar::effective_rules
+[`Grammar::resolve_stack`]: crate::Grammar::resolve_stack
+[`Grammar::resolve_target`]: crate::Grammar::resolve_target
+[`Grammar::with_trivia_policy`]: crate::Grammar::with_trivia_policy
 [`EffectiveRule`]: crate::EffectiveRule
 [`EffectiveRuleResolution`]: crate::EffectiveRuleResolution
 [`GrammarAction`]: crate::GrammarAction
@@ -1042,7 +1049,7 @@ parse-tree and action-descriptor data.
 [`ParseMetrics`]: crate::ParseMetrics
 [`ParsedGrammarSource`]: crate::ParsedGrammarSource
 [`RuleExpression`]: crate::RuleExpression
-[`RuleNodeRole`]: crate::RuleNodeRole
+[`SyntaxRole`]: crate::SyntaxRole
 [`SourceAuthoredRule`]: crate::SourceAuthoredRule
 [`SourceAuthoredRule::with_excluded_text`]: crate::SourceAuthoredRule::with_excluded_text
 [`Span`]: crate::Span

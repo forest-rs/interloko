@@ -49,7 +49,7 @@ impl fmt::Display for ExpectedFragment<'_> {
 }
 
 /// Interpreted parse failure returned by [`Parser::parse`](crate::Parser::parse) and
-/// [`crate::CompiledGrammar::diagnose`].
+/// [`crate::Grammar::diagnose`].
 ///
 /// The failure is structural: [`ParseError::span`] reports the unexpected
 /// source fragment when one exists, or a zero-width expectation point at EOF
@@ -60,7 +60,7 @@ impl fmt::Display for ExpectedFragment<'_> {
 pub struct ParseError<'g> {
     /// Error span in the caller's coordinate system.
     ///
-    /// [`Parser::parse`](crate::Parser::parse) and [`crate::CompiledGrammar::diagnose`] add their
+    /// [`Parser::parse`](crate::Parser::parse) and [`crate::Grammar::diagnose`] add their
     /// `source_offset` argument to the internal failure span before returning
     /// this span.
     pub span: Span,
@@ -234,10 +234,10 @@ impl fmt::Display for GrammarSourceDiagnostic {
 
 /// Error produced while resolving a grammar inheritance stack.
 ///
-/// Returned by [`CompiledGrammar::compose`](crate::CompiledGrammar::compose),
-/// [`CompiledGrammar::push_layer`](crate::CompiledGrammar::push_layer),
-/// [`CompiledGrammar::resolve_stack`](crate::CompiledGrammar::resolve_stack)
-/// and [`CompiledGrammar::resolve_target`](crate::CompiledGrammar::resolve_target)
+/// Returned by [`Grammar::compose`](crate::Grammar::compose),
+/// [`Grammar::push_layer`](crate::Grammar::push_layer),
+/// [`Grammar::resolve_stack`](crate::Grammar::resolve_stack)
+/// and [`Grammar::resolve_target`](crate::Grammar::resolve_target)
 /// when a set of [`ParsedGrammarSource`](crate::ParsedGrammarSource) entries cannot
 /// be linked into a valid inheritance hierarchy.
 ///
