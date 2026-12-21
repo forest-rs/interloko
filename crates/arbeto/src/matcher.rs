@@ -181,7 +181,7 @@ impl<'g> MatchArena<'g> {
             ..
         } = matched;
         let rule = target.rule;
-        let (origin, has_action) = target.branch(branch);
+        let (origin, needs_node) = target.branch(branch);
         let name = rule.name;
         if shape == RuleShape::Token {
             self.pending.truncate(from);
@@ -194,10 +194,7 @@ impl<'g> MatchArena<'g> {
                 Some(origin),
             );
         }
-        let elide = shape != RuleShape::Node
-            && alternative_name.is_none()
-            && !has_action
-            && rule.annotations.is_empty();
+        let elide = shape != RuleShape::Node && alternative_name.is_none() && !needs_node;
         if elide
             && let [child] = self.pending[from..]
             && child.binding.is_none()

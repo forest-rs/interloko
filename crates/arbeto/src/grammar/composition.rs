@@ -53,7 +53,7 @@ pub enum AlternativeChangeKind {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct Origin {
     pub(crate) depth: u32,
-    pub(crate) has_action: bool,
+    pub(crate) needs_node: bool,
     pub(crate) id: AlternativeId,
 }
 
@@ -159,7 +159,7 @@ impl<'g> Grammar<'g> {
         origins.extend((0..added).map(|index| Origin {
             depth: 0,
             id: AlternativeId { declaration, index },
-            has_action: authored.action.is_some(),
+            needs_node: authored.needs_node(),
         }));
         origins.extend((0..inherited_count).map(|index| {
             let mut origin = old.get(index).copied().unwrap_or(Origin {
@@ -168,7 +168,7 @@ impl<'g> Grammar<'g> {
                     declaration: DeclarationId(parent.first_id + slot.index),
                     index,
                 },
-                has_action: inherited.action.is_some(),
+                needs_node: inherited.needs_node(),
             });
             origin.depth += slot.depth + 1;
             origin
