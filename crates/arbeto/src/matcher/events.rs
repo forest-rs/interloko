@@ -31,7 +31,8 @@ pub struct SyntaxElement<'g, 's> {
     pub binding_name: Option<&'g str>,
 }
 
-/// One step in a lossless traversal of a completed match.
+/// One step in [`Parser::visit_lossless`](crate::Parser::visit_lossless).
+/// Concatenate the [`Token`](Self::Token) texts to recover the original source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SyntaxEvent<'g, 's> {
     /// Open a region or retained branch, including an empty one.

@@ -29,7 +29,8 @@ pub use grammar::{
     RuleId, RuleShape, SourceAuthoredRule, TRIVIA_RULE_NAME, TriviaMode, TriviaPolicy,
 };
 pub use matcher::{
-    Parse, Parser, RecoveryReport, RuleRead, SyntaxElement, SyntaxEvent, SyntaxNode, SyntaxTree,
+    CollectInto, Parse, Parser, RecoveryReport, ReduceError, Reducer, Reduction, RuleRead,
+    SyntaxElement, SyntaxEvent, SyntaxNode, SyntaxTree,
 };
 pub use source::{
     GrammarSourceHeader, ParsedGrammarSource, parse_grammar_action,

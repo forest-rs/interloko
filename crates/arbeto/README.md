@@ -44,6 +44,37 @@ assert_eq!(field.text(), "radius: <integer>");
 assert!(field.named_children().any(|node| node.is_rule("name")));
 ```
 
+### Choosing the output
+
+- Use [`Parser::parse`] for a tree you can explore and revisit.
+- Use [`Parser::visit_lossless`] to feed a Rowan builder or rewrite tokens
+  while preserving comments and whitespace. Your visitor sees only the
+  final syntax and receives nothing if parsing fails.
+- Use [`Parser::reduce`] to build your own values from named rules.
+  [`CollectInto`] handles rollback for a vector, as in this reference index.
+
+```rust
+use arbeto::{CollectInto, Grammar, Span};
+
+let grammar = Grammar::compile(r"
+    rule list = reference (`,` reference)*
+    rule reference token = `#` [0-9]+
+").unwrap();
+
+let mut spans = Vec::new();
+let mut references = CollectInto::new(&mut spans, |m| {
+    (m.rule == "reference").then_some(m.span)
+});
+grammar.parser().reduce("list", "#3, #42", 10, &mut references).unwrap();
+assert_eq!(spans, [Span::new(10, 12), Span::new(14, 17)]);
+```
+
+For a nested index, implement [`Reducer`] to combine children when their
+parent finishes. The matcher handles direct left recursion and decides
+which results it can reuse. Backtracking may repeat callbacks, so keep
+effects reversible until success. A [work limit](Parser::set_reduction_limit)
+guards against excessive retries.
+
 ### Parsing multiple regions
 
 When the host already knows the boundaries of independent records, use
@@ -137,7 +168,12 @@ Use `node.action(&grammar)` to resolve actions by declaration.
 
 ## Concepts
 
-Matching uses packrat memoization. The parser keeps suspended rule calls,
+Syntax parsing and lossless visits use packrat memoization. Reduction
+keeps at most one recent result per declaration. It can reuse a result
+when the match left the output unchanged and the reducer is still in
+the same state. Repeating a match that produced values rebuilds them.
+
+The parser keeps suspended rule calls,
 parameter substitutions and left-recursive choices in reusable buffers.
 Input nesting grows those buffers without adding a Rust stack frame per
 call. [`Parser::release_storage`] releases their capacity. This applies
@@ -151,10 +187,10 @@ An earlier successful base case takes priority over later recursive alternatives
 Cuts apply during both seeding and growth. Inert transforms can wrap the
 choice or its alternatives without changing matching.
 
-An ordinary rule cycle revisiting the same grammar scope,
-rule and input position fails that path; a surrounding choice may still match a
-noncyclic alternative. This does not add indirect-left-recursion support or an
-unbounded-depth guarantee.
+Indirect left recursion is unsupported. When an ordinary rule revisits
+the same declaration and position on the active path, syntax parsing
+rejects that path and may try another alternative. Reduction stops with
+[`ReduceError::Cycle`] because the result would depend on the active path.
 
 Parametric applications take exactly the declared arguments. They inline
 their children unless a matched branch has a label or action. They respect

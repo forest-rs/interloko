@@ -70,6 +70,14 @@ impl RecoveryReport<'_> {
 
 /// A compiled grammar and scratch space for parsing independent source regions.
 ///
+/// Choose by what you want to keep.
+///
+/// - [`parse`](Self::parse) gives you a tree to explore and revisit.
+/// - [`visit_lossless`](Self::visit_lossless) sends the final syntax to a
+///   visitor in source order, including comments and whitespace.
+/// - [`reduce`](Self::reduce) builds your own values, such as an index of
+///   references. Your output must support undoing a failed choice.
+///
 /// Create one with [`Grammar::parser`]. Each call starts with empty
 /// memo tables and fresh metrics. The parser retains buffer capacity across
 /// calls. Use [`Self::release_storage`] to give it back after a large input.
@@ -94,8 +102,10 @@ impl RecoveryReport<'_> {
 pub struct Parser<'a, 'g> {
     grammar: &'a Grammar<'g>,
     storage: ParseStorage<'a, 'g>,
+    reduction: super::reduce::Buffers,
     reads: Option<Box<super::reads::Buffers>>,
     recovery_limit: usize,
+    reduction_limit: Option<usize>,
 }
 
 impl<'g> Grammar<'g> {
@@ -106,8 +116,10 @@ impl<'g> Grammar<'g> {
         Parser {
             grammar: self,
             storage: ParseStorage::new(),
+            reduction: super::reduce::Buffers::new(),
             reads: None,
             recovery_limit: usize::MAX,
+            reduction_limit: None,
         }
     }
 }
@@ -135,6 +147,7 @@ impl<'a, 'g> Parser<'a, 'g> {
     /// Releases all retained match buffers. Already returned trees remain valid.
     pub fn release_storage(&mut self) {
         self.storage = ParseStorage::new();
+        self.reduction = super::reduce::Buffers::new();
         self.reads = None;
     }
 
@@ -142,8 +155,68 @@ impl<'a, 'g> Parser<'a, 'g> {
         self.storage.start(source, offset, self.grammar)
     }
 
-    /// Match the entire region. For partial syntax and diagnostics on failure,
-    /// use [`Self::inspect`]. Offsets are absolute byte positions.
+    /// Override the work limit for each [`reduce`](Self::reduce) call.
+    /// `None` restores the default of 4,096 units plus 256 per input byte.
+    ///
+    /// Each instruction costs one unit. Literal comparisons and bulk scans
+    /// charge additional bytes. Counts may change with grammar compilation.
+    /// This limits backtracking work, including unsuccessful paths. It does
+    /// not bound elapsed time, memory or the cost of user callbacks.
+    pub fn set_reduction_limit(&mut self, limit: Option<usize>) {
+        self.reduction_limit = limit;
+    }
+
+    /// Build your own values from named rules, children first.
+    ///
+    /// Use [`CollectInto`](crate::CollectInto) to gather values or implement
+    /// [`Reducer`](crate::Reducer) to combine children into a parent.
+    /// Direct left recursion produces each growing prefix in turn.
+    ///
+    /// Backtracking can undo callbacks. If you need to write output once
+    /// in source order, use [`visit_lossless`](Self::visit_lossless).
+    ///
+    /// Returns the work spent. All errors restore the initial output mark,
+    /// including exhaustion of the [work limit](Self::set_reduction_limit).
+    /// For detailed syntax errors use [`parse`](Self::parse).
+    ///
+    /// Pass `&mut ()` for recognition alone.
+    ///
+    /// ```
+    /// use arbeto::{Grammar, ReduceError};
+    /// let g = Grammar::compile("rule item = [a-z]+").unwrap();
+    /// let mut parser = g.parser();
+    /// assert!(parser.reduce("item", "oak", 10, &mut ()).is_ok());
+    /// parser.set_reduction_limit(Some(0));
+    /// assert_eq!(parser.reduce("item", "oak", 10, &mut ()),
+    ///            Err(ReduceError::WorkLimit { offset: 10 }));
+    /// ```
+    pub fn reduce<'s, R: crate::Reducer<'g, 's>>(
+        &mut self,
+        root_rule: &'g str,
+        source: &'s str,
+        source_offset: usize,
+        reducer: &mut R,
+    ) -> Result<usize, crate::ReduceError<R::Error>> {
+        let budget = self
+            .reduction_limit
+            .unwrap_or_else(|| 4096usize.saturating_add(source.len().saturating_mul(256)));
+        let direct = super::reduce::Direct::new(
+            &mut self.reduction,
+            source,
+            source_offset,
+            budget,
+            reducer,
+        )?;
+        let mut context = self
+            .storage
+            .start_with(source, source_offset, self.grammar, direct);
+        super::reduce::run(&mut context, root_rule)
+    }
+
+    /// Parse the entire region into a tree you can navigate more than once.
+    ///
+    /// Offsets are absolute byte positions. For partial syntax and diagnostics
+    /// on failure, use [`inspect`](Self::inspect).
     pub fn parse<'s>(
         &mut self,
         root_rule: &'g str,
@@ -313,9 +386,24 @@ impl<'a, 'g> Parser<'a, 'g> {
         )
     }
 
-    /// Visits a successful region without materializing a tree. No events
-    /// are emitted on parse failure. The emitted region
-    /// includes trivia. Concatenating token spellings reconstructs the input.
+    /// Visit the final syntax once, in source order, without building an Arbeto tree.
+    ///
+    /// Use this to feed a Rowan tree builder or rewrite tokens while preserving
+    /// comments and whitespace. The visitor runs only after the whole region
+    /// matches, so it never has to undo a write. On failure it receives nothing.
+    ///
+    /// ```
+    /// use arbeto::{Grammar, SyntaxEvent};
+    ///
+    /// let grammar = Grammar::compile("rule name token = [a-z]+").unwrap();
+    /// let mut output = String::new();
+    /// grammar.parser().visit_lossless("name", "  old // old", 0, |event| {
+    ///     if let SyntaxEvent::Token(t) = event {
+    ///         output.push_str(if t.kind.name() == Some("name") { "new" } else { t.text });
+    ///     }
+    /// }).unwrap();
+    /// assert_eq!(output, "  new // old");
+    /// ```
     pub fn visit_lossless<'s>(
         &mut self,
         root_rule: &'g str,
@@ -330,6 +418,40 @@ impl<'a, 'g> Parser<'a, 'g> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reduction_storage_is_independent_of_flat_list_length() {
+        let grammar = Grammar::compile(
+            "rule trivia raw = [ ]+
+             rule root = list<item>
+             rule list<x> = x (`,` x)*
+             rule item token = [a-z]+",
+        )
+        .unwrap();
+        let mut parser = grammar.parser();
+        let mut capacities = |input: &str| {
+            parser.reduce("root", input, 0, &mut ()).unwrap();
+            let storage = &parser.storage;
+            assert_eq!(storage.arena.nodes.capacity(), 0);
+            assert_eq!(storage.arena.links.capacity(), 0);
+            assert_eq!(storage.arena.pending.capacity(), 0);
+            assert_eq!(storage.memo.rules.entries.capacity(), 0);
+            assert_eq!(storage.memo.applications.entries.capacity(), 0);
+            assert_eq!(storage.memo.trivia.capacity(), 0);
+            (
+                storage.calls.capacity(),
+                storage.checkpoints.capacity(),
+                storage.bindings.capacity(),
+                parser.reduction.capacities(),
+            )
+        };
+        assert_eq!(
+            capacities("a, b"),
+            capacities(&("a, ".repeat(10_000) + "b"))
+        );
+        parser.release_storage();
+        assert_eq!(parser.reduction.capacities(), (0, 0));
+    }
 
     #[test]
     fn releasing_capacity_preserves_results_and_allows_further_parses() {

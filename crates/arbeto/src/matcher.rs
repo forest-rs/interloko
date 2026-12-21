@@ -8,10 +8,12 @@ mod events;
 mod growth;
 mod parser;
 mod reads;
+mod reduce;
 mod syntax;
 pub use events::{SyntaxElement, SyntaxEvent};
 pub use parser::{Parser, RecoveryReport};
 pub use reads::RuleRead;
+pub use reduce::{CollectInto, ReduceError, Reducer, Reduction};
 use syntax::reuse::Edit;
 pub(crate) use syntax::reuse::{Index as SubtreeIndex, Scratch as SubtreeWork};
 pub use syntax::{Parse, SyntaxNode, SyntaxTree};
@@ -416,6 +418,22 @@ impl<O> ParseContext<'_, '_, '_, '_, O> {
 }
 
 impl<'a, 'p, 'g, 's, O: Output<'g, 's>> ParseContext<'a, 'p, 'g, 's, O> {
+    // Look ahead one scalar past the allowance so that a truncated scan
+    // cannot be mistaken for a successful match at the end of input.
+    fn scan_window(&self, start: usize, lookahead: usize) -> &'s str {
+        let source = self.source;
+        if O::TREE {
+            return source;
+        }
+        let mut end = start
+            .saturating_add(self.output.scan_limit())
+            .saturating_add(lookahead)
+            .min(source.len());
+        while !source.is_char_boundary(end) {
+            end += 1;
+        }
+        &source[..end]
+    }
     fn mark(&self) -> usize {
         self.output.mark(self.arena)
     }
@@ -462,7 +480,8 @@ impl<'a, 'p, 'g, 's, O: Output<'g, 's>> ParseContext<'a, 'p, 'g, 's, O> {
         }
         match self.root_lookup.trivia_policy() {
             TriviaPolicy::Default => {
-                let end = skip_default_trivia(self.source, position);
+                let end = skip_default_trivia(self.scan_window(position, 2), position);
+                self.output.charge(position, end - position);
                 if let Some(reads) = &mut self.reads {
                     // A lone slash tests the following byte for a line comment.
                     reads.through(
@@ -490,7 +509,8 @@ impl<'a, 'p, 'g, 's, O: Output<'g, 's>> ParseContext<'a, 'p, 'g, 's, O> {
         {
             return position;
         }
-        if let Some(&cached) = self.memo.trivia.get(position)
+        if O::TREE
+            && let Some(&cached) = self.memo.trivia.get(position)
             && cached != usize::MAX
         {
             if let Some(reads) = &mut self.reads {
@@ -526,6 +546,9 @@ impl<'a, 'p, 'g, 's, O: Output<'g, 's>> ParseContext<'a, 'p, 'g, 's, O> {
         self.rewind(pending_from);
         self.lookahead_depth -= 1;
         self.trivia_depth -= 1;
+        if !O::TREE {
+            return current;
+        }
         if position >= self.memo.trivia.len() {
             self.memo.trivia.resize(position + 1, usize::MAX);
         }
@@ -999,32 +1022,56 @@ enum RuleUse {
     Child,
 }
 
+/// A successful call returns one word. The output interprets it as
+/// an arena node or as the end of the reduced prefix.
+type Hit = usize;
+type RuleResult<'g> = Result<Hit, ParseFailure<'g>>;
+
 /// Output-specific rule calls. The instruction loop owns control flow and
 /// restores the output mark saved with each backtracking position.
 trait Output<'g, 's>: Sized {
-    type Hit: Copy;
+    const TREE: bool;
+    fn stopped(&self) -> bool {
+        false
+    }
+    fn charge(&mut self, _position: usize, _amount: usize) -> bool {
+        true
+    }
+    fn scan_limit(&self) -> usize {
+        usize::MAX
+    }
+    fn reject(&mut self, _position: usize) {}
+    fn reduce_rule(
+        &mut self,
+        _target: &ResolvedRule<'_, 'g>,
+        _from: usize,
+        _start: usize,
+        _matched: &ExpressionMatch<'g>,
+    ) {
+    }
+
     fn mark(&self, arena: &MatchArena<'g>) -> usize;
     fn rewind(&mut self, arena: &mut MatchArena<'g>, mark: usize);
-    fn end(arena: &MatchArena<'g>, hit: Self::Hit) -> usize;
-    fn append(arena: &mut MatchArena<'g>, hit: Self::Hit);
+    fn end(arena: &MatchArena<'g>, hit: Hit) -> usize;
+    fn append(arena: &mut MatchArena<'g>, hit: Hit);
     fn enter<'p>(
         ctx: &mut ParseContext<'_, 'p, 'g, 's, Self>,
         target: ResolvedRule<'p, 'g>,
         prediction: Option<usize>,
         position: usize,
         usage: RuleUse,
-    ) -> Result<ControlFlow<Self::Hit, RuleFrame<'p, 'g>>, ParseFailure<'g>>;
-    fn advance<'p>(
+    ) -> Result<ControlFlow<Hit, RuleFrame<'p, 'g>>, ParseFailure<'g>>;
+    fn complete<'p>(
         ctx: &mut ParseContext<'_, 'p, 'g, 's, Self>,
         rule: &RuleFrame<'p, 'g>,
-        result: Option<BodyResult<'g>>,
-    ) -> ControlFlow<Result<Self::Hit, ParseFailure<'g>>, BodyFrame<'p, 'g>>;
+        result: RuleResult<'g>,
+    ) -> RuleResult<'g>;
 }
 
 struct Tree;
 
 impl<'g, 's> Output<'g, 's> for Tree {
-    type Hit = NodeId;
+    const TREE: bool = true;
     fn mark(&self, arena: &MatchArena<'g>) -> usize {
         arena.pending.len()
     }
@@ -1046,12 +1093,12 @@ impl<'g, 's> Output<'g, 's> for Tree {
     ) -> Result<ControlFlow<NodeId, RuleFrame<'p, 'g>>, ParseFailure<'g>> {
         enter_rule(ctx, target, prediction, position, usage)
     }
-    fn advance<'p>(
+    fn complete<'p>(
         ctx: &mut ParseContext<'_, 'p, 'g, 's>,
         rule: &RuleFrame<'p, 'g>,
-        result: Option<BodyResult<'g>>,
-    ) -> ControlFlow<NodeResult<'g>, BodyFrame<'p, 'g>> {
-        rule.advance(ctx, result)
+        result: RuleResult<'g>,
+    ) -> RuleResult<'g> {
+        rule.complete_tree(ctx, result, None)
     }
 }
 
@@ -1061,7 +1108,7 @@ fn interpret_rule<'p, 'g, 's, O: Output<'g, 's>>(
     name: &'g str,
     position: usize,
     usage: RuleUse,
-) -> Result<O::Hit, ParseFailure<'g>> {
+) -> RuleResult<'g> {
     let Some(id) = lookup.rule_id(name) else {
         return Err(context.missing_rule(name, position));
     };
@@ -1075,11 +1122,10 @@ fn interpret_rule<'p, 'g, 's, O: Output<'g, 's>>(
     }
 }
 
-type NodeResult<'g> = Result<NodeId, ParseFailure<'g>>;
 type BodyResult<'g> = Result<ExpressionMatch<'g>, ParseFailure<'g>>;
 
-/// A memo miss reserves a slot until the entire rule returns. The outer
-/// token state must be restored even when the body failed or was excluded.
+/// A rule occupies a memo slot or a direct reducer's active-call slot.
+/// Restore the enclosing token state even on failure or text exclusion.
 struct RuleFrame<'p, 'g> {
     target: ResolvedRule<'p, 'g>,
     slot: usize,
@@ -1151,7 +1197,7 @@ fn enter_rule<'p, 'g>(
     {
         reads.through(examined);
         return frame
-            .complete(context, Ok(node), Some(anchor))
+            .complete_tree(context, Ok(node), Some(anchor))
             .map(ControlFlow::Break);
     }
     Ok(ControlFlow::Continue(frame))
@@ -1175,8 +1221,8 @@ impl<'p, 'g> RuleFrame<'p, 'g> {
             RuleUse::Root if rule.shape != RuleShape::Token => RuleShape::Node,
             _ => rule.shape,
         };
-        let outer_token =
-            core::mem::replace(&mut context.arena.in_token, shape == RuleShape::Token);
+        let opaque = shape == RuleShape::Token || (!O::TREE && context.arena.in_token);
+        let outer_token = core::mem::replace(&mut context.arena.in_token, opaque);
         let raw = raw || context.in_trivia();
         let start = if raw {
             position
@@ -1218,33 +1264,53 @@ impl<'p, 'g> RuleFrame<'p, 'g> {
         BodyFrame::new(context, env, &definition.body, self.start, raw)
     }
 
-    /// Start the definition or resume it after an alternative returns.
-    /// Only a final result completes the memo slot.
-    #[inline]
-    fn advance(
+    // A seed and each longer prefix are complete matches in their own right.
+    fn emit<'s, O: Output<'g, 's>>(
         &self,
-        context: &mut ParseContext<'_, 'p, 'g, '_>,
+        context: &mut ParseContext<'_, 'p, 'g, 's, O>,
+        matched: ExpressionMatch<'g>,
+    ) -> Hit {
+        if O::TREE {
+            context
+                .arena
+                .finish(&self.target, self.shape, self.start, self.from, matched)
+        } else {
+            if !self.outer_token && !context.in_trivia() {
+                context
+                    .output
+                    .reduce_rule(&self.target, self.from, self.start, &matched);
+            }
+            matched.end
+        }
+    }
+
+    /// Start or resume a rule. Only its final result can be memoized.
+    #[inline]
+    fn advance<'s, O: Output<'g, 's>>(
+        &self,
+        context: &mut ParseContext<'_, 'p, 'g, 's, O>,
         result: Option<BodyResult<'g>>,
-    ) -> ControlFlow<NodeResult<'g>, BodyFrame<'p, 'g>> {
+    ) -> ControlFlow<RuleResult<'g>, BodyFrame<'p, 'g>> {
+        if context.output.stopped() {
+            return ControlFlow::Break(Err(ParseFailure::rejected(self.start)));
+        }
         let result = if self.growing {
             match growth::advance(context, self, result) {
                 ControlFlow::Continue(body) => return ControlFlow::Continue(body),
                 ControlFlow::Break(node) => node.and_then(|node| {
-                    self.check_text(context, context.node_end(node))?;
+                    self.check_text(context, O::end(context.arena, node))?;
                     Ok(node)
                 }),
             }
         } else if let Some(result) = result {
             result.and_then(|matched| {
                 self.check_text(context, matched.end)?;
-                Ok(context
-                    .arena
-                    .finish(&self.target, self.shape, self.start, self.from, matched))
+                Ok(self.emit(context, matched))
             })
         } else {
             return ControlFlow::Continue(self.body(context));
         };
-        ControlFlow::Break(self.complete(context, result, None))
+        ControlFlow::Break(O::complete(context, self, result))
     }
 
     fn check_text<'s, O: Output<'g, 's>>(
@@ -1268,12 +1334,12 @@ impl<'p, 'g> RuleFrame<'p, 'g> {
         Ok(())
     }
 
-    fn complete(
+    fn complete_tree(
         &self,
         context: &mut ParseContext<'_, 'p, 'g, '_>,
-        result: NodeResult<'g>,
+        result: RuleResult<'g>,
         reused: Option<usize>,
-    ) -> NodeResult<'g> {
+    ) -> RuleResult<'g> {
         let raw = self.target.rule.trivia == TriviaMode::Raw;
         context.arena.in_token = self.outer_token;
         context.lookahead_depth -= usize::from(raw);
@@ -1380,17 +1446,22 @@ enum Return<'p, 'g> {
 fn execute_body<'p, 'g, 's, O: Output<'g, 's>>(
     context: &mut ParseContext<'_, 'p, 'g, 's, O>,
     root: RuleFrame<'p, 'g>,
-) -> Result<O::Hit, ParseFailure<'g>> {
+) -> RuleResult<'g> {
     let base = context.calls.len();
-    let mut active = match O::advance(context, &root, None) {
+    let mut active = match root.advance(context, None) {
         ControlFlow::Break(node) => return node,
         ControlFlow::Continue(body) => body,
     };
     'run: loop {
         let mut result = active.run(context);
+        // Cancellation bypasses every PEG continuation, including negative
+        // predicates. The region's owner restores the initial output mark.
         loop {
+            if context.output.stopped() {
+                return Err(ParseFailure::rejected(active.pos));
+            }
             if context.calls.len() == base {
-                active = match O::advance(context, &root, Some(result)) {
+                active = match root.advance(context, Some(result)) {
                     ControlFlow::Break(node) => return node,
                     ControlFlow::Continue(body) => body,
                 };
@@ -1401,7 +1472,7 @@ fn execute_body<'p, 'g, 's, O: Output<'g, 's>>(
             let next = match on_return {
                 Return::Rule { rule, is_super } => {
                     let name = rule.target.rule.name;
-                    match O::advance(context, &rule, Some(result)) {
+                    match rule.advance(context, Some(result)) {
                         ControlFlow::Break(node) => active.receive(context, node, name, is_super),
                         ControlFlow::Continue(child) => {
                             active.suspend(context, child, Return::Rule { rule, is_super });
@@ -1487,7 +1558,7 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
     fn receive<'s, O: Output<'g, 's>>(
         &self,
         context: &mut ParseContext<'_, 'p, 'g, 's, O>,
-        result: Result<O::Hit, ParseFailure<'g>>,
+        result: RuleResult<'g>,
         name: &'g str,
         is_super: bool,
     ) -> Result<usize, ParseFailure<'g>> {
@@ -1508,9 +1579,13 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
         context: &mut ParseContext<'_, 'p, 'g, 's, O>,
         next: Result<usize, ParseFailure<'g>>,
     ) -> Result<(), ParseFailure<'g>> {
+        if context.output.stopped() {
+            return Err(ParseFailure::rejected(self.pos));
+        }
         match next {
             Ok(end) => self.pos = end,
             Err(error) => {
+                context.output.reject(error.position());
                 // Recognition can resume an ordinary choice or optional
                 // operand without building or merging failure information.
                 if !context.collect_expected && context.checkpoints.len() > self.depth {
@@ -1538,6 +1613,9 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
         context: &mut ParseContext<'_, 'p, 'g, 's, O>,
     ) -> BodyResult<'g> {
         while self.pc < self.end {
+            if !context.output.charge(self.pos, 1) {
+                return Err(ParseFailure::rejected(self.pos));
+            }
             let program = self.env.program;
             let op = program.op(self.pc);
             self.pc += 1;
@@ -1571,7 +1649,7 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                     let name = target.rule.name;
                     let is_super = matches!(call, Call::Super(_));
                     match O::enter(context, target, prediction, self.pos, RuleUse::Child) {
-                        Ok(ControlFlow::Continue(rule)) => match O::advance(context, &rule, None) {
+                        Ok(ControlFlow::Continue(rule)) => match rule.advance(context, None) {
                             ControlFlow::Break(node) => self.receive(context, node, name, is_super),
                             ControlFlow::Continue(child) => {
                                 self.suspend(context, child, Return::Rule { rule, is_super });
@@ -1620,7 +1698,9 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                 }
                 Op::Bind(name) => {
                     let mark = context.checkpoints.pop().unwrap();
-                    context.arena.bind_children(mark.output, name);
+                    if O::TREE {
+                        context.arena.bind_children(mark.output, name);
+                    }
                     continue;
                 }
                 Op::Choice => {
@@ -1640,7 +1720,11 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                         && let Some((class, mask)) =
                             program.run_class(self.pc, self.author, context.root_lookup)
                     {
-                        let next = scan_class(context.source, self.pos, class, mask);
+                        let next =
+                            scan_class(context.scan_window(self.pos, 1), self.pos, class, mask);
+                        if !context.output.charge(self.pos, next - self.pos) {
+                            return Err(ParseFailure::rejected(self.pos));
+                        }
                         if let Some(reads) = &mut context.reads {
                             reads.through(next + 1);
                         }
@@ -1720,6 +1804,9 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
             };
             self.resume(context, next)?;
         }
+        if context.output.stopped() {
+            return Err(ParseFailure::rejected(self.pos));
+        }
         debug_assert_eq!(self.depth, context.checkpoints.len());
         Ok(ExpressionMatch {
             branch: self.branch,
@@ -1788,6 +1875,9 @@ fn match_terminal<'g, 's, O: Output<'g, 's>>(
             } else {
                 context.skip_trivia(position)
             };
+            if !context.output.charge(start, value.len()) {
+                return Err(ParseFailure::rejected(start));
+            }
             let rest = &context.source[start..];
             let end = start + value.len();
             let matched = if matches!(terminal, Terminal::Caseless(_)) {
@@ -1811,9 +1901,11 @@ fn match_terminal<'g, 's, O: Output<'g, 's>>(
                     raw,
                 ));
             }
-            context
-                .arena
-                .push_leaf(SyntaxKind::Literal { value }, start, end);
+            if O::TREE {
+                context
+                    .arena
+                    .push_leaf(SyntaxKind::Literal { value }, start, end);
+            }
             Ok(ExpressionMatch::at(end))
         }
         Terminal::Class(value) => {
@@ -1831,14 +1923,16 @@ fn match_terminal<'g, 's, O: Output<'g, 's>>(
                 ));
             };
             let end = start + ch.len_utf8();
-            context
-                .arena
-                .push_leaf(SyntaxKind::CharacterClass { value }, start, end);
+            if O::TREE {
+                context
+                    .arena
+                    .push_leaf(SyntaxKind::CharacterClass { value }, start, end);
+            }
             Ok(ExpressionMatch::at(end))
         }
         Terminal::Until(value) => {
             let start = position;
-            let delimiter = context.source[start..]
+            let delimiter = context.scan_window(start, value.len().saturating_add(1))[start..]
                 .match_indices(value)
                 .find_map(|(index, _)| {
                     let end = start + index + value.len();
@@ -1850,11 +1944,16 @@ fn match_terminal<'g, 's, O: Output<'g, 's>>(
                 }));
             }
             let relative_end = delimiter.unwrap_or(context.source.len());
-            context.arena.push_leaf(
-                SyntaxKind::OpaqueRegion { delimiter: value },
-                start,
-                relative_end,
-            );
+            if !context.output.charge(start, relative_end - start) {
+                return Err(ParseFailure::rejected(start));
+            }
+            if O::TREE {
+                context.arena.push_leaf(
+                    SyntaxKind::OpaqueRegion { delimiter: value },
+                    start,
+                    relative_end,
+                );
+            }
             Ok(ExpressionMatch::at(relative_end))
         }
     }
@@ -1904,11 +2003,12 @@ fn enter_application<'p, 'g, 's, O: Output<'g, 's>>(
         caller_frame: caller.bindings.map(|index| context.bindings[index].id),
         in_trivia: context.in_trivia(),
     };
-    if let Some((slot, result)) =
-        context
-            .memo
-            .applications
-            .get(position, &key, &mut context.metrics.memo_probes)
+    if O::TREE
+        && let Some((slot, result)) =
+            context
+                .memo
+                .applications
+                .get(position, &key, &mut context.metrics.memo_probes)
     {
         context.metrics.memo_hits = context.metrics.memo_hits.saturating_add(1);
         if let Some(reads) = &mut context.reads {
@@ -1928,11 +2028,12 @@ fn enter_application<'p, 'g, 's, O: Output<'g, 's>>(
     } else {
         context.skip_trivia(position)
     };
+    if context.output.stopped() {
+        return Err(ParseFailure::rejected(position));
+    }
     context.lookahead_depth += usize::from(raw);
-    let outer_token = core::mem::replace(
-        &mut context.arena.in_token,
-        target.shape == RuleShape::Token,
-    );
+    let opaque = target.shape == RuleShape::Token || (!O::TREE && context.arena.in_token);
+    let outer_token = core::mem::replace(&mut context.arena.in_token, opaque);
     let index = context.bindings.len();
     context.bindings.push(CallFrame {
         id: context.next_frame_id,
@@ -1990,7 +2091,13 @@ fn finish_application<'g, 's, O: Output<'g, 's>>(
             Err(context.expected_at_source(start, ExpectedFragment::Rule(rule), raw))
         }
         Ok(matched) => {
-            if matched.alternative_name.is_some()
+            if !O::TREE {
+                if !context.in_trivia() && !outer_token {
+                    context
+                        .output
+                        .reduce_rule(&resolved, children_from, start, &matched);
+                }
+            } else if matched.alternative_name.is_some()
                 || resolved.branch(matched.branch).1
                 || matches!(target.shape, RuleShape::Token | RuleShape::Collapse)
             {
@@ -2008,6 +2115,9 @@ fn finish_application<'g, 's, O: Output<'g, 's>>(
             Err(failure)
         }
     };
+    if !O::TREE {
+        return result;
+    }
     let memoized = match &result {
         Ok(end) => Ok(ApplyMatch {
             end: *end,
