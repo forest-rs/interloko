@@ -1,5 +1,13 @@
 grammar editing extends smalltalk
 
+// Keep a complete parenthesized expression whenever possible. If a
+// statement or its enclosing list ends first, mark the absent delimiter.
+// The opening parenthesis and expression always consume input. Lookahead
+// leaves the period or closing bracket for the enclosing rule.
+rule primary := super.primary | `(` expression missing-paren
+rule missing-paren @recover=close-paren = &(`.` | `}` | stop)
+rule close-paren = `)`
+
 // Methods and blocks share this list. Try a complete statement before
 // recovery, and leave an expression without a final period for the tail.
 rule statements := (terminated | damaged)* (return &stop | damaged-return | expression)?
@@ -12,7 +20,9 @@ rule damaged-return @recover=return = `^` junk* `.`? &stop
 
 // Retry the whole statement for diagnostics. Just parsing "x + ." as
 // an expression would accept the prefix "x" and miss the absent operand.
-rule damaged @recover=terminated = !`^` junk+ `.`
+// A valid final expression can itself contain periods inside blocks.
+// Recognize the whole tail before trying to skip to the next period.
+rule damaged @recover=terminated = !`^` !(expression stop) junk+ `.`
 
 // Consume 'a.b', $. and 3.14 as single tokens. The inherited trivia rule
 // skips comments. A bare period ends recovery and ] or } belongs outside.
@@ -21,5 +31,5 @@ rule junk = string | character | number | [^.'"$\]}\s]
 // An array has no return statement. Recover the individual element so
 // the rest of the array and its enclosing message send remain available.
 rule dynamic-array := `{` (terminated | damaged-element)* expression? `}`
-rule damaged-element @recover=terminated = junk+ `.`
+rule damaged-element @recover=terminated = !(expression `}`) junk+ `.`
 end

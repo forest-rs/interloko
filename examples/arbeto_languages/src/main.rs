@@ -62,15 +62,20 @@ fn run() -> Result<(), String> {
                 || n.is_rule("keyword")
                 || n.is_rule("triple-statement")
                 || n.is_rule("return")
-                || n.element().kind == arbeto::SyntaxKind::RecoveryError
+                || n.element().kind.role() == arbeto::SyntaxRole::RecoveryError
         }) {
-            println!(
-                "{}..{} {} {:?}",
-                node.span().start,
-                node.span().end,
-                node.name().unwrap_or("error"),
-                node.text()
-            );
+            let span = node.span();
+            if let arbeto::SyntaxKind::Missing { rule } = node.element().kind {
+                println!("{}..{} missing {rule}", span.start, span.end);
+            } else {
+                println!(
+                    "{}..{} {} {:?}",
+                    span.start,
+                    span.end,
+                    node.name().unwrap_or("error"),
+                    node.text()
+                );
+            }
         }
         if !report.errors.is_empty() {
             return Err(report

@@ -31,6 +31,8 @@ fn fetch(package: &str, class: &str) -> String {
 fn pharo_methods_keep_file_coordinates() {
     let grammar = crate::compile(GRAMMAR, &[TONEL]);
     let mut parser = grammar.parser();
+    let editing = crate::compile(GRAMMAR, &[TONEL, super::EDITING]);
+    let mut editor = editing.parser();
     let mut nodes = 0;
     let mut parts = 0;
     let mut messages = 0;
@@ -63,6 +65,21 @@ fn pharo_methods_keep_file_coordinates() {
             let syntax = parser
                 .parse("in-file", input, start)
                 .unwrap_or_else(|error| panic!("{class} at {start}: {error:?}"));
+            // A recovery alternative must never displace a valid method.
+            let recovered = editor.parse_recovering("in-file", input, start);
+            assert!(
+                recovered.errors.is_empty(),
+                "{class} at {start}: {:?}",
+                recovered.errors
+            );
+            assert_eq!(
+                recovered
+                    .root()
+                    .leaves()
+                    .map(|n| n.text())
+                    .collect::<String>(),
+                input
+            );
             let method = Method::lower(&grammar, syntax).unwrap();
             let tree = method.syntax.root();
             assert_eq!(tree.span(), Span::new(start, end));

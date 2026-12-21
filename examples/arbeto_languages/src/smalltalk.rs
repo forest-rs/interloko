@@ -10,6 +10,7 @@ use ast::Method;
 pub const SAMPLE: &str = include_str!("../select.st");
 pub const DAMAGED: &str = include_str!("../recover.st");
 const GRAMMAR: &str = include_str!("../smalltalk.arbeto");
+const EDITING: &str = include_str!("../smalltalk-recover.arbeto");
 
 fn method<'s>(grammar: &Grammar<'static>, source: &'s str) -> Result<Method<'s>, String> {
     let tree = grammar
@@ -261,8 +262,65 @@ fn rename_requires_a_valid_matching_selector_with_the_same_shape() {
 }
 
 pub fn recover(source: &str) -> Parse<'static, '_> {
-    let g = super::compile(GRAMMAR, &[include_str!("../smalltalk-recover.arbeto")]);
+    let g = super::compile(GRAMMAR, &[EDITING]);
     g.parser().parse_recovering("method", source, 0)
+}
+
+#[test]
+fn a_period_inside_a_nested_block_does_not_end_the_outer_expression() {
+    for text in [
+        "example ^[self ready ifTrue: [self first. self last]]",
+        "example ^{self ready ifTrue: [self first. self last]}",
+    ] {
+        let parsed = recover(text);
+        assert!(parsed.errors.is_empty(), "{text}: {:?}", parsed.errors);
+        assert_eq!(
+            parsed.root().find_rule("return").unwrap().text(),
+            text.strip_prefix("example ").unwrap()
+        );
+    }
+}
+
+#[test]
+fn missing_parentheses_keep_statement_and_block_boundaries() {
+    let text = "example\n self log: (x size. [ (x first ]. self flush. ^(x last";
+    assert!(
+        super::compile(GRAMMAR, &[])
+            .parser()
+            .parse("method", text, 0)
+            .is_err()
+    );
+    let parsed = recover(text);
+    let root = parsed.root();
+    let expected = [text.find('.').unwrap(), text.find(']').unwrap(), text.len()];
+    let holes = root
+        .leaves()
+        .filter(|n| {
+            matches!(
+                n.element().kind,
+                arbeto::SyntaxKind::Missing {
+                    rule: "close-paren"
+                }
+            )
+        })
+        .map(|node| node.span())
+        .collect::<Vec<_>>();
+    assert_eq!(holes, expected.map(|pos| arbeto::Span::new(pos, pos)));
+    assert_eq!(parsed.errors.len(), holes.len());
+    for (error, hole) in parsed.errors.iter().zip(holes) {
+        assert_eq!(error.span, hole);
+        assert!(error.expected.contains(&ExpectedFragment::Literal(")")));
+    }
+    assert_eq!(
+        root.leaves().map(|node| node.text()).collect::<String>(),
+        text
+    );
+    assert!(
+        root.walk()
+            .any(|n| n.is_rule("unary-send") && n.text() == "flush")
+    );
+    assert_eq!(root.find_rule("return").unwrap().text(), "^(x last");
+    assert!(recover("example ^(x first)").errors.is_empty());
 }
 
 #[test]

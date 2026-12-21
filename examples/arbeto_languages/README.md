@@ -112,6 +112,17 @@ one in the method body, one inside a block and one inside a dynamic array.
 The `price` and `flush` sends and the final return remain visible. Supply
 a file or `-` to inspect another method.
 
+The editing grammar can also report absent closing parentheses. Try
+
+```sh
+printf 'example\n self log: (x size. [ (x first ]. self flush. ^(x last' |
+    cargo run -q -p arbeto_languages -- smalltalk --recover -
+```
+
+Look for three `missing close-paren` entries, just before the period,
+at the closing bracket and at end of input. Each marks an insertion
+point. The original punctuation and the `flush` send remain in the tree.
+
 These examples intentionally exit with diagnostics. Each editing layer
 uses the language's own rules for quoted text and other tokens that may
 contain a period. The report keeps byte spans for the damaged statement
