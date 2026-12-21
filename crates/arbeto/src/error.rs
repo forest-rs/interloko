@@ -195,15 +195,35 @@ impl fmt::Display for GrammarSourceDiagnosticCode {
 /// Each diagnostic carries the span of the offending grammar-source line and a
 /// stable [`GrammarSourceDiagnosticCode`]. Use the accessors rather than the
 /// fields so the in-memory layout can evolve later.
+///
+/// Diagnostics now borrow the referenced name from grammar source. Use
+/// `GrammarSourceDiagnostic<'g>` when storing a diagnostic alongside its source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct GrammarSourceDiagnostic {
+pub struct GrammarSourceDiagnostic<'g> {
     span: Span,
     code: GrammarSourceDiagnosticCode,
+    reference: Option<&'g str>,
 }
 
-impl GrammarSourceDiagnostic {
+impl<'g> GrammarSourceDiagnostic<'g> {
     pub(crate) const fn new(span: Span, code: GrammarSourceDiagnosticCode) -> Self {
-        Self { span, code }
+        Self {
+            span,
+            code,
+            reference: None,
+        }
+    }
+
+    pub(crate) const fn with_reference(mut self, name: &'g str) -> Self {
+        self.reference = Some(name);
+        self
+    }
+
+    /// Returns the called rule name when resolution or call arity failed.
+    /// A `super` reference reports the name without the `super.` prefix.
+    #[must_use]
+    pub const fn reference(&self) -> Option<&'g str> {
+        self.reference
     }
 
     /// Returns the grammar-source span this diagnostic refers to.
@@ -225,7 +245,7 @@ impl GrammarSourceDiagnostic {
     }
 }
 
-impl fmt::Display for GrammarSourceDiagnostic {
+impl fmt::Display for GrammarSourceDiagnostic<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
@@ -234,7 +254,11 @@ impl fmt::Display for GrammarSourceDiagnostic {
             self.span.start,
             self.span.end,
             self.code.message(),
-        )
+        )?;
+        if let Some(name) = self.reference {
+            write!(formatter, " (`{name}`)")?;
+        }
+        Ok(())
     }
 }
 
@@ -271,7 +295,7 @@ pub enum GrammarError<'g> {
         /// Declared name, or `None` for a headerless grammar.
         grammar: Option<&'g str>,
         /// Structural diagnostics reported for that grammar.
-        diagnostics: Vec<GrammarSourceDiagnostic>,
+        diagnostics: Vec<GrammarSourceDiagnostic<'g>>,
     },
     /// The requested target grammar name was not found in the stack.
     UnknownGrammar {
