@@ -244,13 +244,20 @@ impl<'g, 's> Reader<'g, 's> {
         Ok(programs)
     }
 
-    fn program(&mut self, rule: &'static str) -> Result<Verb<'s>, String> {
+    // Keep the terminator in the region. The verb's final predicate
+    // inspects it before the enclosing program consumes it.
+    fn program_span(&mut self, rule: &str) -> Result<Span, String> {
         let start = self.pos;
         if rule == "program" {
             self.line()?;
         }
         while self.line()? != "." {}
-        let v = Verb::parse_region(&mut self.parser, rule, &self.file[start..self.pos], start)
+        Ok(Span::new(start, self.pos))
+    }
+
+    fn program(&mut self, rule: &'static str) -> Result<Verb<'s>, String> {
+        let Span { start, end } = self.program_span(rule)?;
+        let v = Verb::parse_region(&mut self.parser, rule, &self.file[start..end], start)
             .map_err(|err| format!("{rule} at byte {start}: {err}"))?;
         self.push(start, rule, Value::Record);
         Ok(v)
@@ -466,6 +473,58 @@ mod tests {
             );
         }
         assert_eq!(addresses, ["#0:0", "#0:1"]);
+    }
+
+    #[test]
+    fn reframe_programs_before_reusing_verb_syntax() {
+        let grammar = compose([
+            include_str!("../verb.arbeto"),
+            include_str!("../values.arbeto"),
+            include_str!("../textdump.arbeto"),
+        ]);
+        let mut doc = arbeto::Document::new(grammar.parser(), "program");
+        // Start at the counted program section, after the object records.
+        // Reading exactly two programs must also reach the next section.
+        let frames = |file: &str| -> Result<_, String> {
+            let mut reader = Reader::new(file, &grammar);
+            let first = reader.program_span("program")?;
+            let second = reader.program_span("program")?;
+            if reader.line()? != "0 clocks" {
+                return Err("program count disagrees with framing".into());
+            }
+            Ok([first, second])
+        };
+        let snapshot = |body: &str| {
+            format!("#0:0\n{body}\n.\n#0:1\nreturn (;\n.\n0 clocks\n").replace('\n', "\r\n")
+        };
+        for (body, count) in [
+            ("return foo;", 2),
+            ("/* π */ return foo();", 1),
+            ("return foo(;", 1),
+            ("return foo;", 1),
+        ] {
+            let file = snapshot(body);
+            let spans = frames(&file).unwrap();
+            let update = doc.update(doc.revision(), &file, &spans).unwrap();
+            assert_eq!(update.parsed, 0..count);
+            for (region, span) in doc.regions().iter().zip(spans) {
+                let text = &file[span.start..span.end];
+                let fresh = grammar.parser().inspect("program", text, span.start);
+                assert_eq!(region.root(), fresh.root());
+                assert_eq!(region.errors, fresh.errors);
+                assert_eq!(
+                    region.root().leaves().map(|n| n.text()).collect::<String>(),
+                    text
+                );
+            }
+            assert_eq!(doc.regions()[0].errors.is_empty(), body != "return foo(;");
+            assert!(!doc.regions()[1].errors.is_empty());
+        }
+        // An inserted terminator invalidates the host framing. Keep the
+        // last accepted revision until the record count is consistent.
+        let broken = snapshot("return foo;\n.\n#0:2");
+        assert!(frames(&broken).is_err());
+        assert_eq!(doc.revision(), 4);
     }
 
     #[test]
