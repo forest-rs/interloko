@@ -2,14 +2,12 @@
 #[path = "../../examples/arbeto_moo/src/ast.rs"]
 mod ast;
 mod fixture;
+mod measure;
 
 use arbeto::{Grammar, Parser};
+use measure::measure_batch;
 use moor_compiler::{CompileOptions, parse_program_frontend, parse_to_cst};
 use std::hint::black_box;
-
-#[cfg(feature = "stats_alloc")]
-#[global_allocator]
-static ALLOC: &stats_alloc::StatsAlloc<std::alloc::System> = &stats_alloc::INSTRUMENTED_SYSTEM;
 
 fn measure(name: &str, corpus: &[&str], parse: impl Fn(&str)) {
     measure_batch(name, || {
@@ -17,34 +15,6 @@ fn measure(name: &str, corpus: &[&str], parse: impl Fn(&str)) {
             parse(black_box(source));
         }
     });
-}
-
-fn measure_batch(name: &str, run: impl Fn()) {
-    run();
-    #[cfg(feature = "stats_alloc")]
-    {
-        let region = stats_alloc::Region::new(ALLOC);
-        run();
-        let delta = region.change();
-        println!(
-            "{name}: {} alloc, {} realloc, {} bytes",
-            delta.allocations, delta.reallocations, delta.bytes_allocated
-        );
-    }
-    #[cfg(not(feature = "stats_alloc"))]
-    {
-        let mut samples = [0.; 7];
-        for ms in &mut samples {
-            let start = std::time::Instant::now();
-            run();
-            *ms = start.elapsed().as_secs_f64() * 1000.;
-        }
-        samples.sort_by(f64::total_cmp);
-        println!(
-            "{name}: {:.2} ms median ({:.2}..{:.2})",
-            samples[3], samples[0], samples[6]
-        );
-    }
 }
 
 // Both modes pay for initial growth and destruction on every measured pass.
