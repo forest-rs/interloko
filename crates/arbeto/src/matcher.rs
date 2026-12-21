@@ -75,16 +75,24 @@ type NodeId = usize;
 
 /// One candidate match. Only nodes in the winning derivation are emitted.
 struct MatchNode<'g> {
-    /// Inline groups with multiple children share a run of links on memo hits.
-    inline: bool,
-    origin: Option<AlternativeId>,
-    alternative_name: Option<&'g str>,
-    kind: SyntaxKind<'g>,
+    decision: Decision<'g>,
     /// Region-relative matched byte range.
     start: usize,
     end: usize,
     /// This node's children as a run of [`MatchArena::links`].
     children: Range<usize>,
+}
+
+/// Keep only the winning branch ID and its label for named matches.
+/// The declaration already holds the name. Recover it when emitting
+/// syntax, after abandoned alternatives are out of the picture.
+#[derive(Clone, Copy)]
+enum Decision<'g> {
+    Rule(AlternativeId, Option<&'g str>),
+    Token(AlternativeId, Option<&'g str>),
+    /// A memoizable group whose children are spliced into the parent.
+    Inline,
+    Leaf(SyntaxKind<'g>),
 }
 
 /// Reference from a parent to a child node, carrying the `name:expr`
@@ -142,7 +150,7 @@ impl<'g> MatchArena<'g> {
         if self.in_token {
             return;
         }
-        let node = self.record(kind, start, end, 0..0, None, None);
+        let node = self.record(Decision::Leaf(kind), start, end, 0..0);
         self.push_child(node);
     }
 
@@ -157,7 +165,7 @@ impl<'g> MatchArena<'g> {
     }
 
     fn push_bound_child(&mut self, node: NodeId, binding: Option<&'g str>) {
-        if self.nodes[node].inline {
+        if matches!(self.nodes[node].decision, Decision::Inline) {
             let from = self.pending.len();
             self.push_stored_links(self.nodes[node].children.clone());
             if let Some(name) = binding {
@@ -184,19 +192,10 @@ impl<'g> MatchArena<'g> {
             branch,
             ..
         } = matched;
-        let rule = target.rule;
         let (origin, needs_node) = target.branch(branch);
-        let name = rule.name;
         if shape == RuleShape::Token {
             self.pending.truncate(from);
-            return self.record(
-                SyntaxKind::Token { name },
-                start,
-                end,
-                0..0,
-                alternative_name,
-                Some(origin),
-            );
+            return self.record(Decision::Token(origin, alternative_name), start, end, 0..0);
         }
         let elide = shape != RuleShape::Node && alternative_name.is_none() && !needs_node;
         if elide
@@ -210,16 +209,12 @@ impl<'g> MatchArena<'g> {
         }
         let children = self.store_links(from);
         self.pending.truncate(from);
-        let node = self.record(
-            SyntaxKind::Rule { name },
-            start,
-            end,
-            children,
-            alternative_name,
-            Some(origin),
-        );
-        self.nodes[node].inline = elide && shape == RuleShape::Inline;
-        node
+        let decision = if elide && shape == RuleShape::Inline {
+            Decision::Inline
+        } else {
+            Decision::Rule(origin, alternative_name)
+        };
+        self.record(decision, start, end, children)
     }
 
     /// Pushes a stored run of [`Self::links`] back as pending children.
@@ -236,19 +231,14 @@ impl<'g> MatchArena<'g> {
 
     fn record(
         &mut self,
-        kind: SyntaxKind<'g>,
+        decision: Decision<'g>,
         start: usize,
         end: usize,
         children: Range<usize>,
-        alternative_name: Option<&'g str>,
-        origin: Option<AlternativeId>,
     ) -> NodeId {
         let id = self.nodes.len();
         self.nodes.push(MatchNode {
-            inline: false,
-            origin,
-            alternative_name,
-            kind,
+            decision,
             start,
             end,
             children,
@@ -1384,7 +1374,7 @@ impl<'p, 'g> RuleFrame<'p, 'g> {
                 && context.trivia_depth == 0
                 && reads.inside_call()
                 && let Ok(Hit::Node(node)) = result
-                && !context.arena.nodes[node].inline
+                && !matches!(context.arena.nodes[node].decision, Decision::Inline)
                 && context.arena.nodes[node].end > self.start
                 && context.arena.nodes[node].start == self.start
             {

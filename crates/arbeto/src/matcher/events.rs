@@ -1,6 +1,6 @@
 //! Emit only the winning derivation. The consumer owns the output format.
 
-use super::{ChildLink, Hit, MemoKey, NodeId, ParseContext, RuleMatch, match_region};
+use super::{ChildLink, Decision, Hit, MemoKey, NodeId, ParseContext, RuleMatch, match_region};
 use crate::{AlternativeId, ParseError, ParseMetrics, Span, SyntaxKind, TriviaPolicy};
 
 /// Where to resume after emitting a child. A long left-associative chain
@@ -138,12 +138,29 @@ impl<'g, 's> ParseContext<'_, '_, 'g, 's> {
                 self.source_offset + node.start,
                 self.source_offset + node.end,
             );
+            let (kind, origin, alternative_name) = match node.decision {
+                Decision::Rule(id, label) | Decision::Token(id, label) => {
+                    let name = self
+                        .root_lookup
+                        .declaration(id.declaration)
+                        .expect("matched declaration")
+                        .name;
+                    let kind = if matches!(node.decision, Decision::Rule(..)) {
+                        SyntaxKind::Rule { name }
+                    } else {
+                        SyntaxKind::Token { name }
+                    };
+                    (kind, Some(id), label)
+                }
+                Decision::Leaf(kind) => (kind, None, None),
+                Decision::Inline => unreachable!("inline children are spliced into their parent"),
+            };
             let element = SyntaxElement {
-                kind: node.kind,
+                kind,
                 span,
                 text: &self.source[node.start..node.end],
-                alternative_name: node.alternative_name,
-                origin: node.origin,
+                alternative_name,
+                origin,
                 binding_name: link.binding,
             };
             self.trivia_between(cursor, span.start, |t| emit.event(SyntaxEvent::Token(t)));
@@ -219,7 +236,10 @@ impl<'g, 's> ParseContext<'_, '_, 'g, 's> {
                         unreachable!("matched trivia")
                     };
                     let node = &self.arena.nodes[id];
-                    (node.end, Some(name), node.alternative_name, node.origin)
+                    let Decision::Token(id, label) = node.decision else {
+                        unreachable!("custom trivia matches as a token");
+                    };
+                    (node.end, Some(name), label, Some(id))
                 }
                 TriviaPolicy::None => unreachable!("trivia disabled"),
             };
