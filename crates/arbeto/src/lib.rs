@@ -4,6 +4,7 @@
 extern crate alloc;
 
 mod class;
+mod document;
 mod error;
 mod expr;
 mod grammar;
@@ -13,6 +14,7 @@ mod source;
 mod tests;
 mod tree;
 
+pub use document::{Document, DocumentChange, DocumentError, Region};
 pub use error::{
     ExpectedFragment, GrammarError, GrammarSourceDiagnostic, GrammarSourceDiagnosticCode,
     ParseError,
