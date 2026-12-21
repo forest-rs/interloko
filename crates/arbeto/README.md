@@ -310,14 +310,24 @@ start or finish events.
 
 ### Rule annotations
 
-The same rule-header position also accepts inert annotations. Annotations are
-preserved on [`SourceAuthoredRule`] for callers and tools, but the grammar
-kernel does not interpret them while matching.
+Write annotations before a rule, in its header, or both. Blank lines and
+comments may intervene. The rule keeps annotations in source order. Their
+meaning belongs to the consumer. An annotated branch retains its syntax
+node so that consumers can find the declaration.
 
-```text
-grammar records
-rule record-field @role=record-field @recovery-sync = name `:` type-name
-end
+```rust
+use arbeto::Grammar;
+
+let grammar = Grammar::compile("
+    grammar records
+    @role=record-field
+    rule field @recovery-sync = name `:` name
+    rule name = [a-z]+
+    end
+").unwrap();
+let field = grammar.rule("field").unwrap();
+assert_eq!(field.annotation_value("role"), Some("record-field"));
+assert!(field.annotation("recovery-sync").is_some());
 ```
 
 Supported expression forms include:

@@ -82,8 +82,10 @@ pub struct ParseError<'g> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum GrammarSourceDiagnosticCode {
-    /// A non-empty line did not begin with `rule `, `grammar`, `end`, or `//`.
+    /// A non-empty line did not begin with `rule `, `grammar`, `@`, `end`, or `//`.
     MissingRuleKeyword,
+    /// A block of annotations has no following rule.
+    MissingAnnotatedRule,
     /// A grammar header is malformed, repeated or follows a rule.
     InvalidHeader,
     /// A `rule` line had no `=` separating the name from the body.
@@ -128,6 +130,7 @@ impl GrammarSourceDiagnosticCode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::MissingRuleKeyword => "missing-rule-keyword",
+            Self::MissingAnnotatedRule => "missing-annotated-rule",
             Self::InvalidHeader => "invalid-header",
             Self::MissingEquals => "missing-equals",
             Self::EmptyName => "empty-name",
@@ -156,7 +159,10 @@ impl GrammarSourceDiagnosticCode {
             Self::InvalidHeader => {
                 "expected one leading `grammar NAME` or `grammar NAME extends PARENT`"
             }
-            Self::MissingRuleKeyword => "line must begin with `rule`, `grammar`, `end`, or `//`",
+            Self::MissingRuleKeyword => {
+                "line must begin with `rule`, `grammar`, `@`, `end`, or `//`"
+            }
+            Self::MissingAnnotatedRule => "expected a rule after these annotations",
             Self::MissingEquals => "rule is missing `=`, `:=`, `+=`, or `-=` between name and body",
             Self::EmptyName => "rule name must not be empty",
             Self::EmptyBody => "rule body must not be empty",
