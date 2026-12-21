@@ -868,14 +868,17 @@ fn interpret_rule_error_with<'g>(
     let raw = lookup
         .rule(rule_name)
         .is_some_and(|rule| matches!(rule.trivia, TriviaMode::Raw));
-    let position = source.floor_char_boundary(position);
+    // A diagnostic query cannot read before its start. Keep memo positions
+    // relative to that suffix so successive errors don't allocate a fresh
+    // table for every preceding byte. Only the reported span is absolute.
+    let start = source.floor_char_boundary(position);
+    let source_offset = source_offset + start;
     let mut storage = ParseStorage::new();
-    let mut context = storage.start(source, source_offset, entry);
+    let mut context = storage.start(&source[start..], source_offset, entry);
     context.farthest = Some(None);
-    let Err(failure) = interpret_rule(&mut context, lookup, rule_name, position, RuleUse::Root)
-    else {
+    let Err(failure) = interpret_rule(&mut context, lookup, rule_name, 0, RuleUse::Root) else {
         return context
-            .expected_at_source(position, ExpectedFragment::Rule(rule_name), raw)
+            .expected_at_source(0, ExpectedFragment::Rule(rule_name), raw)
             .into_error(source_offset);
     };
     // Where a repetition or option stopped is only where the rule gave up;
@@ -883,9 +886,7 @@ fn interpret_rule_error_with<'g>(
     let mut farthest = context.farthest.take().flatten();
     merge_failure(&mut farthest, failure);
     farthest
-        .unwrap_or_else(|| {
-            context.expected_at_source(position, ExpectedFragment::Rule(rule_name), raw)
-        })
+        .unwrap_or_else(|| context.expected_at_source(0, ExpectedFragment::Rule(rule_name), raw))
         .into_error(source_offset)
 }
 

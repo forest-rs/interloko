@@ -3107,6 +3107,23 @@ fn recovery_uses_local_helpers_and_entry_grammars_trivia() {
 }
 
 #[test]
+fn repeated_diagnostics_preserve_absolute_spans_after_multibyte_prefixes() {
+    let grammar = Grammar::compile(
+        "rule file = item*
+         rule item = `λ` `;`",
+    )
+    .unwrap();
+    let input = "λ;λ,λ;λ)λ;";
+    let report = grammar.parser().parse_repetition("file", input, 17);
+    assert_eq!(report.errors.len(), 2);
+    for (error, start) in report.errors.iter().zip([3, 9]) {
+        assert_eq!(error.span, Span::new(17 + start + 2, 17 + start + 3));
+        assert_eq!(error, &grammar.diagnose("item", input, start, 17));
+        assert!(error.expected.contains(&ExpectedFragment::Literal(";")));
+    }
+}
+
+#[test]
 fn error_positions_are_bounded_utf8_offsets() {
     let rules = test_rules("rule root = [0-9]");
     let grammar = Grammar::unchecked(rules.clone());
