@@ -152,3 +152,20 @@ old range with `region_for_edit` and slices the updated file for
 `replace_region`. Both include shifting later records. Neither includes
 building input snapshots. Check syntax, diagnostics, recovery and work
 counters on both paths before timing.
+
+## Collecting object references
+
+```sh
+LAMBDACORE_DB="$db/core.db" benchmarks/arbeto_moo/run.sh reduce
+```
+
+Compare `visit_lossless` and `reduce` with a fresh parser and one output
+vector per pass. Verify the ordered object spans before timing. The first
+pass covers the original verbs in concatenated coordinates. The second
+parses a single list of 100,000 object references using a rule added to
+the verb grammar. Its elements only need to match `object`.
+
+The `CollectInto` adapter truncates provisional output on backtracking. The event
+visitor receives the winning syntax after recognition. Both measurements
+include the returned vector's growth. The allocation rows report cumulative
+requests, including growth of parser scratch space.
