@@ -208,10 +208,33 @@ impl<'a, 'g> Parser<'a, 'g> {
         mut emit: impl FnMut(super::RuleRead),
     ) -> super::Parse<'g, 's> {
         let buffers = self.reads.get_or_insert_with(Default::default);
-        let mut trace = super::reads::Trace::new(source, source_offset, &mut emit, buffers);
+        let mut trace = super::reads::Trace::new(source, source_offset, Some(&mut emit), buffers);
         let mut context = self.storage.start(source, source_offset, self.grammar);
         context.reads = Some(&mut trace);
         super::syntax::parse(&mut context, root_rule, None)
+    }
+
+    pub(crate) fn inspect_edit<'s>(
+        &mut self,
+        root: &'g str,
+        source: &'s str,
+        offset: usize,
+        rule: crate::DeclarationId,
+        scratch: &mut super::SubtreeWork,
+        previous: Option<(&super::SyntaxTree<'g>, &super::SubtreeIndex)>,
+    ) -> (super::Parse<'g, 's>, super::SubtreeIndex) {
+        let buffers = self.reads.get_or_insert_with(Default::default);
+        let mut index = super::SubtreeIndex::default();
+        let parse = {
+            let mut edit = super::Edit::new(rule, scratch, previous, source, &mut index);
+            let mut trace = super::reads::Trace::new(source, offset, None, buffers);
+            let mut context = self.storage.start(source, offset, self.grammar);
+            context.reads = Some(&mut trace);
+            context.edit = Some(&mut edit);
+            super::syntax::parse(&mut context, root, None)
+        };
+        index.finish();
+        (parse, index)
     }
 
     /// Parse a top-level `item*` or `item+`, resuming at the next consuming

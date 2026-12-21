@@ -36,7 +36,7 @@ pub struct RuleRead {
 pub(super) struct Trace<'a, 's> {
     source: &'s str,
     offset: usize,
-    emit: &'a mut dyn FnMut(RuleRead),
+    emit: Option<&'a mut dyn FnMut(RuleRead)>,
     end: usize,
     pub(super) memo: &'a mut Buffers,
 }
@@ -55,7 +55,7 @@ impl<'a, 's> Trace<'a, 's> {
     pub(super) fn new(
         source: &'s str,
         offset: usize,
-        emit: &'a mut dyn FnMut(RuleRead),
+        emit: Option<&'a mut dyn FnMut(RuleRead)>,
         memo: &'a mut Buffers,
     ) -> Self {
         // A callback can unwind with unfinished evaluations on the stack.
@@ -93,20 +93,26 @@ impl<'a, 's> Trace<'a, 's> {
         declaration: DeclarationId,
         matched_end: Option<usize>,
         in_trivia: bool,
-    ) -> usize {
+    ) -> (usize, usize) {
         let (start, end) = self.pop();
         debug_assert!(matched_end.is_none_or(|matched| matched <= end));
-        (self.emit)(RuleRead {
-            declaration,
-            examined: Span::new(
-                self.offset + start,
-                self.offset + self.source.ceil_char_boundary(end),
-            ),
-            matched_end: matched_end.map(|pos| self.offset + pos),
-            read_eof: end > self.source.len(),
-            in_trivia,
-        });
-        end
+        if let Some(emit) = &mut self.emit {
+            emit(RuleRead {
+                declaration,
+                examined: Span::new(
+                    self.offset + start,
+                    self.offset + self.source.ceil_char_boundary(end),
+                ),
+                matched_end: matched_end.map(|pos| self.offset + pos),
+                read_eof: end > self.source.len(),
+                in_trivia,
+            });
+        }
+        (start, end)
+    }
+
+    pub(super) fn inside_call(&self) -> bool {
+        !self.memo.callers.is_empty()
     }
 
     pub(super) fn finish_trivia(&mut self, position: usize) {

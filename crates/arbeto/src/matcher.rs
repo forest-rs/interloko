@@ -12,6 +12,8 @@ mod syntax;
 pub use events::{SyntaxElement, SyntaxEvent};
 pub use parser::{Parser, RecoveryReport};
 pub use reads::RuleRead;
+use syntax::reuse::Edit;
+pub(crate) use syntax::reuse::{Index as SubtreeIndex, Scratch as SubtreeWork};
 pub use syntax::{Parse, SyntaxNode, SyntaxTree};
 
 use alloc::vec;
@@ -336,6 +338,7 @@ impl<'p, 'g> ParseStorage<'p, 'g> {
             next_frame_id: 0,
             metrics: ParseMetrics::default(),
             reads: None,
+            edit: None,
             collect_expected: true,
             farthest: None,
             lookahead_depth: 0,
@@ -363,6 +366,7 @@ struct ParseContext<'a, 'p, 'g, 's> {
     next_frame_id: usize,
     metrics: ParseMetrics,
     reads: Option<&'a mut reads::Trace<'a, 's>>,
+    edit: Option<&'a mut Edit<'a, 'g>>,
     // Region matching first tests the grammar without allocating expectations.
     // Recovery also defers them until a skipped region needs a diagnostic.
     collect_expected: bool,
@@ -834,9 +838,17 @@ fn match_prefix<'g>(
         .rule(root_rule)
         .is_some_and(|rule| matches!(rule.trivia, TriviaMode::Raw));
     context.collect_expected = false;
-    let result = interpret_rule(context, lookup, root_rule, 0, RuleUse::Root);
+    let mut result = interpret_rule(context, lookup, root_rule, 0, RuleUse::Root);
     // Region completion and diagnostic replay are outside the root call.
     context.reads = None;
+    // Breaking a same-position recursion cycle can depend on the active
+    // callers. Discard all candidates and retry without substitutions.
+    if context.edit.as_ref().is_some_and(|edit| edit.cyclic) {
+        context.edit = None;
+        context.metrics = context.finish_metrics();
+        context.clear_matches();
+        result = interpret_rule(context, lookup, root_rule, 0, RuleUse::Root);
+    }
     context.collect_expected = true;
     let root = result.ok()?;
     let end = context.node_end(root);
@@ -853,6 +865,7 @@ fn match_region<'g>(
     root_rule: &'g str,
 ) -> (Option<NodeId>, Option<ParseError<'g>>) {
     let Some((root, trailing)) = match_prefix(context, root_rule) else {
+        context.edit = None;
         // Replay only a failed root. Count both passes but retain only
         // the final memo table.
         context.metrics = context.finish_metrics();
@@ -1011,6 +1024,9 @@ fn enter_rule<'p, 'g>(
         }
         let result = match cached {
             RuleMatch::Active => {
+                if let Some(edit) = &mut context.edit {
+                    edit.cyclic = true;
+                }
                 return Err(context.expected_at_source(
                     position,
                     ExpectedFragment::Rule(name),
@@ -1060,6 +1076,19 @@ fn enter_rule<'p, 'g>(
         shape,
         outer_token,
     };
+    // The caller still decides whether to enter the rule, skips its leading
+    // trivia and supplies the binding. Only the body can be substituted.
+    if let Some(reads) = &mut context.reads
+        && let Some(edit) = &mut context.edit
+        && !in_trivia
+        && matches!(usage, RuleUse::Child)
+        && let Some((node, anchor, examined)) = edit.lookup(id, position, start, context.arena)
+    {
+        reads.through(examined);
+        return frame
+            .complete(context, Ok(node), Some(anchor))
+            .map(ControlFlow::Break);
+    }
     Ok(ControlFlow::Continue(frame))
 }
 
@@ -1103,7 +1132,7 @@ impl<'p, 'g> RuleFrame<'p, 'g> {
                 raw,
             ));
         };
-        ControlFlow::Break(self.complete(context, result))
+        ControlFlow::Break(self.complete(context, result, None))
     }
 
     fn check_text(
@@ -1131,14 +1160,26 @@ impl<'p, 'g> RuleFrame<'p, 'g> {
         &self,
         context: &mut ParseContext<'_, 'p, 'g, '_>,
         result: NodeResult<'g>,
+        reused: Option<usize>,
     ) -> NodeResult<'g> {
         let raw = self.target.rule.trivia == TriviaMode::Raw;
         context.arena.in_token = self.outer_token;
         context.lookahead_depth -= usize::from(raw);
         if let Some(reads) = &mut context.reads {
             let end = result.as_ref().ok().map(|&id| context.arena.nodes[id].end);
-            reads.memo.rules[self.slot] =
-                reads.finish(self.target.id, end, context.trivia_depth != 0);
+            let (position, examined) = reads.finish(self.target.id, end, context.trivia_depth != 0);
+            reads.memo.rules[self.slot] = examined;
+            if let Some(edit) = &mut context.edit
+                && edit.rule == self.target.id
+                && context.trivia_depth == 0
+                && reads.inside_call()
+                && let Ok(node) = result
+                && !context.arena.nodes[node].inline
+                && context.arena.nodes[node].end > self.start
+                && context.arena.nodes[node].start == self.start
+            {
+                edit.record(node, position, examined, reused);
+            }
         }
         context.memo.rules.entries[self.slot].value = match &result {
             Ok(node) => RuleMatch::Matched(*node),
@@ -1716,6 +1757,9 @@ fn enter_application<'p, 'g>(
             break;
         }
         if core::ptr::eq(frame.site, site) {
+            if let Some(edit) = &mut context.edit {
+                edit.cyclic = true;
+            }
             return Err(context.expected_at_source(position, ExpectedFragment::Rule(rule), raw));
         }
         ancestor = frame.caller.bindings;
@@ -1840,7 +1884,9 @@ fn finish_application<'g>(
         Err(failure) => Err(failure.clone()),
     };
     if let Some(reads) = &mut context.reads {
-        let end = reads.finish(resolved.id, result.as_ref().ok().copied(), key.in_trivia);
+        let end = reads
+            .finish(resolved.id, result.as_ref().ok().copied(), key.in_trivia)
+            .1;
         debug_assert_eq!(
             context.memo.applications.entries.len(),
             reads.memo.applications.len()
