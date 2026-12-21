@@ -62,6 +62,67 @@ impl Snapshot {
     }
 }
 
+// Only the old edit span, inserted length and new file come from the editor.
+fn apply_edit(
+    doc: &mut Document<'_, 'static>,
+    removed: Span,
+    inserted: usize,
+    file: &str,
+) -> DocumentChange {
+    let index = doc.region_for_edit(removed).unwrap();
+    let old = doc.regions()[index].root().span();
+    let end = old.end - (removed.end - removed.start) + inserted;
+    doc.replace_region(doc.revision(), index, &file[old.start..end])
+        .unwrap()
+}
+
+fn one_verb(grammar: &Grammar<'static>, verbs: &[(&str, &str)], original: &Snapshot) {
+    let middle = verbs.len() / 2;
+    let mut body = verbs[middle].1.to_owned();
+    let pos = body.find(';').unwrap();
+    let comment = "/*π*/ ";
+    body.insert_str(pos, comment);
+    let mut edited = verbs.to_vec();
+    edited[middle].1 = &body;
+    let changed = Snapshot::new(&edited, |_| {});
+    let start = original.spans[middle].start + pos;
+    let edits = [
+        (&changed, Span::new(start, start), comment.len()),
+        (original, Span::new(start, start + comment.len()), 0),
+    ];
+    let mut full = Document::with_subtrees(grammar.parser(), "verb", "statement").unwrap();
+    let mut indexed = Document::with_subtrees(grammar.parser(), "verb", "statement").unwrap();
+    original.apply(&mut full);
+    original.apply(&mut indexed);
+    for (new, removed, inserted) in edits {
+        assert_eq!(
+            new.apply(&mut full),
+            apply_edit(&mut indexed, removed, inserted, &new.file)
+        );
+        assert_eq!(full.regions().len(), indexed.regions().len());
+        for (a, b) in full.regions().iter().zip(indexed.regions()) {
+            assert!(a.root() == b.root());
+            assert_eq!(a.errors, b.errors);
+            assert_eq!(a.recovery, b.recovery);
+            assert_eq!(a.metrics, b.metrics);
+        }
+    }
+    measure_batch("one verb by snapshot (1000 pairs)", || {
+        for _ in 0..1000 {
+            for (new, _, _) in edits {
+                black_box(new.apply(&mut full));
+            }
+        }
+    });
+    measure_batch("one verb by byte range (1000 pairs)", || {
+        for _ in 0..1000 {
+            for (new, removed, inserted) in edits {
+                black_box(apply_edit(&mut indexed, removed, inserted, &new.file));
+            }
+        }
+    });
+}
+
 fn main() {
     let file = std::fs::read_to_string(std::env::args().nth(1).unwrap()).unwrap();
     let verbs = fixture::verbs(&file);
@@ -119,7 +180,11 @@ fn main() {
             };
             let mut doc = load();
             let initial = live();
-            for _ in 0..4 {
+            let before = region.change();
+            changed.apply(&mut doc);
+            original.apply(&mut doc);
+            let first = region.change() - before;
+            for _ in 1..4 {
                 changed.apply(&mut doc);
                 original.apply(&mut doc);
             }
@@ -128,6 +193,10 @@ fn main() {
             let compact = live();
             drop(doc);
             assert_eq!(live(), 0);
+            println!(
+                "{label} first pair: {} alloc, {} realloc, {} bytes",
+                first.allocations, first.reallocations, first.bytes_allocated
+            );
             println!(
                 "{label} retained bytes: {initial} loaded, {after} after four pairs, {compact} compacted"
             );
@@ -138,4 +207,5 @@ fn main() {
             black_box(original.apply(&mut doc));
         });
     }
+    one_verb(&grammar, &verbs, &original);
 }

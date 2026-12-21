@@ -130,7 +130,10 @@ in the second half of the verb, or appends it if there is none. Undo
 restores the exact input. Both modes build a complete flat tree per verb.
 
 The load rows construct and drop a document. The edit rows start with a
-populated document and include both updates. The instrumented build also
+populated document and include both updates. Compare the first pair's
+allocation counts with the warmed pair. Repeated edits can reuse spare
+capacity in the syntax tree, source, index and scratch buffers. An edit
+that outgrows a buffer can allocate again. The instrumented build also
 reports live requested bytes after loading, after four edit pairs, and
 after `Document::compact`. These snapshots exclude the grammar and input
 files. They do not measure peak usage.
@@ -141,3 +144,11 @@ each verb, restore it, prepend a statement and undo that change. A failed
 root can skip matching work before diagnostic replay but has no winning
 subtrees to copy. The reported subtree count includes only those copied
 into the result.
+
+The last two rows time **1,000 edit-and-undo pairs** on the middle verb
+(`#46:4`). Insert a comment before its first semicolon, then remove it.
+The snapshot path receives all spans. The byte-range path looks up the
+old range with `region_for_edit` and slices the updated file for
+`replace_region`. Both include shifting later records. Neither includes
+building input snapshots. Check syntax, diagnostics, recovery and work
+counters on both paths before timing.
