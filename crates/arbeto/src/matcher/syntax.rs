@@ -4,7 +4,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::{ParseContext, SyntaxElement, SyntaxEvent, events, match_region};
+use super::{ParseContext, RecoveryReport, SyntaxElement, SyntaxEvent, events, match_region};
 use crate::tree::Selector;
 use crate::{Grammar, GrammarAction, ParseError, ParseMetrics, Span, SyntaxKind};
 
@@ -35,6 +35,8 @@ pub struct Parse<'g, 's> {
     pub errors: Vec<ParseError<'g>>,
     /// Work performed while matching and restoring trivia, excluding diagnostic queries.
     pub metrics: ParseMetrics,
+    /// Extra parser invocations, exhaustion and editing-layer validation.
+    pub recovery: RecoveryReport<'g>,
 }
 
 /// A syntax index and its source, retained independently of the input buffer.
@@ -313,17 +315,38 @@ impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
 pub(super) fn parse<'g, 's>(
     context: &mut ParseContext<'_, '_, 'g, 's>,
     rule: &'g str,
-    editing: Option<&Grammar<'g>>,
+    editing: Option<usize>,
 ) -> Parse<'g, 's> {
+    let mut recovery = RecoveryReport::new(editing.unwrap_or(usize::MAX));
     let (root, error) = match_region(context, rule);
+    let (builder, errors) = render(context, root, error, editing.map(|_| &mut recovery));
+    builder.finish(context, errors, recovery)
+}
+
+// A temporary layer uses the same counters and allowance as the primary
+// parse, even if the repair is subsequently discarded.
+fn render<'g, 's>(
+    context: &mut ParseContext<'_, '_, 'g, 's>,
+    root: Option<super::NodeId>,
+    error: Option<ParseError<'g>>,
+    mut editing: Option<&mut RecoveryReport<'g>>,
+) -> (Builder<'g>, Vec<ParseError<'g>>) {
+    let grammar = context.root_lookup;
     let mut builder = Builder::new(context, root);
     let mut errors = Vec::new();
     let recover = |element: SyntaxElement<'g, 's>| {
-        let grammar = editing?;
+        let recovery = editing.as_deref_mut()?;
         let rule = grammar
             .declaration(element.origin?.declaration)?
             .annotation_value("recover")?;
-        errors.push(grammar.diagnose(rule, element.text, 0, element.span.start));
+        errors.push(if recovery.replay() {
+            grammar.diagnose(rule, element.text, 0, element.span.start)
+        } else {
+            ParseError {
+                span: element.span,
+                expected: alloc::vec![crate::ExpectedFragment::Rule(rule)],
+            }
+        });
         Some(if element.text.is_empty() {
             SyntaxKind::Missing { rule }
         } else {
@@ -334,31 +357,40 @@ pub(super) fn parse<'g, 's>(
         builder.push(event)
     });
     errors.extend(error);
-    builder.finish(context, errors)
+    (builder, errors)
 }
 
 pub(super) fn repetition<'g, 's>(
-    base: &Grammar<'g>,
+    limit: usize,
     context: &mut ParseContext<'_, '_, 'g, 's>,
     rule: &'g str,
-    layer: impl FnOnce() -> Option<crate::ParsedGrammarSource<'g>>,
+    layer: Option<impl FnOnce() -> crate::ParsedGrammarSource<'g>>,
 ) -> Parse<'g, 's> {
-    let Some(matched) = super::match_repetition(context, rule) else {
+    let base = context.root_lookup;
+    let mut recovery = RecoveryReport::new(limit);
+    let Some(matched) = super::match_repetition(context, rule, &mut recovery) else {
         return parse(context, rule, None);
     };
     let root = Some(matched.root);
     let mut builder = Builder::new(context, root);
     let overlay = matched.retry_item.and_then(|item| {
-        let source = layer()?;
+        let layer = layer?;
+        if !recovery.available() {
+            return None;
+        }
+        let source = layer();
         let mut editing = base.clone();
-        editing.push_layer(source).ok()?;
+        if let Err(error) = editing.push_layer(source) {
+            recovery.layer_error = Some(error);
+            return None;
+        }
         Some((editing, item))
     });
     let Some((editing, item)) = overlay else {
         events::emit_region(context, root, None, |_| None, |event| builder.push(event));
-        return builder.finish(context, matched.errors);
+        return builder.finish(context, matched.errors, recovery);
     };
-    let mut parser = editing.parser();
+    let mut storage = super::ParseStorage::new();
     let mut failures = matched.errors.into_iter();
     let mut errors = Vec::new();
     let mut work = ParseMetrics::default();
@@ -372,10 +404,21 @@ pub(super) fn repetition<'g, 's>(
                 && skipped.kind == SyntaxKind::RecoveryError
             {
                 let original = failures.next().expect("one diagnostic per skipped run");
-                let repair = parser.parse_recovering(item, skipped.text, skipped.span.start);
-                work.include_work(repair.metrics);
-                if builder.append_repair(base, repair, &mut errors) {
-                    return;
+                if recovery.retry() {
+                    let mut attempt = storage.start(skipped.text, skipped.span.start, &editing);
+                    if let Some((node, end)) = super::match_prefix(&mut attempt, item)
+                        && end == skipped.text.len()
+                    {
+                        let (repair, diagnostics) =
+                            render(&mut attempt, Some(node), None, Some(&mut recovery));
+                        if !diagnostics.is_empty() {
+                            work.include_work(attempt.finish_metrics());
+                            builder.append_repair(base, repair);
+                            errors.extend(diagnostics);
+                            return;
+                        }
+                    }
+                    work.include_work(attempt.finish_metrics());
                 }
                 errors.push(original);
             }
@@ -384,7 +427,7 @@ pub(super) fn repetition<'g, 's>(
     );
     debug_assert!(failures.next().is_none());
     context.metrics.include_work(work);
-    builder.finish(context, errors)
+    builder.finish(context, errors, recovery)
 }
 
 impl ParseMetrics {
@@ -446,24 +489,7 @@ impl<'g> Builder<'g> {
         }
     }
 
-    fn append_repair(
-        &mut self,
-        base: &Grammar<'g>,
-        repair: Parse<'g, '_>,
-        errors: &mut Vec<ParseError<'g>>,
-    ) -> bool {
-        // Unmatched input has no origin. An authored fallback can itself
-        // be the root, with trivia on either side. Test before stripping
-        // declarations that belong only to the temporary editing layer.
-        if repair.errors.is_empty()
-            || repair.root().children().any(|child| {
-                let element = child.element();
-                element.kind == SyntaxKind::RecoveryError && element.origin.is_none()
-            })
-        {
-            return false;
-        }
-        errors.extend(repair.errors);
+    fn append_repair(&mut self, base: &Grammar<'g>, repair: Self) {
         // Drop only the region wrapper. Its outer trivia belongs to the
         // enclosing repetition and keeps sibling offsets exact.
         self.entries
@@ -473,13 +499,13 @@ impl<'g> Builder<'g> {
                     .filter(|id| base.declaration(id.declaration).is_some());
                 entry
             }));
-        true
     }
 
     fn finish<'s>(
         self,
         context: &ParseContext<'_, '_, 'g, 's>,
         errors: Vec<ParseError<'g>>,
+        recovery: RecoveryReport<'g>,
     ) -> Parse<'g, 's> {
         debug_assert_eq!(self.open, usize::MAX);
         Parse {
@@ -488,6 +514,7 @@ impl<'g> Builder<'g> {
             offset: context.source_offset,
             errors,
             metrics: context.finish_metrics(),
+            recovery,
         }
     }
 }

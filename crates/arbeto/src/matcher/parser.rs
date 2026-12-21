@@ -1,7 +1,70 @@
 //! Reuse match storage while keeping the result independent of the parser.
 
 use super::{ParseContext, ParseStorage, SyntaxEvent, events};
-use crate::{Grammar, ParseError, ParseMetrics};
+use crate::{Grammar, GrammarError, ParseError, ParseMetrics};
+
+/// Recovery work for one region, including unsuccessful editing attempts.
+///
+/// The three counters count parser invocations. Ordinary matching, including
+/// the strict root's own failure diagnostics, is independent of this limit.
+#[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RecoveryReport<'g> {
+    /// Attempts to match an item after skipping input.
+    pub resync_attempts: usize,
+    /// Skipped runs retried with an editing layer.
+    pub layer_retries: usize,
+    /// Fresh queries for expected fragments at skipped runs or `@recover` leaves.
+    pub diagnostic_replays: usize,
+    /// True only when the limit prevented at least one attempt.
+    pub limited: bool,
+    /// Why an editing layer was rejected. The base parse remains available.
+    pub layer_error: Option<GrammarError<'g>>,
+    /// Maximum attempts configured for this region.
+    pub limit: usize,
+}
+
+impl RecoveryReport<'_> {
+    pub(super) fn new(limit: usize) -> Self {
+        Self {
+            resync_attempts: 0,
+            layer_retries: 0,
+            diagnostic_replays: 0,
+            limited: false,
+            layer_error: None,
+            limit,
+        }
+    }
+
+    /// Total recovery attempts charged to this parse.
+    #[must_use]
+    pub fn attempts(&self) -> usize {
+        self.resync_attempts + self.layer_retries + self.diagnostic_replays
+    }
+
+    pub(super) fn available(&mut self) -> bool {
+        self.limited = self.attempts() >= self.limit;
+        !self.limited
+    }
+
+    pub(super) fn resync(&mut self) -> bool {
+        let allowed = self.available();
+        self.resync_attempts += usize::from(allowed);
+        allowed
+    }
+
+    pub(super) fn retry(&mut self) -> bool {
+        let allowed = self.available();
+        self.layer_retries += usize::from(allowed);
+        allowed
+    }
+
+    pub(super) fn replay(&mut self) -> bool {
+        let allowed = self.available();
+        self.diagnostic_replays += usize::from(allowed);
+        allowed
+    }
+}
 
 /// A compiled grammar and scratch space for parsing independent source regions.
 ///
@@ -29,6 +92,7 @@ use crate::{Grammar, ParseError, ParseMetrics};
 pub struct Parser<'a, 'g> {
     grammar: &'a Grammar<'g>,
     storage: ParseStorage<'a, 'g>,
+    recovery_limit: usize,
 }
 
 impl<'g> Grammar<'g> {
@@ -39,6 +103,7 @@ impl<'g> Grammar<'g> {
         Parser {
             grammar: self,
             storage: ParseStorage::new(),
+            recovery_limit: usize::MAX,
         }
     }
 }
@@ -48,6 +113,19 @@ impl<'a, 'g> Parser<'a, 'g> {
     #[must_use]
     pub const fn grammar(&self) -> &'a Grammar<'g> {
         self.grammar
+    }
+
+    /// Sets the maximum number of recovery attempts per region, shared by
+    /// resynchronization, editing retries and diagnostic queries. The default
+    /// (`usize::MAX`) leaves recovery unrestricted. Zero disables all three.
+    ///
+    /// When the limit prevents a search, the remaining skipped bytes stay
+    /// in one error leaf. Fallbacks keep their syntax and use a rule-level
+    /// diagnostic if detailed replay is unavailable. See [`crate::Parse::recovery`].
+    /// This bounds additional attempts. A single match can still be expensive.
+    /// Strict parsing, inspection and event traversal are unaffected.
+    pub fn set_recovery_limit(&mut self, limit: usize) {
+        self.recovery_limit = limit;
     }
 
     /// Releases all retained match buffers. Already returned trees remain valid.
@@ -120,17 +198,18 @@ impl<'a, 'g> Parser<'a, 'g> {
         source_offset: usize,
     ) -> super::Parse<'g, 's> {
         super::syntax::repetition(
-            self.grammar,
+            self.recovery_limit,
             &mut self.start(source, source_offset),
             root_rule,
-            || None,
+            None::<fn() -> _>,
         )
     }
 
     /// Retry only the runs skipped by [`Self::parse_repetition`] with an
     /// additional editing layer. The layer is built at most once, on failure.
     /// A rejected layer, partial match or match without an `@recover` fallback
-    /// leaves the original skipped text and diagnostic intact.
+    /// leaves the original skipped text and diagnostic intact. Check
+    /// [`RecoveryReport::layer_error`] for a rejected grammar.
     ///
     /// The returned tree retains original declaration IDs. Declarations from
     /// the temporary layer have no origin in the base grammar. Work counters
@@ -144,10 +223,10 @@ impl<'a, 'g> Parser<'a, 'g> {
         layer: impl FnOnce() -> crate::ParsedGrammarSource<'g>,
     ) -> super::Parse<'g, 's> {
         super::syntax::repetition(
-            self.grammar,
+            self.recovery_limit,
             &mut self.start(source, source_offset),
             root_rule,
-            || Some(layer()),
+            Some(layer),
         )
     }
 
@@ -167,11 +246,11 @@ impl<'a, 'g> Parser<'a, 'g> {
         source: &'s str,
         source_offset: usize,
     ) -> super::Parse<'g, 's> {
-        let grammar = self.grammar;
+        let limit = self.recovery_limit;
         super::syntax::parse(
             &mut self.start(source, source_offset),
             root_rule,
-            Some(grammar),
+            Some(limit),
         )
     }
 
@@ -204,5 +283,150 @@ mod tests {
         assert_eq!(parser.storage.arena.nodes.capacity(), 0);
         assert_eq!(parser.storage.memo.rules.entries.capacity(), 0);
         assert_eq!(parser.inspect("item", "first", 0), first);
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use crate::{ExpectedFragment, Grammar, GrammarError, Span, SyntaxKind, parse_grammar_source};
+    use alloc::string::String;
+
+    #[test]
+    fn one_allowance_covers_every_run_and_resets_per_region() {
+        let grammar = Grammar::compile(
+            "rule file = item+
+             rule item = [0-9]",
+        )
+        .unwrap();
+        let mut parser = grammar.parser();
+        parser.set_recovery_limit(3);
+        let source = "é1🐾2";
+        let tree = parser.parse_repetition("file", source, 7);
+        assert_eq!(tree.recovery.diagnostic_replays, 2);
+        assert_eq!(tree.recovery.resync_attempts, 1);
+        assert_eq!(tree.recovery.attempts(), 3);
+        assert!(tree.recovery.limited);
+        assert_eq!(tree.errors.len(), 2);
+        let tail = tree.root().leaves().last().unwrap();
+        assert_eq!(tail.text(), "🐾2");
+        assert_eq!(tail.span(), Span::new(10, 15));
+        assert_eq!(tail.element().kind, SyntaxKind::RecoveryError);
+        assert_eq!(
+            tree.root().leaves().map(|n| n.text()).collect::<String>(),
+            source
+        );
+        assert!(tree.into_result().is_err());
+
+        let exact = parser.parse_repetition("file", "é🐾1", 0);
+        assert_eq!(exact.recovery.attempts(), 3);
+        assert!(!exact.recovery.limited);
+        assert_eq!(exact.root().leaves().last().unwrap().text(), "1");
+
+        let long = "?".repeat(100_000);
+        let damaged = parser.parse_repetition("file", &long, 0);
+        assert_eq!(damaged.recovery.resync_attempts, 2);
+        assert_eq!(damaged.errors.len(), 1);
+        assert_eq!(damaged.root().leaves().next().unwrap().text(), long);
+        parser.release_storage();
+        let valid = parser.parse_repetition("file", "123", 0);
+        assert_eq!(valid.recovery.limit, 3);
+        assert_eq!(valid.recovery.attempts(), 0);
+        assert!(!valid.recovery.limited);
+        assert!(valid.errors.is_empty());
+    }
+
+    #[test]
+    fn retries_and_fallback_queries_share_the_primary_limit() {
+        let grammar = Grammar::compile(
+            "grammar base
+             rule file = item+
+             rule item = digit
+             rule digit = [0-9]",
+        )
+        .unwrap();
+        let mut parser = grammar.parser();
+        let layer = || {
+            parse_grammar_source(
+                "grammar editing extends base
+             rule item @recover=digit := `?`",
+            )
+        };
+        for limit in 0..=4 {
+            parser.set_recovery_limit(limit);
+            let tree = parser.parse_repetition_with("file", "? 2", 15, || {
+                assert!(limit >= 3, "no allowance to build an editing layer");
+                layer()
+            });
+            assert_eq!(tree.recovery.limited, limit < 4);
+            assert_eq!(tree.recovery.attempts(), limit);
+            assert_eq!(tree.recovery.layer_retries, usize::from(limit >= 3));
+            assert_eq!(tree.errors.len(), 1);
+            assert_eq!(
+                tree.root().leaves().map(|n| n.text()).collect::<String>(),
+                "? 2"
+            );
+            if limit == 3 {
+                assert_eq!(tree.errors[0].expected, [ExpectedFragment::Rule("digit")]);
+                assert_eq!(tree.errors[0].span, Span::new(15, 16));
+            }
+        }
+        parser.set_recovery_limit(0);
+        let missing = parser.parse_repetition("file", "", 9);
+        assert!(missing.recovery.limited);
+        assert_eq!(missing.errors[0].span, Span::new(9, 9));
+        assert!(matches!(
+            missing.root().leaves().next().unwrap().element().kind,
+            SyntaxKind::Missing { .. }
+        ));
+        assert_eq!(
+            parser.parse("item", "?", 1),
+            grammar.parser().parse("item", "?", 1)
+        );
+    }
+
+    #[test]
+    fn a_rejected_layer_is_distinct_from_an_unsuccessful_repair() {
+        let grammar =
+            Grammar::compile("grammar base\nrule file = item*\nrule item = [0-9]").unwrap();
+        let mut parser = grammar.parser();
+        let bad = parser.parse_repetition_with("file", "?", 0, || {
+            parse_grammar_source("grammar editing extends base\nrule item := absent")
+        });
+        let miss = parser.parse_repetition_with("file", "?", 0, || {
+            parse_grammar_source("grammar editing extends base\nrule item := `!`")
+        });
+        assert_eq!(bad.errors, miss.errors);
+        assert_eq!(bad.root(), miss.root());
+        assert_eq!(bad.recovery.layer_retries, 0);
+        assert_eq!(miss.recovery.layer_retries, 1);
+        assert!(miss.recovery.layer_error.is_none());
+        let Some(GrammarError::ValidationFailed { diagnostics, .. }) = bad.recovery.layer_error
+        else {
+            panic!("missing editing-layer validation failure")
+        };
+        assert_eq!(diagnostics[0].reference(), Some("absent"));
+    }
+
+    #[test]
+    fn exhausted_replays_preserve_every_explicit_fallback() {
+        let grammar = Grammar::compile(
+            "rule list = (digit | bad)+
+             rule digit = [0-9]
+             rule bad @recover=digit = `?`",
+        )
+        .unwrap();
+        let mut parser = grammar.parser();
+        parser.set_recovery_limit(1);
+        let tree = parser.parse_recovering("list", "?1??", 20);
+        assert!(tree.recovery.limited);
+        assert_eq!(tree.recovery.diagnostic_replays, 1);
+        assert_eq!(tree.errors.len(), 3);
+        assert_eq!(tree.errors[0], grammar.diagnose("digit", "?", 0, 20));
+        assert_eq!(tree.errors[1].expected, [ExpectedFragment::Rule("digit")]);
+        assert_eq!(tree.errors[2].span, Span::new(23, 24));
+        assert_eq!(
+            tree.root().leaves().map(|n| n.text()).collect::<String>(),
+            "?1??"
+        );
     }
 }

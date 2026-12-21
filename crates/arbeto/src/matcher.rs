@@ -9,7 +9,7 @@ mod growth;
 mod parser;
 mod syntax;
 pub use events::{SyntaxElement, SyntaxEvent};
-pub use parser::Parser;
+pub use parser::{Parser, RecoveryReport};
 pub use syntax::{Parse, SyntaxNode, SyntaxTree};
 
 use alloc::vec;
@@ -665,6 +665,7 @@ struct Repetition<'g> {
 fn match_repetition<'g>(
     context: &mut ParseContext<'_, '_, 'g, '_>,
     root_rule: &'g str,
+    recovery: &mut RecoveryReport<'g>,
 ) -> Option<Repetition<'g>> {
     let entry = context.root_lookup;
     let source = context.source;
@@ -710,8 +711,11 @@ fn match_repetition<'g>(
         if position == source.len() && !needs_first {
             break;
         }
-        // Only the first failure in a skipped region needs diagnostic storage.
-        // It gets a fresh tracking parse below.
+        // Once a run has started, every additional candidate is speculative.
+        // On exhaustion the pending run covers the rest of the region.
+        if skipped.is_some() && !recovery.resync() {
+            break;
+        }
         context.collect_expected = false;
         let result = interpret_rule(context, lookup, item, position, RuleUse::Child);
         context.collect_expected = true;
@@ -737,12 +741,12 @@ fn match_repetition<'g>(
         if skipped.is_none() {
             // Only the first failure of a skipped region needs a tracking parse.
             let error = match result {
-                Ok(_) => context
-                    .expected_at_source(position, ExpectedFragment::Rule(item), item_raw)
-                    .into_error(source_offset),
-                Err(_) => {
+                Err(_) if recovery.replay() => {
                     interpret_rule_error_with(entry, lookup, item, source, position, source_offset)
                 }
+                _ => context
+                    .expected_at_source(position, ExpectedFragment::Rule(item), item_raw)
+                    .into_error(source_offset),
             };
             errors.push(error);
             if position == source.len() {
@@ -792,14 +796,12 @@ fn next_char_boundary(source: &str, position: usize) -> usize {
     next
 }
 
-// An unsuccessful alternative is normal, including the final iteration
-// of every repetition. Only replay when the root itself failed. Keep the
-// first pass metrics for the work done, with memo_entries describing the
-// final live table.
-fn match_region<'g>(
+// Probe a region without collecting expectations. An editing layer
+// must cover the full run before any of its diagnostics can be used.
+fn match_prefix<'g>(
     context: &mut ParseContext<'_, '_, 'g, '_>,
     root_rule: &'g str,
-) -> (Option<NodeId>, Option<ParseError<'g>>) {
+) -> Option<(NodeId, usize)> {
     let lookup = context.root_lookup;
     let root_raw = lookup
         .rule(root_rule)
@@ -807,26 +809,34 @@ fn match_region<'g>(
     context.collect_expected = false;
     let result = interpret_rule(context, lookup, root_rule, 0, RuleUse::Root);
     context.collect_expected = true;
-    let root = match result {
-        Ok(id) => id,
-        Err(_) => {
-            context.metrics = context.finish_metrics();
-            context.clear_matches();
-            let error = interpret_rule(context, lookup, root_rule, 0, RuleUse::Root)
-                .expect_err("diagnostics preserve matching")
-                .into_error(context.source_offset);
-            return (None, Some(error));
-        }
-    };
+    let root = result.ok()?;
     let end = context.node_end(root);
     let trailing = if root_raw {
         end
     } else {
         context.skip_trivia(end)
     };
+    Some((root, trailing))
+}
+
+fn match_region<'g>(
+    context: &mut ParseContext<'_, '_, 'g, '_>,
+    root_rule: &'g str,
+) -> (Option<NodeId>, Option<ParseError<'g>>) {
+    let Some((root, trailing)) = match_prefix(context, root_rule) else {
+        // Replay only a failed root. Count both passes but retain only
+        // the final memo table.
+        context.metrics = context.finish_metrics();
+        context.clear_matches();
+        let error = interpret_rule(context, context.root_lookup, root_rule, 0, RuleUse::Root)
+            .expect_err("diagnostics preserve matching")
+            .into_error(context.source_offset);
+        return (None, Some(error));
+    };
+    // The prefix already includes any permitted trailing trivia.
     let error = (trailing != context.source.len()).then(|| {
         context
-            .expected_at_source(trailing, ExpectedFragment::EndOfRegion, root_raw)
+            .expected_at_source(trailing, ExpectedFragment::EndOfRegion, true)
             .into_error(context.source_offset)
     });
     (Some(root), error)
