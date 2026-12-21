@@ -28,23 +28,19 @@ pub use grammar::{
     TriviaPolicy,
 };
 pub use matcher::{
-    Parser, SyntaxCursor, SyntaxElement, SyntaxEvent, SyntaxSnapshot, SyntaxTree, inspect_region,
-    inspect_region_compiled, interpret_region, interpret_region_compiled, interpret_rule_error,
-    interpret_rule_error_compiled, visit_region_lossless,
+    Parser, SyntaxCursor, SyntaxElement, SyntaxEvent, SyntaxSnapshot, SyntaxTree,
+    interpret_rule_error, interpret_rule_error_compiled, visit_region_lossless,
 };
 pub use source::{
     GrammarSourceHeader, ParsedGrammarSource, parse_grammar_action,
     parse_grammar_action_with_bindings, parse_grammar_source, parse_grammar_source_full,
     parse_grammar_source_with_diagnostics, parse_rule_expression,
 };
-pub use tree::{
-    Parse, ParseMetrics, ParseReport, RuleCount, RuleNode, RuleNodeKind, RuleNodeKindLabel,
-    RuleNodeRole, RuleNodeWalk, named_rule_counts, rule_counts,
-};
+pub use tree::{ParseMetrics, RuleNodeKind, RuleNodeKindLabel, RuleNodeRole};
 
 /// A byte span in parsed source.
 ///
-/// [`interpret_region`] uses spans to report where a [`Parse`] or
+/// [`Parser::parse`] uses spans to report where a [`SyntaxTree`] or
 /// [`ParseError`] lands in the caller's source. `source_offset` is folded into
 /// every produced span so embedded regions can preserve coordinates in a larger
 /// file.

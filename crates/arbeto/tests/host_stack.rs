@@ -1,6 +1,6 @@
 //! Recursive matching must fit ordinary host thread stacks in debug builds.
 
-use arbeto::{CompiledGrammar, Span, SyntaxEvent, interpret_region, parse_grammar_source};
+use arbeto::{CompiledGrammar, Span, SyntaxEvent, parse_grammar_source};
 
 #[test]
 fn consuming_recursion_fits_a_two_megabyte_stack() {
@@ -10,9 +10,12 @@ fn consuming_recursion_fits_a_two_megabyte_stack() {
             let grammar = "grammar nested\nrule root = `(` root `)` | `x`\nend\n";
             let rules = parse_grammar_source(grammar);
             let source = format!("{}x{}", "(".repeat(96), ")".repeat(96));
-            let parsed = interpret_region(&rules, "root", &source, 37).expect("nested source");
-            assert_eq!(parsed.root.text, source);
-            assert_eq!(parsed.root.span, Span::new(37, 37 + source.len()));
+            let parsed = CompiledGrammar::compile(rules)
+                .parser()
+                .parse("root", &source, 37)
+                .expect("nested source");
+            assert_eq!(parsed.root().text(), source);
+            assert_eq!(parsed.root().span(), Span::new(37, 37 + source.len()));
         })
         .expect("spawn parsing thread")
         .join()

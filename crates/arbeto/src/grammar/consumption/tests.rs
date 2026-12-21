@@ -1,5 +1,5 @@
 use super::*;
-use crate::{interpret_region_compiled, parse_grammar_source, parse_grammar_source_full as source};
+use crate::{parse_grammar_source, parse_grammar_source_full as source};
 
 fn grammar(text: &str) -> CompiledGrammar<'_> {
     CompiledGrammar::compose(source(text), []).unwrap()
@@ -18,7 +18,7 @@ fn repeated_operands_have_their_own_bounds_including_inside_predicates() {
     // A class contributes a one-byte bound even for a multibyte character.
     // The predicate consumes nothing and the literal contributes two bytes.
     assert_eq!(facts.minimum_bytes(root.declaration_id), Some(3));
-    assert!(interpret_region_compiled(&g, "root", "λé", 0).is_ok());
+    assert!(g.parser().parse("root", "λé", 0).is_ok());
     let [first, second] = facts.repetitions() else {
         panic!()
     };
@@ -174,5 +174,5 @@ fn hidden_helpers_and_super_bodies_still_dispatch_ordinary_calls() {
     assert_eq!(report.minimum_bytes(original), Some(4));
     assert_eq!(report.minimum_bytes(current), Some(5));
     assert_eq!(report.repetitions()[0].minimum_bytes, Some(4));
-    assert!(interpret_region_compiled(&g, "pair", "2323!", 0).is_ok());
+    assert!(g.parser().parse("pair", "2323!", 0).is_ok());
 }

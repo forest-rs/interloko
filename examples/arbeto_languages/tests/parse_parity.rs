@@ -1,8 +1,8 @@
 //! Compare public parse results without depending on arena IDs or work counters.
 
 use arbeto::{
-    CompiledGrammar, RuleNodeKind, Span, SyntaxCursor, SyntaxEvent, inspect_region_compiled,
-    parse_grammar_source_full, visit_region_lossless,
+    CompiledGrammar, RuleNodeKind, Span, SyntaxCursor, SyntaxEvent, parse_grammar_source_full,
+    visit_region_lossless,
 };
 
 fn grammar(base: &'static str, layers: &[&'static str]) -> CompiledGrammar<'static> {
@@ -53,9 +53,7 @@ fn check<'s>(
         result,
         visit_region_lossless(g, rule, input, offset, |_| {})
     );
-    let plain = inspect_region_compiled(g, rule, input, offset);
-    assert_eq!(parser.parse(rule, input, offset), plain);
-    assert_eq!(plain.error.as_slice(), report.errors, "{rule} on {input:?}");
+    assert_eq!(g.parser().parse_syntax(rule, input, offset), report);
     assert_eq!(
         result.err().as_slice(),
         report.errors,
@@ -153,18 +151,12 @@ fn missing_terminator_preserves_the_following_clause() {
 }
 
 #[test]
-fn smalltalk_cascade_edits_agree_with_uncompiled_rules() {
+fn smalltalk_cascade_edits_agree_with_a_fresh_parser() {
     let rules = arbeto::parse_grammar_source(include_str!("../smalltalk.arbeto"));
-    let g = CompiledGrammar::compile(rules.clone());
+    let g = CompiledGrammar::compile(rules);
     let source = r#"build ^ List new add: "π" x; yourself"#;
     let mut parser = g.parser();
     let mut compare = |input: &str| {
-        // Slice evaluation bypasses compiled dispatch and first-set filters.
-        // The two engines may do different amounts of work.
-        let reference = arbeto::inspect_region(&rules, "method", input, 17);
-        let compiled = inspect_region_compiled(&g, "method", input, 17);
-        assert_eq!(compiled.error, reference.error, "{input:?}");
-        assert_eq!(compiled.root, reference.root, "{input:?}");
         check(&mut parser, "method", input, 17);
     };
     let mut edited = source.to_owned();

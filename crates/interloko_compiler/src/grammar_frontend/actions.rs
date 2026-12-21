@@ -381,11 +381,7 @@ fn captured_child<'a>(
             *rule,
             node.named_children().find(|child| child.is_rule(rule)),
         ),
-        GrammarActionTerm::CaptureByName { name } => (
-            *name,
-            node.children()
-                .find(|child| child.element().binding_name == Some(name)),
-        ),
+        GrammarActionTerm::CaptureByName { name } => (*name, node.child_by_binding(name)),
         _ => {
             return Err(GrammarActionError::new(
                 node.span(),
@@ -632,11 +628,7 @@ fn composed_actions_use_the_matching_declaration() {
     )
     .unwrap();
     let evaluate = |text| {
-        let tree = grammar
-            .parser()
-            .parse_syntax("atom", text, 0)
-            .into_result()
-            .unwrap();
+        let tree = grammar.parser().parse("atom", text, 0).unwrap();
         evaluate_rule_action(&grammar, tree.root().find_rule("atom").unwrap())
             .unwrap()
             .unwrap()

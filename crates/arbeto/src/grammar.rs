@@ -87,7 +87,7 @@ pub enum TriviaMode {
 
 /// Grammar-wide policy for skipping trivia in non-`raw` rules.
 ///
-/// Controls what [`interpret_region_compiled`](crate::interpret_region_compiled)
+/// Controls what [`crate::Parser::parse`]
 /// and its sibling entry points skip before non-`raw` rule boundaries, before
 /// literals inside non-`raw` rules, and at the end of a non-`raw` root region.
 ///
@@ -336,7 +336,7 @@ pub struct NamedAlternative<'a, 'g> {
 /// A rule parsed from grammar source.
 ///
 /// [`parse_grammar_source`](crate::parse_grammar_source) returns a list of these. Pass that list to
-/// [`interpret_region`](crate::interpret_region) or [`interpret_rule_error`](crate::interpret_rule_error) to match input. Callers may
+/// [`CompiledGrammar::compile`] before matching input. Callers may
 /// adjust policy fields, such as [`SourceAuthoredRule::excluded_text`], before
 /// interpreting.
 ///
@@ -349,7 +349,7 @@ pub struct NamedAlternative<'a, 'g> {
 pub struct SourceAuthoredRule<'g> {
     /// Rule name.
     pub name: &'g str,
-    /// Rule expression consumed by [`interpret_region`](crate::interpret_region).
+    /// Rule expression consumed by [`Parser::parse`](crate::Parser::parse).
     pub expression: RuleExpression<'g>,
     /// Optional deterministic action descriptor parsed from `=> ...`.
     ///
@@ -472,9 +472,7 @@ impl<'g> SourceAuthoredRule<'g> {
 ///
 /// [`CompiledGrammar::compile`] takes a list of rules (typically from
 /// [`parse_grammar_source`](crate::parse_grammar_source)) and builds a sorted index alongside them. The
-/// `*_compiled` matching entry points ([`interpret_region_compiled`](crate::interpret_region_compiled),
-/// [`inspect_region_compiled`](crate::inspect_region_compiled), [`interpret_rule_error_compiled`](crate::interpret_rule_error_compiled)) use that
-/// index for O(log n) name lookup. Each declaration gets a dense ID for
+/// parser uses that index for O(log n) name lookup. Each declaration gets a dense ID for
 /// memoization. Plain choices and sequences like `term (op term)*` can
 /// call rule slots directly. Inherited calls see the current implementation
 /// of each slot.
@@ -1096,11 +1094,6 @@ impl<'g> CompiledGrammar<'g> {
     pub fn direct_rule(&self, name: &str) -> Option<&SourceAuthoredRule<'g>> {
         let slot = self.slots[self.rule_id(name)?.0];
         (slot.depth == 0).then(|| &self.direct[slot.index])
-    }
-
-    pub(crate) fn action_at(&self, layer: NonZeroU32, name: &str) -> Option<&GrammarAction<'g>> {
-        let depth = self.layer.get().checked_sub(layer.get())?;
-        self.ancestor(depth)?.direct_rule(name)?.action.as_ref()
     }
 
     fn origins(&self, name: &str) -> &[Origin] {

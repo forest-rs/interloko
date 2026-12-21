@@ -83,6 +83,14 @@ impl<'g, 's> SyntaxTree<'g, 's> {
         }
     }
 
+    /// The named grammar root inside the region, if it matched.
+    /// A trailing-input error can leave a matched prefix. Outer trivia
+    /// and any unmatched suffix belong to [`Self::root`].
+    #[must_use]
+    pub fn matched(&self) -> Option<SyntaxCursor<'_, 'g, 's>> {
+        self.root().named_children().next()
+    }
+
     /// Visits the region at the source offset supplied to the parser.
     #[must_use]
     pub fn root(&self) -> SyntaxCursor<'_, 'g, 's> {
@@ -258,6 +266,13 @@ impl<'a, 'g, 's> SyntaxCursor<'a, 'g, 's> {
     /// Visit childless elements in source order, including zero-width ones.
     pub fn leaves(self) -> impl Iterator<Item = Self> {
         self.walk().filter(|node| node.entries.len() == 1)
+    }
+
+    /// First direct child with this capture binding, including anonymous leaves.
+    #[must_use]
+    pub fn child_by_binding(self, name: &str) -> Option<Self> {
+        self.children()
+            .find(|child| child.entries[0].binding_name == Some(name))
     }
 
     /// First named rule or token in this subtree, including the cursor itself.

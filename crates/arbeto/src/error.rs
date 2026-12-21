@@ -48,7 +48,7 @@ impl fmt::Display for ExpectedFragment<'_> {
     }
 }
 
-/// Interpreted parse failure returned by [`interpret_region`](crate::interpret_region) and
+/// Interpreted parse failure returned by [`Parser::parse`](crate::Parser::parse) and
 /// [`interpret_rule_error`](crate::interpret_rule_error).
 ///
 /// The failure is structural: [`ParseError::span`] reports the unexpected
@@ -60,7 +60,7 @@ impl fmt::Display for ExpectedFragment<'_> {
 pub struct ParseError<'g> {
     /// Error span in the caller's coordinate system.
     ///
-    /// [`interpret_region`](crate::interpret_region) and [`interpret_rule_error`](crate::interpret_rule_error) add their
+    /// [`Parser::parse`](crate::Parser::parse) and [`interpret_rule_error`](crate::interpret_rule_error) add their
     /// `source_offset` argument to the internal failure span before returning
     /// this span.
     pub span: Span,

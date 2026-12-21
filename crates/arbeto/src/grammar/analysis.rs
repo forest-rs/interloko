@@ -227,7 +227,7 @@ impl<'g> CompiledGrammar<'g> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{interpret_region_compiled, parse_grammar_source, parse_grammar_source_full};
+    use crate::{parse_grammar_source, parse_grammar_source_full};
 
     #[test]
     fn edited_branches_keep_lexical_calls_but_dispatch_other_calls_to_the_entry() {
@@ -282,7 +282,7 @@ mod tests {
             Some(g.effective_rule("digit").unwrap().declaration_id)
         );
         for text in ["1!", "m", "111"] {
-            assert!(interpret_region_compiled(&g, "atom", text, 0).is_ok());
+            assert!(g.parser().parse("atom", text, 0).is_ok());
         }
     }
 

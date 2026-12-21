@@ -26,11 +26,10 @@ pub(super) fn parse_region(body: &str, source_offset: usize) -> StagedRegionEmis
     let grammar = parse_source_authored_grammar(CALCULATOR_GRAMMAR_SOURCE);
     match grammar
         .parser()
-        .parse_syntax("calculator-region", body, source_offset)
-        .into_result()
+        .parse("calculator-region", body, source_offset)
     {
         Ok(tree) => {
-            let region = tree.root().named_children().next().expect("matched region");
+            let region = tree.matched().expect("matched region");
             emit_region(&grammar, region)
         }
         Err(error) => calculator_parse_error_emission(body, source_offset, error),

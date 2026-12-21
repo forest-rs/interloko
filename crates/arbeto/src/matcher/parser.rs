@@ -1,7 +1,7 @@
 //! Reuse match storage while keeping the result independent of the parser.
 
-use super::{ParseContext, ParseStorage, SyntaxEvent, events, inspect_region_with};
-use crate::{CompiledGrammar, ParseError, ParseMetrics, ParseReport};
+use super::{ParseContext, ParseStorage, SyntaxEvent, events};
+use crate::{CompiledGrammar, ParseError, ParseMetrics};
 
 /// A compiled grammar and scratch space for parsing independent source regions.
 ///
@@ -20,11 +20,11 @@ use crate::{CompiledGrammar, ParseError, ParseMetrics, ParseReport};
 ///      rule number token = [0-9]+",
 /// ));
 /// let mut parser = grammar.parser();
-/// let name = parser.parse("name", "one", 5).into_result().unwrap();
-/// assert!(parser.parse("number", "?", 9).error.is_some());
-/// let number = parser.parse("number", "1", 9).into_result().unwrap();
-/// assert_eq!(name.root.span, Span::new(5, 8));
-/// assert_eq!(number.root.span, Span::new(9, 10));
+/// let name = parser.parse("name", "one", 5).unwrap();
+/// assert!(parser.parse("number", "?", 9).is_err());
+/// let number = parser.parse("number", "1", 9).unwrap();
+/// assert_eq!(name.root().span(), Span::new(5, 8));
+/// assert_eq!(number.root().span(), Span::new(9, 10));
 /// ```
 pub struct Parser<'a, 'g> {
     grammar: &'a CompiledGrammar<'g>,
@@ -59,17 +59,16 @@ impl<'a, 'g> Parser<'a, 'g> {
         self.storage.start(source, offset, self.grammar.lookup())
     }
 
-    /// Parses a region with the requested rule as the root. All spans include
-    /// `source_offset`. The report can contain a matched prefix on failure.
-    /// Use [`ParseReport::into_result`] to require a complete match.
-    #[must_use]
+    /// Match the entire region. For partial syntax and diagnostics on failure,
+    /// use [`Self::parse_syntax`]. Offsets are absolute byte positions.
     pub fn parse<'s>(
         &mut self,
         root_rule: &'g str,
         source: &'s str,
         source_offset: usize,
-    ) -> ParseReport<'g, 's> {
-        inspect_region_with(&mut self.start(source, source_offset), root_rule)
+    ) -> Result<super::SyntaxTree<'g, 's>, ParseError<'g>> {
+        self.parse_syntax(root_rule, source, source_offset)
+            .into_result()
     }
 
     /// Parses an immutable, indexed [`SyntaxTree`](crate::SyntaxTree).

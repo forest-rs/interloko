@@ -41,7 +41,7 @@ pub(super) fn parse_file(
         .map(|error| {
             grammar_parse_diagnostic(base_loko_parse_error(grammar, source, error), &starters)
         });
-    let root = report.root().named_children().next();
+    let root = report.matched();
     match root {
         Some(root) => {
             let tokens = syntax::lex(source);

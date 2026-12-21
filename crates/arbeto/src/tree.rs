@@ -1,20 +1,11 @@
-//! Plain parse trees, parse reports, metrics, and rule counts.
-//!
-//! This module owns [`RuleNode`], its role/kind metadata
-//! and preorder iterators, [`Parse`], [`ParseReport`],
-//! [`ParseMetrics`], and [`RuleCount`] reporting helpers.
+//! Syntax metadata, parse metrics and capture selection.
 
-use alloc::vec;
-use alloc::vec::Vec;
+use crate::GrammarActionTerm;
 use core::fmt;
-use core::num::NonZeroU32;
 
-use crate::error::ParseError;
-use crate::{CompiledGrammar, GrammarAction, GrammarActionTerm, Span};
-
-/// Structural role of a [`RuleNode`].
+/// Structural role of a [`crate::SyntaxCursor`].
 ///
-/// [`RuleNode::role`] returns this value so callers can distinguish named
+/// [`RuleNodeKind::role`] returns this value so callers can distinguish named
 /// grammar-rule nodes from anonymous syntax leaves without parsing
 /// [`RuleNodeKind`] labels themselves. This is presentation and query metadata;
 /// it does not affect matching.
@@ -40,10 +31,10 @@ pub enum RuleNodeRole {
     RecoveryError,
 }
 
-/// Stable kind metadata for a [`RuleNode`].
+/// Stable kind metadata for a [`crate::SyntaxCursor`].
 ///
 /// The kind borrows names, literal tokens, and delimiter text from the grammar
-/// rule that produced the node. [`RuleNode::text`] separately borrows the
+/// rule that produced the node. [`crate::SyntaxCursor::text`] separately borrows the
 /// matched bytes from the parsed source.
 ///
 /// Marked `#[non_exhaustive]` so future kernel commits can add node kinds
@@ -55,16 +46,11 @@ pub enum RuleNodeKind<'g> {
     Rule {
         /// Matched grammar rule name.
         name: &'g str,
-        /// One-based layer that declared the matched action, if any.
-        /// Use the node's `action` method to borrow the descriptor.
-        action_layer: Option<NonZeroU32>,
     },
     /// A named leaf produced by a `token` rule.
     Token {
         /// Matched rule name.
         name: &'g str,
-        /// Layer that declared the winning action, if present.
-        action_layer: Option<NonZeroU32>,
     },
     /// A node produced by a literal expression.
     Literal {
@@ -194,319 +180,6 @@ impl fmt::Display for RuleNodeRole {
     }
 }
 
-/// Parse tree node produced by interpreted matching.
-///
-/// [`interpret_region`](crate::interpret_region) returns a [`Parse`] whose [`Parse::root`] is a
-/// `RuleNode`. Use [`RuleNode::action`] to retrieve the [`GrammarAction`]
-/// for the matched branch.
-///
-/// Marked `#[non_exhaustive]` so future kernel commits can add per-node
-/// metadata without forcing a breaking change.
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub struct RuleNode<'g, 's> {
-    /// Grammar node kind.
-    pub kind: RuleNodeKind<'g>,
-    /// Matched source span.
-    pub span: Span,
-    /// Matched source text borrowed from the parsed region.
-    pub text: &'s str,
-    /// Child rule/literal/class nodes produced while matching this rule.
-    pub children: Vec<RuleNode<'g, 's>>,
-    /// Optional binding name attached by a parent `name:expr` wrapper.
-    ///
-    /// When a [`RuleExpression::Named`](crate::RuleExpression::Named) participates in the match, the
-    /// matcher tags each child this expression produced with the binding
-    /// `name`. Actions can resolve such children by name via
-    /// [`RuleNode::find_by_binding`].
-    pub binding_name: Option<&'g str>,
-    /// Explicit label of the successful branch on this rule node.
-    pub alternative_name: Option<&'g str>,
-}
-
-impl<'g, 's> RuleNode<'g, 's> {
-    /// Returns the structural role of this parse-tree node.
-    #[must_use]
-    pub fn role(&self) -> RuleNodeRole {
-        self.kind.role()
-    }
-
-    /// Returns the grammar rule name when this is a named-rule node.
-    #[must_use]
-    pub fn name(&self) -> Option<&'g str> {
-        self.kind.name()
-    }
-
-    /// Borrows the action declared by the branch that actually matched.
-    ///
-    /// Pass the compiled grammar used for this parse. This follows the
-    /// winning declaration through edits, local references and `super`,
-    /// including unlabeled alternatives. No action is executed.
-    #[must_use]
-    pub fn action<'a>(&self, grammar: &'a CompiledGrammar<'g>) -> Option<&'a GrammarAction<'g>> {
-        let (RuleNodeKind::Rule { name, action_layer }
-        | RuleNodeKind::Token { name, action_layer }) = self.kind
-        else {
-            return None;
-        };
-        grammar.action_at(action_layer?, name)
-    }
-
-    /// Iterates over the direct children selected by a named action argument.
-    ///
-    /// A bare capture selects the first match. A starred capture selects
-    /// every match in source order. Both prefer a binding declared in the
-    /// rule over a rule name. An absent optional match gives an empty
-    /// iterator. Missing arguments and non-capture values return `None`.
-    pub fn captures<'a>(
-        &'a self,
-        action: &GrammarAction<'a>,
-        argument: &str,
-    ) -> Option<impl Iterator<Item = &'a Self> + 'a> {
-        let (selector, limit) = Selector::from_term(action.argument(argument)?)?;
-        Some(
-            self.children
-                .iter()
-                .filter(move |child| selector.matches(child.name(), child.binding_name))
-                .take(limit),
-        )
-    }
-
-    /// Returns true when this node is a named grammar rule with `rule_name`.
-    #[must_use]
-    pub fn is_rule(&self, rule_name: &str) -> bool {
-        self.name() == Some(rule_name)
-    }
-
-    /// Returns true when this node came from a named grammar rule.
-    #[must_use]
-    pub fn is_named(&self) -> bool {
-        self.role() == RuleNodeRole::NamedRule
-    }
-
-    /// Returns true for nodes other than named grammar rules, including
-    /// trivia and region wrappers.
-    #[must_use]
-    pub fn is_anonymous(&self) -> bool {
-        !self.is_named()
-    }
-
-    /// Returns the literal token text for literal nodes.
-    #[must_use]
-    pub fn literal(&self) -> Option<&str> {
-        self.kind.literal()
-    }
-
-    /// Returns the character-class expression for character-class nodes.
-    #[must_use]
-    pub fn character_class(&self) -> Option<&str> {
-        self.kind.character_class()
-    }
-
-    /// Returns the delimiter for opaque-region nodes.
-    #[must_use]
-    pub fn opaque_delimiter(&self) -> Option<&str> {
-        self.kind.opaque_delimiter()
-    }
-
-    /// Resolves a file-relative span within this node's original text.
-    /// Returns `None` outside the node or at invalid UTF-8 boundaries.
-    #[must_use]
-    pub fn text_at(&self, span: Span) -> Option<&'s str> {
-        self.text
-            .get(span.start.checked_sub(self.span.start)?..span.end.checked_sub(self.span.start)?)
-    }
-
-    /// Iterates over terminal nodes in source order. For lossless trees,
-    /// concatenating their text reconstructs the entire region.
-    pub fn leaves(&self) -> impl Iterator<Item = &Self> {
-        self.walk().filter(|node| node.children.is_empty())
-    }
-
-    /// Returns a preorder iterator over this node and all descendants.
-    #[must_use]
-    pub fn walk(&self) -> RuleNodeWalk<'_, 'g, 's> {
-        RuleNodeWalk { stack: vec![self] }
-    }
-
-    /// Returns the first named grammar-rule node with `rule_name`.
-    #[must_use]
-    pub fn find_rule(&self, rule_name: &str) -> Option<&RuleNode<'g, 's>> {
-        self.walk().find(|node| node.is_rule(rule_name))
-    }
-
-    /// Returns all named grammar-rule nodes with `rule_name`.
-    #[must_use]
-    pub fn find_rules(&self, rule_name: &str) -> Vec<&RuleNode<'g, 's>> {
-        self.walk().filter(|node| node.is_rule(rule_name)).collect()
-    }
-
-    /// Returns all nodes with the requested structural role.
-    #[must_use]
-    pub fn find_by_role(&self, role: RuleNodeRole) -> Vec<&RuleNode<'g, 's>> {
-        self.walk().filter(|node| node.role() == role).collect()
-    }
-
-    /// Returns the first direct child whose binding name matches.
-    ///
-    /// Bindings are attached by a parent `name:expr` wrapper; see
-    /// [`RuleExpression::Named`](crate::RuleExpression::Named). This helper searches only the direct
-    /// children of this node — the typical case where an action wants
-    /// the child a binding refers to.
-    #[must_use]
-    pub fn find_by_binding(&self, name: &str) -> Option<&RuleNode<'g, 's>> {
-        self.children
-            .iter()
-            .find(|child| child.binding_name == Some(name))
-    }
-
-    /// Returns the smallest node that fully contains `span`.
-    ///
-    /// This is useful when a caller has a source byte range and wants the most
-    /// specific parse-tree node that explains it.
-    #[must_use]
-    pub fn smallest_covering_span(&self, span: Span) -> Option<&RuleNode<'g, 's>> {
-        if !self.span.contains_span(span) {
-            return None;
-        }
-        self.children
-            .iter()
-            .filter_map(|child| child.smallest_covering_span(span))
-            .min_by_key(|node| node.span.end.saturating_sub(node.span.start))
-            .or(Some(self))
-    }
-
-    /// Returns every node in this subtree whose span is fully contained in
-    /// `span`, in preorder, including this node when it qualifies.
-    ///
-    /// Useful when a caller has an edit region or selection range and wants
-    /// every parse-tree node that is contained in it.
-    #[must_use]
-    pub fn descendants_in_span(&self, span: Span) -> Vec<&RuleNode<'g, 's>> {
-        self.walk()
-            .filter(|node| span.contains_span(node.span))
-            .collect()
-    }
-
-    /// Returns the path of nodes covering `offset`, root first.
-    ///
-    /// The returned vector starts at this node and walks down through the
-    /// children that contain `offset`, ending at the smallest covering node.
-    /// Returns an empty vector when this node does not contain `offset`.
-    #[must_use]
-    pub fn path_to_offset(&self, offset: usize) -> Vec<&RuleNode<'g, 's>> {
-        let mut path = Vec::new();
-        if !self.span.contains_offset(offset) {
-            return path;
-        }
-        let mut current = self;
-        path.push(current);
-        loop {
-            let next = current
-                .children
-                .iter()
-                .find(|child| child.span.contains_offset(offset));
-            match next {
-                Some(child) => {
-                    path.push(child);
-                    current = child;
-                }
-                None => return path,
-            }
-        }
-    }
-}
-
-impl RuleNode<'_, '_> {
-    /// Returns the deepest *named-rule* node whose span contains `offset`.
-    ///
-    /// Filters out literal, character-class, and opaque-region nodes
-    /// so the result is the most specific named grammar rule active
-    /// at the offset — useful for editor consumers that want to ask
-    /// "what rule is the cursor in?" without seeing punctuation
-    /// tokens.
-    ///
-    /// In a successful root parse this practically always returns
-    /// some named rule: when the offset falls on punctuation or
-    /// trivia, the walk falls back to the enclosing rule whose span
-    /// covers that text. `None` is reserved for the case where
-    /// `offset` lies entirely outside this subtree's span.
-    #[must_use]
-    pub fn rule_at_offset(&self, offset: usize) -> Option<&RuleNode<'_, '_>> {
-        self.path_to_offset(offset)
-            .into_iter()
-            .rev()
-            .find(|node| node.is_named())
-    }
-}
-
-/// Preorder iterator returned by [`RuleNode::walk`].
-///
-/// The iterator yields the root node first, then each child subtree in source
-/// order.
-pub struct RuleNodeWalk<'a, 'g, 's> {
-    stack: Vec<&'a RuleNode<'g, 's>>,
-}
-
-impl<'a, 'g, 's> Iterator for RuleNodeWalk<'a, 'g, 's> {
-    type Item = &'a RuleNode<'g, 's>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let node = self.stack.pop()?;
-        self.stack.extend(node.children.iter().rev());
-        Some(node)
-    }
-}
-
-/// Interpreted parse result returned by [`interpret_region`](crate::interpret_region).
-///
-/// The root is the node for the requested root rule. If complete-region parsing
-/// fails, callers receive [`ParseError`] instead.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Parse<'g, 's> {
-    /// Requested rule for ordinary parsing.
-    pub root: RuleNode<'g, 's>,
-}
-
-/// Partial parse report returned by [`inspect_region`](crate::inspect_region).
-///
-/// This is for inspection and tooling. It is not recovery and it does not make
-/// an incomplete parse successful: [`ParseReport::error`] is populated whenever
-/// complete-region parsing failed. When the root rule matched before trailing
-/// input failed, [`ParseReport::root`] preserves that matched tree so callers
-/// can still inspect it. [`crate::Parser::parse_syntax`] also retains
-/// unmatched bytes under a region wrapper on failure.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ParseReport<'g, 's> {
-    /// Matched root node, if the root rule itself matched.
-    pub root: Option<RuleNode<'g, 's>>,
-    /// Complete-region parse failure, if parsing did not consume the region.
-    pub error: Option<ParseError<'g>>,
-    /// Parser work counters collected while producing this report.
-    pub metrics: ParseMetrics,
-}
-
-impl<'g, 's> ParseReport<'g, 's> {
-    /// Returns true when the report represents a complete successful parse.
-    #[must_use]
-    pub const fn is_success(&self) -> bool {
-        self.root.is_some() && self.error.is_none()
-    }
-
-    /// Converts this report into the success/failure result shape used
-    /// by [`interpret_region`](crate::interpret_region).
-    pub fn into_result(self) -> Result<Parse<'g, 's>, ParseError<'g>> {
-        match (self.root, self.error) {
-            (Some(root), None) => Ok(Parse { root }),
-            (_, Some(error)) => Err(error),
-            (None, None) => Err(ParseError {
-                span: Span::default(),
-                expected: Vec::new(),
-            }),
-        }
-    }
-}
-
 /// Parser work counters for one interpreted parse.
 ///
 /// Region parsers defer expected fragments until the root fails. Work
@@ -546,77 +219,6 @@ pub struct ParseMetrics {
     /// of copying its subtree, so this counter measures matching work
     /// and memory, not the size of the returned tree.
     pub nodes_recorded: usize,
-}
-
-/// Counts parse tree nodes per rule name.
-///
-/// Pass a [`RuleNode`], usually [`Parse::root`], to summarize which grammar
-/// nodes contributed to a parse. This includes anonymous literal, character
-/// class, and opaque-region nodes. Use [`named_rule_counts`] when the caller
-/// wants counts for grammar rules only.
-#[must_use]
-pub fn rule_counts<'g>(root: &RuleNode<'g, '_>) -> Vec<RuleCount<'g>> {
-    let mut counts = Vec::<RuleCount>::new();
-    count_rule(root, &mut counts, true);
-    counts
-}
-
-/// Counts named grammar-rule nodes per rule name.
-///
-/// Pass a [`RuleNode`], usually [`Parse::root`], to summarize which named
-/// grammar rules contributed to a parse. Literal and character-class nodes
-/// are excluded from the counts.
-#[must_use]
-pub fn named_rule_counts<'g>(root: &RuleNode<'g, '_>) -> Vec<RuleCount<'g>> {
-    let mut counts = Vec::<RuleCount>::new();
-    count_rule(root, &mut counts, false);
-    counts
-}
-
-/// Count for one parse-tree rule name returned by [`rule_counts`].
-///
-/// This is a reporting/provenance record, not parser input. It lets callers
-/// show which rules were exercised without walking the parse tree themselves.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RuleCount<'g> {
-    /// Stable parse-tree node kind.
-    pub node_kind: RuleNodeKind<'g>,
-    /// Number of parse tree nodes for this rule.
-    pub node_count: usize,
-}
-
-impl<'g> RuleCount<'g> {
-    /// Returns the node label used when displaying this count.
-    #[must_use]
-    pub fn label(&self) -> RuleNodeKindLabel<'g> {
-        self.node_kind.label()
-    }
-
-    /// Returns the named grammar rule, if this count is for a named-rule node.
-    #[must_use]
-    pub const fn rule_name(&self) -> Option<&'g str> {
-        self.node_kind.name()
-    }
-}
-
-fn count_rule<'g>(
-    node: &RuleNode<'g, '_>,
-    counts: &mut Vec<RuleCount<'g>>,
-    include_anonymous: bool,
-) {
-    if include_anonymous || node.is_named() {
-        if let Some(count) = counts.iter_mut().find(|count| count.node_kind == node.kind) {
-            count.node_count = count.node_count.saturating_add(1);
-        } else {
-            counts.push(RuleCount {
-                node_kind: node.kind,
-                node_count: 1,
-            });
-        }
-    }
-    for child in &node.children {
-        count_rule(child, counts, include_anonymous);
-    }
 }
 
 pub(crate) enum Selector<'g> {

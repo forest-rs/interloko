@@ -50,7 +50,7 @@ pub enum SyntaxEvent<'g, 's> {
 ///
 /// Matching finishes before the first event. Failure (including trailing
 /// input) emits nothing. Events include an outer region and original trivia.
-/// This uses the match arena without constructing a [`crate::RuleNode`] tree.
+/// This uses the match arena without constructing a [`crate::SyntaxTree`] tree.
 /// Use [`crate::Parser::parse_syntax`] for partial trees on failure.
 pub fn visit_region_lossless<'g, 's>(
     grammar: &CompiledGrammar<'g>,

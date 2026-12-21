@@ -3,7 +3,7 @@
 mod ast;
 mod fixture;
 
-use arbeto::{CompiledGrammar, Parser, RuleNodeKind};
+use arbeto::{CompiledGrammar, Parser};
 use moor_compiler::{CompileOptions, parse_program_frontend, parse_to_cst};
 use std::hint::black_box;
 
@@ -118,20 +118,6 @@ impl TreeStats {
     }
 }
 
-fn check_syntax(cursor: arbeto::SyntaxCursor<'_, '_, '_>, node: &arbeto::RuleNode<'_, '_>) {
-    let element = cursor.element();
-    assert_eq!(element.kind, node.kind);
-    assert_eq!(element.span, node.span);
-    assert_eq!(element.text, node.text);
-    assert_eq!(element.binding_name, node.binding_name);
-    assert_eq!(element.alternative_name, node.alternative_name);
-    let mut children = cursor.children().filter(|c| !matches!(c.element().kind, RuleNodeKind::Trivia { .. }));
-    for child in &node.children {
-        check_syntax(children.next().unwrap(), child);
-    }
-    assert!(children.next().is_none());
-}
-
 fn main() {
     let file = std::fs::read_to_string(std::env::args_os().nth(1).unwrap()).unwrap();
     let grammar = fixture::grammar();
@@ -143,12 +129,12 @@ fn main() {
     let mut lowered = Vec::new();
     let mut parser = grammar.parser();
     for (address, source) in fixture::verbs(&file) {
-        let tree = parser.parse("verb", source, 0).into_result().unwrap().root;
+        let tree = parser.parse("verb", source, 0).unwrap();
         let syntax = parser.parse_syntax("verb", source, 19);
         assert!(syntax.errors.is_empty(), "{address}");
         let region = syntax.root_at(0).unwrap();
         assert_eq!(region.leaves().map(|n| n.text()).collect::<String>(), source);
-        check_syntax(region.find_rule("verb").unwrap(), &tree);
+        assert_eq!(region, tree.root());
         let ast = ast::Ast::lower(region.find_rule("verb").unwrap()).unwrap();
         assert_eq!(ast.ids().last(), Some(ast.root()));
         let ours = green(&mut parser, &rules, source);
@@ -182,9 +168,6 @@ fn main() {
     arbeto_stats.report("Arbeto");
     measure("mooR Rowan", &corpus, |s| {
         black_box(parse_to_cst(s));
-    });
-    compare_storage("Arbeto plain", &grammar, &corpus, |parser, s| {
-        black_box(parser.parse("verb", s, 0).into_result().unwrap());
     });
     compare_storage("Arbeto syntax", &grammar, &corpus, |parser, s| {
         black_box(parser.parse_syntax("verb", s, 0));

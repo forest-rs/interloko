@@ -27,7 +27,7 @@ use crate::grammar::{
     AlternativeId, CompiledGrammar, DeclarationId, First, ResolvedRule, RuleLookup, RuleShape,
     SourceAuthoredRule, TriviaMode, TriviaPolicy,
 };
-use crate::tree::{Parse, ParseMetrics, ParseReport, RuleNode, RuleNodeKind};
+use crate::tree::{ParseMetrics, RuleNodeKind};
 
 /// Successful expression match.
 ///
@@ -67,8 +67,7 @@ struct ApplyMatch {
 /// Index of a node in [`MatchArena::nodes`].
 type NodeId = usize;
 
-/// One node matched during a parse, before materialization as a
-/// [`RuleNode`].
+/// One candidate match. Only nodes in the winning derivation are emitted.
 struct MatchNode<'g> {
     /// Inline groups with multiple children share a run of links on memo hits.
     inline: bool,
@@ -97,8 +96,7 @@ struct ChildLink<'g> {
 /// Matching records nodes here and refers to them by [`NodeId`], so a
 /// memo hit hands back an id instead of copying a subtree. Nodes are
 /// immutable once recorded; nodes from abandoned alternatives stay
-/// unreferenced until the arena is dropped with the parse. The public
-/// [`RuleNode`] tree is materialized once, from the final root.
+/// unreferenced until parser storage is cleared.
 struct MatchArena<'g> {
     nodes: Vec<MatchNode<'g>>,
     /// Direct terminals of a token have no independent syntax. Nested rule
@@ -187,7 +185,7 @@ impl<'g> MatchArena<'g> {
         if shape == RuleShape::Token {
             self.pending.truncate(from);
             return self.record(
-                RuleNodeKind::Token { name, action_layer },
+                RuleNodeKind::Token { name },
                 start,
                 end,
                 0..0,
@@ -211,7 +209,7 @@ impl<'g> MatchArena<'g> {
         let children = self.store_links(from);
         self.pending.truncate(from);
         let node = self.record(
-            RuleNodeKind::Rule { name, action_layer },
+            RuleNodeKind::Rule { name },
             start,
             end,
             children,
@@ -254,26 +252,6 @@ impl<'g> MatchArena<'g> {
             children,
         });
         id
-    }
-
-    fn materialize<'s>(
-        &self,
-        link: ChildLink<'g>,
-        source: &'s str,
-        source_offset: usize,
-    ) -> RuleNode<'g, 's> {
-        let node = &self.nodes[link.node];
-        RuleNode {
-            kind: node.kind,
-            span: Span::new(source_offset + node.start, source_offset + node.end),
-            text: &source[node.start..node.end],
-            children: self.links[node.children.clone()]
-                .iter()
-                .map(|child| self.materialize(*child, source, source_offset))
-                .collect(),
-            binding_name: link.binding,
-            alternative_name: node.alternative_name,
-        }
     }
 }
 
@@ -549,16 +527,6 @@ impl<'a, 'g, 's> ParseContext<'a, 'g, 's> {
         self.arena.nodes[node].end
     }
 
-    /// Builds the public tree for a recorded node.
-    fn rule_node(&self, node: NodeId) -> RuleNode<'g, 's> {
-        let link = ChildLink {
-            node,
-            binding: None,
-        };
-        self.arena
-            .materialize(link, self.source, self.source_offset)
-    }
-
     fn finish_metrics(&self) -> ParseMetrics {
         ParseMetrics {
             memo_entries: self
@@ -676,69 +644,6 @@ struct ApplyMemoKey {
     arguments: usize,
     caller_frame: Option<usize>,
     in_trivia: bool,
-}
-
-/// Interprets `root_rule` over a complete source region.
-///
-/// `rules` normally comes from [`parse_grammar_source`](crate::parse_grammar_source). On success, returns a
-/// [`Parse`] tree rooted at `root_rule`. On failure, returns a [`ParseError`].
-/// `source_offset` is added to every reported [`Span`], which lets callers
-/// parse an embedded region while preserving outer source coordinates.
-///
-/// Use [`interpret_region_compiled`] with a pre-built [`CompiledGrammar`] for
-/// repeated calls against the same rules. This slice entry point builds a
-/// temporary program for each call.
-pub fn interpret_region<'g, 's>(
-    rules: &[SourceAuthoredRule<'g>],
-    root_rule: &'g str,
-    source: &'s str,
-    source_offset: usize,
-) -> Result<Parse<'g, 's>, ParseError<'g>> {
-    inspect_region(rules, root_rule, source, source_offset).into_result()
-}
-
-/// Same as [`interpret_region`] but accepts a pre-built [`CompiledGrammar`].
-///
-/// Reuses the grammar's program and name index across calls.
-pub fn interpret_region_compiled<'g, 's>(
-    grammar: &CompiledGrammar<'g>,
-    root_rule: &'g str,
-    source: &'s str,
-    source_offset: usize,
-) -> Result<Parse<'g, 's>, ParseError<'g>> {
-    inspect_region_compiled(grammar, root_rule, source, source_offset).into_result()
-}
-
-/// Interprets `root_rule` and returns the matched root plus any complete-region
-/// failure.
-///
-/// This is the inspection-oriented sibling of [`interpret_region`]. Use it when
-/// a caller wants to display a partial tree after the root rule matched but
-/// trailing input prevented a complete parse.
-#[must_use]
-pub fn inspect_region<'g, 's>(
-    rules: &[SourceAuthoredRule<'g>],
-    root_rule: &'g str,
-    source: &'s str,
-    source_offset: usize,
-) -> ParseReport<'g, 's> {
-    let lookup = RuleLookup::from_slice(rules);
-    let program = Program::compile(lookup);
-    inspect_region_with(
-        &mut ParseStorage::new().start(source, source_offset, lookup.with_program(&program)),
-        root_rule,
-    )
-}
-
-/// Same as [`inspect_region`] but accepts a pre-built [`CompiledGrammar`].
-#[must_use]
-pub fn inspect_region_compiled<'g, 's>(
-    grammar: &CompiledGrammar<'g>,
-    root_rule: &'g str,
-    source: &'s str,
-    source_offset: usize,
-) -> ParseReport<'g, 's> {
-    grammar.parser().parse(root_rule, source, source_offset)
 }
 
 struct Repetition<'g> {
@@ -861,18 +766,6 @@ fn next_char_boundary(source: &str, position: usize) -> usize {
         next += 1;
     }
     next
-}
-
-fn inspect_region_with<'g, 's>(
-    context: &mut ParseContext<'_, 'g, 's>,
-    root_rule: &'g str,
-) -> ParseReport<'g, 's> {
-    let (root, error) = match_region(context, root_rule);
-    ParseReport {
-        root: root.map(|id| context.rule_node(id)),
-        error,
-        metrics: context.finish_metrics(),
-    }
 }
 
 // An unsuccessful alternative is normal, including the final iteration
@@ -1909,10 +1802,10 @@ mod tests {
         let mut capacity = None;
         for (source, offset, valid) in cases {
             let report =
-                inspect_region_with(&mut storage.start(source, offset, g.lookup()), "root");
-            assert_eq!(report.is_success(), valid);
+                syntax::parse(&mut storage.start(source, offset, g.lookup()), "root", None);
+            assert_eq!(report.errors.is_empty(), valid);
             // Includes work counters, diagnostic expectations and absolute spans.
-            assert_eq!(report, inspect_region_compiled(&g, "root", source, offset));
+            assert_eq!(report, g.parser().parse_syntax("root", source, offset));
 
             assert!(storage.arena.nodes.is_empty());
             assert!(storage.choices.is_empty());

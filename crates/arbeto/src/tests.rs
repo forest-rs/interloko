@@ -7,6 +7,27 @@ use alloc::vec::Vec;
 use crate::class::character_class_contains;
 use crate::*;
 
+// Some tests deliberately exercise incomplete or malformed rule sets.
+fn inspect_rules<'g, 's>(
+    rules: &[SourceAuthoredRule<'g>],
+    root: &'g str,
+    input: &'s str,
+    offset: usize,
+) -> SyntaxTree<'g, 's> {
+    CompiledGrammar::compile(rules.to_vec())
+        .parser()
+        .parse_syntax(root, input, offset)
+}
+
+fn parse_rules<'g, 's>(
+    rules: &[SourceAuthoredRule<'g>],
+    root: &'g str,
+    input: &'s str,
+    offset: usize,
+) -> Result<SyntaxTree<'g, 's>, ParseError<'g>> {
+    inspect_rules(rules, root, input, offset).into_result()
+}
+
 #[test]
 fn recovering_parse_skips_one_run_and_resumes_when_possible() {
     let g = CompiledGrammar::compile(parse_grammar_source(
@@ -74,9 +95,9 @@ fn packrat_memo_reuses_successful_rule_application() {
          rule item = [a]\n\
          end\n",
     );
-    let report = inspect_region(&rules, "root", "ay", 0);
+    let report = inspect_rules(&rules, "root", "ay", 0);
 
-    assert!(report.is_success());
+    assert!(report.errors.is_empty());
     assert_eq!(report.metrics.memo_hits, 1);
     assert_eq!(report.metrics.memo_misses, 2);
     assert_eq!(report.metrics.memo_entries, 2);
@@ -84,18 +105,18 @@ fn packrat_memo_reuses_successful_rule_application() {
 
 #[test]
 fn packrat_memo_reuses_failed_rule_application() {
-    // The first alternative records that `item` cannot match at
-    // byte 0. The second alternative should reuse that failure
+    // The first alternative records that `item` cannot match after consuming the prefix
+    // at byte 0. The second alternative should reuse that failure
     // rather than matching `item` again.
     let rules = parse_grammar_source(
         "grammar tiny\n\
          rule root = item `x` | item `y`\n\
-         rule item = [a]\n\
+         rule item = [a] `z`\n\
          end\n",
     );
-    let report = inspect_region(&rules, "root", "by", 0);
+    let report = inspect_rules(&rules, "root", "ab", 0);
 
-    assert!(!report.is_success());
+    assert!(!report.errors.is_empty());
     // The recognition and diagnostic passes each hit the failed item once.
     assert_eq!(report.metrics.memo_hits, 2);
     assert_eq!(report.metrics.memo_misses, 4);
@@ -114,9 +135,9 @@ fn packrat_memo_keys_inherited_rules_by_authoring_scope() {
         parse_grammar_source("grammar child\nrule root = item `x` | super.item `y`\nend\n"),
         &parent,
     );
-    let report = inspect_region_compiled(&child, "root", "ay", 0);
+    let report = child.parser().parse_syntax("root", "ay", 0);
 
-    assert!(report.is_success());
+    assert!(report.errors.is_empty());
     assert_eq!(report.metrics.memo_hits, 1);
     assert_eq!(report.metrics.memo_misses, 2);
     assert_eq!(report.metrics.memo_entries, 2);
@@ -141,8 +162,8 @@ fn packrat_memo_distinguishes_overrides_at_the_same_declaration_index() {
 
     // Both rules pass the first-character check. The override fails on
     // the second character and must not mask the parent at byte zero.
-    let report = inspect_region_compiled(&child, "root", "a", 0);
-    assert!(report.is_success());
+    let report = child.parser().parse_syntax("root", "a", 0);
+    assert!(report.errors.is_empty());
     assert_eq!(report.metrics.memo_entries, 3);
 }
 
@@ -164,7 +185,7 @@ fn compiled_name_index_disambiguates_shared_prefixes_and_duplicates() {
             .collect(),
     );
     for (name, text) in entries {
-        assert!(interpret_region_compiled(&grammar, name, text, 0).is_ok());
+        assert!(grammar.parser().parse(name, text, 0).is_ok());
     }
     assert!(grammar.rule("keyword-else").is_none());
 }
@@ -188,14 +209,26 @@ fn linked_choice_uses_overridden_prefixes_and_the_entry_trivia_policy() {
         ),
         &base,
     );
-    let parse = interpret_region_compiled(&child, "root", "__Cat", 10).unwrap();
-    assert!(parse.root.children[0].is_rule("second"));
-    assert_eq!(parse.root.children[0].span, Span::new(12, 15));
-    assert!(interpret_region_compiled(&child, "root", "b", 0).is_err());
-    assert!(interpret_region_compiled(&base, "root", "b", 0).is_ok());
+    let parse = child.parser().parse("root", "__Cat", 10).unwrap();
+    assert!(
+        parse
+            .matched()
+            .unwrap()
+            .children()
+            .next()
+            .unwrap()
+            .is_rule("second")
+    );
+    assert_eq!(
+        parse.matched().unwrap().children().next().unwrap().span(),
+        Span::new(12, 15)
+    );
+    assert!(child.parser().parse("root", "b", 0).is_err());
+    assert!(base.parser().parse("root", "b", 0).is_ok());
     // With default trivia, only root and the winning rule are attempted.
     assert_eq!(
-        inspect_region_compiled(&base, "root", "c", 0)
+        base.parser()
+            .parse_syntax("root", "c", 0)
             .metrics
             .rule_attempts,
         2
@@ -217,14 +250,24 @@ fn linked_pairs_preserve_grouping_backtracking_and_empty_iterations() {
          rule empty = ``
          end",
     );
-    let grammar = CompiledGrammar::compile(rules.clone());
+    let grammar = CompiledGrammar::compile(rules);
     // The last plus belongs to root. The failed pair must leave no child
     // in sum, and the recursive power must retain its right grouping.
-    let parse = interpret_region_compiled(&grammar, "root", "1+2^3^4+", 0).unwrap();
-    let sum = &parse.root.children[0];
-    assert_eq!(sum.children.len(), 3);
-    assert_eq!(sum.children[2].span, Span::new(2, 7));
-    assert_eq!(sum.children[2].children[2].span, Span::new(4, 7));
+    let parse = grammar.parser().parse("root", "1+2^3^4+", 0).unwrap();
+    let sum = &parse.matched().unwrap().children().next().unwrap();
+    assert_eq!(sum.children().count(), 3);
+    assert_eq!(sum.children().nth(2).unwrap().span(), Span::new(2, 7));
+    assert_eq!(
+        sum.children()
+            .nth(2)
+            .unwrap()
+            .children()
+            .nth(2)
+            .unwrap()
+            .span(),
+        Span::new(4, 7)
+    );
+    let mut parser = grammar.parser();
     for (root, text) in [
         ("root", "1+2^3^4+"),
         ("root", "1 + 2 + 3 +"),
@@ -234,8 +277,8 @@ fn linked_pairs_preserve_grouping_backtracking_and_empty_iterations() {
         ("optional", "1"),
     ] {
         assert_eq!(
-            interpret_region_compiled(&grammar, root, text, 7),
-            interpret_region(&rules, root, text, 7)
+            grammar.parser().parse(root, text, 7),
+            parser.parse(root, text, 7)
         );
     }
 }
@@ -259,10 +302,19 @@ fn linked_pairs_apply_each_overrides_trivia_policy() {
         ),
         &base,
     );
-    let parse = interpret_region_compiled(&child, "root", "b-_b", 5).unwrap();
-    assert_eq!(parse.root.children[2].span, Span::new(8, 9));
-    assert!(interpret_region_compiled(&child, "root", "b_-b", 5).is_err());
-    assert!(interpret_region_compiled(&base, "root", "a + a", 5).is_ok());
+    let parse = child.parser().parse("root", "b-_b", 5).unwrap();
+    assert_eq!(
+        parse
+            .matched()
+            .unwrap()
+            .named_children()
+            .nth(2)
+            .unwrap()
+            .span(),
+        Span::new(8, 9)
+    );
+    assert!(child.parser().parse("root", "b_-b", 5).is_err());
+    assert!(base.parser().parse("root", "a + a", 5).is_ok());
 }
 
 #[test]
@@ -277,7 +329,8 @@ fn linked_choices_preserve_order_empty_literals_and_diagnostics() {
          rule empty = ``
          end",
     );
-    let grammar = CompiledGrammar::compile(rules.clone());
+    let grammar = CompiledGrammar::compile(rules);
+    let mut parser = grammar.parser();
     for (root, text) in [
         ("root", "car"),
         ("root", "Cat"),
@@ -287,8 +340,8 @@ fn linked_choices_preserve_order_empty_literals_and_diagnostics() {
         ("nullable", ""),
     ] {
         assert_eq!(
-            interpret_region_compiled(&grammar, root, text, 3),
-            interpret_region(&rules, root, text, 3)
+            grammar.parser().parse(root, text, 3),
+            parser.parse(root, text, 3)
         );
     }
 }
@@ -311,9 +364,9 @@ fn choices_with_local_helpers_keep_their_authoring_scope() {
         ),
         &base,
     );
-    assert!(interpret_region_compiled(&child, "root", "a", 0).is_ok());
-    assert!(interpret_region_compiled(&child, "root", "d", 0).is_ok());
-    assert!(interpret_region_compiled(&child, "root", "c", 0).is_err());
+    assert!(child.parser().parse("root", "a", 0).is_ok());
+    assert!(child.parser().parse("root", "d", 0).is_ok());
+    assert!(child.parser().parse("root", "c", 0).is_err());
 }
 
 #[test]
@@ -329,9 +382,9 @@ fn packrat_memo_reuses_parametric_application() {
          rule digit = [0-9]\n\
          end\n",
     );
-    let report = inspect_region(&rules, "root", "1,2y", 0);
+    let report = inspect_rules(&rules, "root", "1,2y", 0);
 
-    assert!(report.is_success());
+    assert!(report.errors.is_empty());
     assert_eq!(report.metrics.memo_hits, 1);
     assert_eq!(report.metrics.memo_misses, 4);
     assert_eq!(report.metrics.memo_entries, 4);
@@ -356,8 +409,8 @@ fn packrat_memo_lookups_stay_bounded_as_input_grows() {
     let rule_count = rules.len();
     let metrics_for = |statements: usize| {
         let source = "alpha = beta; f(x); gamma;\n".repeat(statements);
-        let report = inspect_region(&rules, "source", &source, 0);
-        assert!(report.is_success());
+        let report = inspect_rules(&rules, "source", &source, 0);
+        assert!(report.errors.is_empty());
         report.metrics
     };
     let sizes = [metrics_for(16), metrics_for(32), metrics_for(64)];
@@ -395,20 +448,20 @@ fn packrat_memo_hit_shares_the_recorded_subtree() {
          end\n",
     );
     let source = alloc::format!("{}y", "a".repeat(64));
-    let report = inspect_region(&rules, "root", &source, 0);
+    let report = inspect_rules(&rules, "root", &source, 0);
 
-    assert!(report.is_success());
+    assert!(report.errors.is_empty());
     assert_eq!(report.metrics.memo_hits, 1);
-    let root = report.root.expect("root matched");
+    let root = report.matched().expect("root matched");
     let list = root.find_rule("list").expect("list child");
-    assert_eq!(list.children.len(), 64);
+    assert_eq!(list.children().count(), 64);
     // 64 class leaves, 64 `item` nodes, `list`, `y`, and `root`.
     assert_eq!(root.walk().count(), 64 + 64 + 3);
     assert_eq!(report.metrics.nodes_recorded, root.walk().count());
 }
 
 #[test]
-fn snapshot_queries_agree_with_plain_rules_and_retain_trivia() {
+fn snapshot_queries_preserve_matched_rules_and_trivia() {
     let g = CompiledGrammar::compile(parse_grammar_source(
         "rule pair = name `:` type-name
          rule name = [A-Za-z]+
@@ -416,31 +469,14 @@ fn snapshot_queries_agree_with_plain_rules_and_retain_trivia() {
     ));
     let input = "radius: <integer>";
     let mut parser = g.parser();
-    let plain = parser.parse("pair", input, 100).into_result().unwrap();
-    let snapshot = parser
-        .parse_syntax("pair", input, 100)
-        .into_result()
-        .unwrap()
-        .into_snapshot();
+    let original = parser.parse("pair", input, 100).unwrap();
+    let snapshot = parser.parse("pair", input, 100).unwrap().into_snapshot();
     let pair = snapshot.root().find_rule("pair").unwrap();
-    assert_eq!(pair.span(), plain.root.span);
+    assert_eq!(pair, original.matched().unwrap());
     assert_eq!(pair.text(), input);
-    for offset in 99..=118 {
-        assert_eq!(
-            pair.rule_at_offset(offset).map(|n| n.name()),
-            plain.root.rule_at_offset(offset).map(|n| n.name())
-        );
-        assert!(
-            pair.path_to_offset(offset)
-                .filter(|n| n.element().kind.role() != RuleNodeRole::Trivia)
-                .map(|n| (n.name(), n.span()))
-                .eq(plain
-                    .root
-                    .path_to_offset(offset)
-                    .iter()
-                    .map(|n| (n.name(), n.span)))
-        );
-    }
+    assert_eq!(pair.span(), Span::new(100, 117));
+    assert!(pair.rule_at_offset(99).is_none());
+    assert!(pair.rule_at_offset(117).is_none());
     assert_eq!(pair.rule_at_offset(109).unwrap().text(), "integer");
     assert_eq!(pair.rule_at_offset(106).unwrap().name(), Some("pair"));
     assert_eq!(
@@ -487,16 +523,15 @@ fn empty_selection_and_byte_lookup_distinguish_zero_width_matches() {
 fn parses_and_interprets_tiny_grammar() {
     let grammar = "grammar tiny\nrule pair = name `:` type-name\nrule name = [A-Za-z]+ \nrule type-name = `<` name `>`\nend\n";
     let rules = parse_grammar_source(grammar);
-    let parse =
-        interpret_region(&rules, "pair", "radius: <integer>", 100).expect("pair should parse");
+    let parse = parse_rules(&rules, "pair", "radius: <integer>", 100).expect("pair should parse");
 
-    assert_eq!(parse.root.name(), Some("pair"));
-    assert_eq!(parse.root.span, Span::new(100, 117));
+    assert_eq!(parse.matched().unwrap().name(), Some("pair"));
+    assert_eq!(parse.matched().unwrap().span(), Span::new(100, 117));
     assert!(
         parse
-            .root
-            .children
-            .iter()
+            .matched()
+            .unwrap()
+            .children()
             .any(|child| child.is_rule("name"))
     );
 }
@@ -505,68 +540,73 @@ fn parses_and_interprets_tiny_grammar() {
 fn exposes_node_roles_and_queries() {
     let grammar = "grammar tiny\nrule pair = name `:` type-name\nrule name = [A-Za-z_]+ \nrule type-name = `<` name `>`\nend\n";
     let rules = parse_grammar_source(grammar);
-    let parse =
-        interpret_region(&rules, "pair", "radius: <integer>", 100).expect("pair should parse");
+    let parse = parse_rules(&rules, "pair", "radius: <integer>", 100).expect("pair should parse");
 
-    assert_eq!(parse.root.role(), RuleNodeRole::NamedRule);
-    assert!(parse.root.is_named());
+    assert_eq!(
+        parse.matched().unwrap().element().kind.role(),
+        RuleNodeRole::NamedRule
+    );
+    assert!(parse.matched().unwrap().name().is_some());
 
     let colon = parse
-        .root
-        .find_by_role(RuleNodeRole::Literal)
+        .matched()
+        .unwrap()
+        .walk()
+        .filter(|node| node.element().kind.role() == RuleNodeRole::Literal)
+        .collect::<Vec<_>>()
         .into_iter()
-        .find(|node| node.literal() == Some(":"))
+        .find(|node| node.element().kind.literal() == Some(":"))
         .expect("literal colon node");
-    assert_eq!(colon.text, ":");
-    assert!(colon.is_anonymous());
+    assert_eq!(colon.text(), ":");
+    assert!(colon.name().is_none());
 
-    let class_nodes = parse.root.find_by_role(RuleNodeRole::CharacterClass);
+    let class_nodes = parse
+        .matched()
+        .unwrap()
+        .walk()
+        .filter(|node| node.element().kind.role() == RuleNodeRole::CharacterClass)
+        .collect::<Vec<_>>();
     assert!(
         class_nodes
             .iter()
-            .any(|node| node.character_class() == Some("A-Za-z_"))
+            .any(|node| node.element().kind.character_class() == Some("A-Za-z_"))
     );
 
-    let names = parse.root.find_rules("name");
+    let names = parse
+        .matched()
+        .unwrap()
+        .walk()
+        .filter(|node| node.is_rule("name"))
+        .collect::<Vec<_>>();
     assert_eq!(names.len(), 2);
-    assert_eq!(names[0].text, "radius");
-    assert_eq!(names[1].text, "integer");
+    assert_eq!(names[0].text(), "radius");
+    assert_eq!(names[1].text(), "integer");
 
     let covering = parse
-        .root
+        .matched()
+        .unwrap()
         .smallest_covering_span(Span::new(109, 116))
         .expect("covering type name");
     assert_eq!(covering.name(), Some("name"));
-    assert_eq!(covering.text, "integer");
+    assert_eq!(covering.text(), "integer");
 
     let walked = parse
-        .root
+        .matched()
+        .unwrap()
         .walk()
-        .map(|node| alloc::format!("{}", node.kind.label()))
+        .map(|node| alloc::format!("{}", node.element().kind.label()))
         .collect::<Vec<_>>();
     assert_eq!(walked[0], "pair");
     assert!(walked.iter().any(|item| item == "type-name"));
 
-    let all_counts = rule_counts(&parse.root);
-    assert!(
-        all_counts
-            .iter()
-            .any(|count| count.node_kind == RuleNodeKind::Literal { value: ":" })
-    );
-    let named_counts = named_rule_counts(&parse.root);
-    assert!(named_counts.iter().all(|count| count.rule_name().is_some()));
-    assert!(
-        named_counts
-            .iter()
-            .any(|count| count.rule_name() == Some("pair"))
-    );
+    assert_eq!(parse.root().walk().filter(|n| n.is_rule("pair")).count(), 1);
 }
 
 #[test]
 fn reports_expected_fragments() {
     let grammar = "grammar digits\nrule digits = [0-9]+\nend\n";
     let rules = parse_grammar_source(grammar);
-    let error = interpret_region(&rules, "digits", "", 30).expect_err("digits should fail");
+    let error = parse_rules(&rules, "digits", "", 30).expect_err("digits should fail");
 
     assert_eq!(error.span, Span::new(30, 30));
     assert_eq!(
@@ -581,8 +621,7 @@ fn reports_unexpected_fragments_for_literal_failures() {
                    rule declaration = `define` (`class` | `generic`)\n\
                    end\n";
     let rules = parse_grammar_source(grammar);
-    let error =
-        interpret_region(&rules, "declaration", "define classs", 50).expect_err("bad keyword");
+    let error = parse_rules(&rules, "declaration", "define classs", 50).expect_err("bad keyword");
 
     assert_eq!(error.span, Span::new(57, 63));
     assert_eq!(
@@ -601,15 +640,15 @@ fn interprets_choice_optional_and_repetition() {
                    rule items = item+\n\
                    end\n";
     let rules = parse_grammar_source(grammar);
-    let parse = interpret_region(&rules, "items", "a! b", 10).expect("items parse");
+    let parse = parse_rules(&rules, "items", "a! b", 10).expect("items parse");
 
-    assert_eq!(parse.root.span, Span::new(10, 14));
+    assert_eq!(parse.matched().unwrap().span(), Span::new(10, 14));
     assert_eq!(
         parse
-            .root
-            .children
-            .iter()
-            .map(|child| (child.name().unwrap_or(""), child.text))
+            .matched()
+            .unwrap()
+            .named_children()
+            .map(|child| (child.name().unwrap_or(""), child.text()))
             .collect::<Vec<_>>(),
         vec![("item", "a!"), ("item", "b")]
     );
@@ -619,7 +658,7 @@ fn interprets_choice_optional_and_repetition() {
 fn reports_trailing_input_as_region_error() {
     let grammar = "grammar one\nrule root = `ok`\nend\n";
     let rules = parse_grammar_source(grammar);
-    let error = interpret_region(&rules, "root", "ok nope", 5).expect_err("trailing input");
+    let error = parse_rules(&rules, "root", "ok nope", 5).expect_err("trailing input");
 
     assert_eq!(error.span, Span::new(8, 12));
     assert_eq!(error.expected, vec![ExpectedFragment::EndOfRegion]);
@@ -629,25 +668,28 @@ fn reports_trailing_input_as_region_error() {
 fn reports_partial_root_for_trailing_input() {
     let grammar = "grammar one\nrule root = `ok`\nend\n";
     let rules = parse_grammar_source(grammar);
-    let report = inspect_region(&rules, "root", "ok nope", 5);
+    let report = inspect_rules(&rules, "root", "ok nope", 5);
 
-    assert!(!report.is_success());
-    assert_eq!(report.root.as_ref().map(|node| node.text), Some("ok"));
+    assert!(!report.errors.is_empty());
     assert_eq!(
-        report.error.as_ref().map(|error| error.span),
+        report.matched().as_ref().map(|node| node.text()),
+        Some("ok")
+    );
+    assert_eq!(
+        report.errors.first().map(|error| error.span),
         Some(Span::new(8, 12))
     );
     assert_eq!(
-        report.error.as_ref().map(|error| error.expected.as_slice()),
+        report.errors.first().map(|error| error.expected.as_slice()),
         Some(&[ExpectedFragment::EndOfRegion][..])
     );
 
-    let root_failure = inspect_region(&rules, "root", "nope", 5);
-    assert!(root_failure.root.is_none());
+    let root_failure = inspect_rules(&rules, "root", "nope", 5);
+    assert!(root_failure.matched().is_none());
     assert_eq!(
         root_failure
-            .error
-            .as_ref()
+            .errors
+            .first()
             .map(|error| error.expected.as_slice()),
         Some(&[ExpectedFragment::Literal("ok")][..])
     );
@@ -680,7 +722,7 @@ fn ordinary_rule_cycles_fail_at_the_original_source_position() {
         "grammar cycle\nrule root = other\nrule other = root\nend\n",
     ] {
         let rules = parse_grammar_source(grammar);
-        let error = interpret_region(&rules, "root", "x", 37).expect_err("cyclic path");
+        let error = parse_rules(&rules, "root", "x", 37).expect_err("cyclic path");
         assert_eq!(error.span, Span::new(37, 38));
         assert!(error.expected.contains(&ExpectedFragment::Rule("root")));
     }
@@ -691,9 +733,9 @@ fn cyclic_choice_path_leaves_a_noncyclic_alternative_available() {
     let grammar =
         "grammar cycle\nrule root = first | `ok`\nrule first = second\nrule second = first\nend\n";
     let rules = parse_grammar_source(grammar);
-    let parsed = interpret_region(&rules, "root", "ok", 37).expect("fallback alternative");
-    assert_eq!(parsed.root.text, "ok");
-    assert_eq!(parsed.root.span, Span::new(37, 39));
+    let parsed = parse_rules(&rules, "root", "ok", 37).expect("fallback alternative");
+    assert_eq!(parsed.matched().unwrap().text(), "ok");
+    assert_eq!(parsed.matched().unwrap().span(), Span::new(37, 39));
 }
 
 #[test]
@@ -704,18 +746,18 @@ fn left_recursive_rule_matches_left_associatively() {
                    rule term = [0-9]\n\
                    end\n";
     let rules = parse_grammar_source(grammar);
-    let parse = interpret_region(&rules, "expr", "1+2+3", 0).expect("expr parse");
+    let parse = parse_rules(&rules, "expr", "1+2+3", 0).expect("expr parse");
     // The root represents the outermost `expr`. Left-associative: the
     // first child is itself an expr that matched `1+2`; the last two
     // tokens are the `+` literal and the `3` term.
-    assert_eq!(parse.root.text, "1+2+3");
+    assert_eq!(parse.matched().unwrap().text(), "1+2+3");
     let inner_expr = parse
-        .root
-        .children
-        .iter()
+        .matched()
+        .unwrap()
+        .children()
         .find(|child| child.is_rule("expr"))
         .expect("nested expr");
-    assert_eq!(inner_expr.text, "1+2");
+    assert_eq!(inner_expr.text(), "1+2");
 }
 
 #[test]
@@ -726,7 +768,7 @@ fn left_recursive_rule_falls_through_when_seed_fails() {
                    end\n";
     let rules = parse_grammar_source(grammar);
     // No digit at all → seed (term) fails; expr fails.
-    let error = interpret_region(&rules, "expr", "+5", 0).expect_err("no seed");
+    let error = parse_rules(&rules, "expr", "+5", 0).expect_err("no seed");
     assert!(
         error
             .expected
@@ -744,8 +786,8 @@ fn left_recursive_rule_stops_growing_on_tail_failure() {
     let rules = parse_grammar_source(grammar);
     // Seed matches `1`, tail starts `+2` which extends, then `;3`
     // doesn't match `+`, so growth stops at `1+2`.
-    let parse = interpret_region(&rules, "expr", "1+2", 0).expect("partial parse");
-    assert_eq!(parse.root.text, "1+2");
+    let parse = parse_rules(&rules, "expr", "1+2", 0).expect("partial parse");
+    assert_eq!(parse.matched().unwrap().text(), "1+2");
 }
 
 #[test]
@@ -757,8 +799,8 @@ fn left_recursive_rule_with_bare_self_alternative_does_not_loop() {
     // than recursing into itself forever.
     let grammar = "grammar tiny\nrule expr = expr | `a`\nend\n";
     let rules = parse_grammar_source(grammar);
-    let parse = interpret_region(&rules, "expr", "a", 0).expect("base seed");
-    assert_eq!(parse.root.text, "a");
+    let parse = parse_rules(&rules, "expr", "a", 0).expect("base seed");
+    assert_eq!(parse.matched().unwrap().text(), "a");
 }
 
 #[test]
@@ -771,15 +813,16 @@ fn left_recursive_rule_with_named_self_reference_matches_and_binds() {
                    rule term = [0-9]\n\
                    end\n";
     let rules = parse_grammar_source(grammar);
-    let parse = interpret_region(&rules, "expr", "1+2+3", 0).expect("expr parse");
-    assert_eq!(parse.root.text, "1+2+3");
+    let parse = parse_rules(&rules, "expr", "1+2+3", 0).expect("expr parse");
+    assert_eq!(parse.matched().unwrap().text(), "1+2+3");
     let lhs = parse
-        .root
-        .find_by_binding("lhs")
+        .matched()
+        .unwrap()
+        .child_by_binding("lhs")
         .expect("lhs binding on inner expr");
     // The bound child is itself an `expr` rule that matched `1+2`.
     assert_eq!(lhs.name(), Some("expr"));
-    assert_eq!(lhs.text, "1+2");
+    assert_eq!(lhs.text(), "1+2");
 }
 
 #[test]
@@ -792,7 +835,7 @@ fn left_recursive_rule_with_named_self_reference_does_not_loop_on_seed_failure()
                    rule term = [0-9]\n\
                    end\n";
     let rules = parse_grammar_source(grammar);
-    let error = interpret_region(&rules, "expr", "+5", 0).expect_err("no seed");
+    let error = parse_rules(&rules, "expr", "+5", 0).expect_err("no seed");
     assert!(
         error
             .expected
@@ -828,15 +871,15 @@ fn compiled_grammar_with_parent_inherits_lookups() {
 
     // Child override wins for `shared`.
     let shared = child.rule("shared").expect("shared in child");
-    let parse = interpret_region_compiled(&child, "shared", "child", 0).expect("child");
-    assert_eq!(parse.root.text, "child");
+    let parse = child.parser().parse("shared", "child", 0).expect("child");
+    assert_eq!(parse.matched().unwrap().text(), "child");
     assert_eq!(shared.name, "shared");
 
     // Inherited rule resolves through the chain.
     let digit = child.rule("digit").expect("digit inherited");
     assert_eq!(digit.name, "digit");
-    let parse = interpret_region_compiled(&child, "digit", "5", 0).expect("digit");
-    assert_eq!(parse.root.text, "5");
+    let parse = child.parser().parse("digit", "5", 0).expect("digit");
+    assert_eq!(parse.matched().unwrap().text(), "5");
 }
 
 #[test]
@@ -848,8 +891,11 @@ fn compiled_grammar_with_parent_chains_through_ancestor_references() {
     let child_rules = parse_grammar_source("grammar child\nrule greeting = `hi` name\nend\n");
     let child = CompiledGrammar::compile_with_parent(child_rules, &parent);
 
-    let parse = interpret_region_compiled(&child, "greeting", "hi Bob", 0).expect("greeting parse");
-    assert_eq!(parse.root.text, "hi Bob");
+    let parse = child
+        .parser()
+        .parse("greeting", "hi Bob", 0)
+        .expect("greeting parse");
+    assert_eq!(parse.matched().unwrap().text(), "hi Bob");
 }
 
 #[test]
@@ -898,9 +944,11 @@ fn super_rule_dispatches_to_parent_definition() {
         "grammar child extends parent\nrule greeting := super.greeting `world`\nend\n",
     );
     let child = CompiledGrammar::compile_with_parent(child_rules, &parent);
-    let parse = interpret_region_compiled(&child, "greeting", "hello world", 0)
+    let parse = child
+        .parser()
+        .parse("greeting", "hello world", 0)
         .expect("super splices in parent definition");
-    assert_eq!(parse.root.text, "hello world");
+    assert_eq!(parse.matched().unwrap().text(), "hello world");
 }
 
 #[test]
@@ -915,12 +963,16 @@ fn super_rule_keeps_local_helpers_in_the_parent_scope() {
          end\n",
     );
     let child = CompiledGrammar::compile_with_parent(child_rules, &parent);
-    let parse = interpret_region_compiled(&child, "outer", "12", 0)
+    let parse = child
+        .parser()
+        .parse("outer", "12", 0)
         .expect("super.outer matches parent's inner, not child's override");
-    assert_eq!(parse.root.text, "12");
-    let child_inner_parse = interpret_region_compiled(&child, "inner", "9", 0)
+    assert_eq!(parse.matched().unwrap().text(), "12");
+    let child_inner_parse = child
+        .parser()
+        .parse("inner", "9", 0)
         .expect("child's own inner still uses the override");
-    assert_eq!(child_inner_parse.root.text, "9");
+    assert_eq!(child_inner_parse.matched().unwrap().text(), "9");
 }
 
 #[test]
@@ -928,7 +980,7 @@ fn super_rule_without_parent_fails_to_match() {
     let grammar = CompiledGrammar::compile(parse_grammar_source(
         "grammar lonely\nrule greeting = super.greeting\nend\n",
     ));
-    let result = interpret_region_compiled(&grammar, "greeting", "hello", 0);
+    let result = grammar.parser().parse("greeting", "hello", 0);
     assert!(
         result.is_err(),
         "super reference against a parent-less grammar must fail to match",
@@ -961,20 +1013,26 @@ fn super_rule_inside_inherited_rule_targets_the_rules_own_parent() {
     let child_rules = parse_grammar_source("grammar child extends parent\nend\n");
     let child = CompiledGrammar::compile_with_parent(child_rules, &parent);
 
-    let wrapper_match = interpret_region_compiled(&child, "wrapper", "g", 0)
+    let wrapper_match = child
+        .parser()
+        .parse("wrapper", "g", 0)
         .expect("inherited wrapper resolves super through its authoring parent");
-    assert_eq!(wrapper_match.root.text, "g");
+    assert_eq!(wrapper_match.matched().unwrap().text(), "g");
 
     // Sanity: parent itself sees the same behavior.
-    let parent_wrapper_match = interpret_region_compiled(&parent, "wrapper", "g", 0)
+    let parent_wrapper_match = parent
+        .parser()
+        .parse("wrapper", "g", 0)
         .expect("parent's own wrapper still matches");
-    assert_eq!(parent_wrapper_match.root.text, "g");
+    assert_eq!(parent_wrapper_match.matched().unwrap().text(), "g");
 
     // Child invoking `item` directly resolves to parent's item
     // (the closest definition in the chain), not grandparent's.
-    let item_match = interpret_region_compiled(&child, "item", "p", 0)
+    let item_match = child
+        .parser()
+        .parse("item", "p", 0)
         .expect("inherited item resolves to parent's effective definition");
-    assert_eq!(item_match.root.text, "p");
+    assert_eq!(item_match.matched().unwrap().text(), "p");
 }
 
 #[test]
@@ -999,9 +1057,11 @@ fn super_rule_inside_inherited_parametric_rule_targets_authoring_parent() {
         parse_grammar_source("grammar child extends parent\nrule root = wrapper<`!`>\nend\n");
     let child = CompiledGrammar::compile_with_parent(child_rules, &parent);
 
-    let parse = interpret_region_compiled(&child, "root", "!g", 0)
+    let parse = child
+        .parser()
+        .parse("root", "!g", 0)
         .expect("inherited parametric wrapper resolves super through authoring parent");
-    assert_eq!(parse.root.text, "!g");
+    assert_eq!(parse.matched().unwrap().text(), "!g");
 }
 
 #[test]
@@ -1020,14 +1080,18 @@ fn inherited_parametric_rule_keeps_local_helpers_in_scope() {
     );
     let child = CompiledGrammar::compile_with_parent(child_rules, &parent);
 
-    let parse = interpret_region_compiled(&child, "root", "!1", 0)
+    let parse = child
+        .parser()
+        .parse("root", "!1", 0)
         .expect("inherited parametric wrapper resolves inner in parent scope");
-    assert_eq!(parse.root.text, "!1");
+    assert_eq!(parse.matched().unwrap().text(), "!1");
 
     // Sanity: child invoking inner directly still hits the override.
-    let direct = interpret_region_compiled(&child, "inner", "9", 0)
+    let direct = child
+        .parser()
+        .parse("inner", "9", 0)
         .expect("child's own inner still uses override");
-    assert_eq!(direct.root.text, "9");
+    assert_eq!(direct.matched().unwrap().text(), "9");
 }
 
 #[test]
@@ -1068,9 +1132,11 @@ fn super_rule_chained_inherited_parametrics_pop_caller_frames() {
     );
     let child = CompiledGrammar::compile_with_parent(child_rules, &parent);
 
-    let parse = interpret_region_compiled(&child, "root", "1,", 0)
+    let parse = child
+        .parser()
+        .parse("root", "1,", 0)
         .expect("chained inherited parametrics route bindings through every frame");
-    assert_eq!(parse.root.text, "1,");
+    assert_eq!(parse.matched().unwrap().text(), "1,");
 }
 
 #[test]
@@ -1097,13 +1163,17 @@ fn super_rule_resolves_to_immediate_parent_in_multi_level_chain() {
     );
     let child = CompiledGrammar::compile_with_parent(child_rules, &parent);
 
-    let parent_match = interpret_region_compiled(&parent, "digits", "12", 0)
+    let parent_match = parent
+        .parser()
+        .parse("digits", "12", 0)
         .expect("parent's super.digits reaches grandparent's digits");
-    assert_eq!(parent_match.root.text, "12");
+    assert_eq!(parent_match.matched().unwrap().text(), "12");
 
-    let child_match = interpret_region_compiled(&child, "digits", "123", 0)
+    let child_match = child
+        .parser()
+        .parse("digits", "123", 0)
         .expect("child's super.digits reaches parent's effective digits");
-    assert_eq!(child_match.root.text, "123");
+    assert_eq!(child_match.matched().unwrap().text(), "123");
 }
 
 #[test]
@@ -1142,8 +1212,11 @@ fn try_compile_with_parent_returns_ok_when_well_formed() {
     );
     let compiled = CompiledGrammar::try_compile_with_parent(child_rules, &parent)
         .expect("well-formed grammar compiles");
-    let parse = interpret_region_compiled(&compiled, "digits", "1,2,3", 0).expect("digits parse");
-    assert_eq!(parse.root.text, "1,2,3");
+    let parse = compiled
+        .parser()
+        .parse("digits", "1,2,3", 0)
+        .expect("digits parse");
+    assert_eq!(parse.matched().unwrap().text(), "1,2,3");
 }
 
 #[test]
@@ -1168,13 +1241,18 @@ fn parametric_rule_invocation_substitutes_args() {
                    rule digit = [0-9]\n\
                    end\n";
     let rules = parse_grammar_source(grammar);
-    let parse = interpret_region(&rules, "digits", "1,2,3", 0).expect("digits parse");
-    assert_eq!(parse.root.text, "1,2,3");
-    let digits = parse.root.find_rules("digit");
+    let parse = parse_rules(&rules, "digits", "1,2,3", 0).expect("digits parse");
+    assert_eq!(parse.matched().unwrap().text(), "1,2,3");
+    let digits = parse
+        .matched()
+        .unwrap()
+        .walk()
+        .filter(|node| node.is_rule("digit"))
+        .collect::<Vec<_>>();
     assert_eq!(digits.len(), 3);
-    assert_eq!(digits[0].text, "1");
-    assert_eq!(digits[1].text, "2");
-    assert_eq!(digits[2].text, "3");
+    assert_eq!(digits[0].text(), "1");
+    assert_eq!(digits[1].text(), "2");
+    assert_eq!(digits[2].text(), "3");
 }
 
 #[test]
@@ -1235,16 +1313,20 @@ fn parametric_rules_compose_with_named_subexpressions() {
                    rule digit = [0-9]\n\
                    end\n";
     let rules = parse_grammar_source(grammar);
-    let parse = interpret_region(&rules, "pair", "1:2,3,4", 0).expect("pair parse");
+    let parse = parse_rules(&rules, "pair", "1:2,3,4", 0).expect("pair parse");
     // The lhs binding tags the first digit; the rhs binding tags
     // each digit that comes from inside list-of.
-    let lhs = parse.root.find_by_binding("lhs").expect("lhs digit");
-    assert_eq!(lhs.text, "1");
+    let lhs = parse
+        .matched()
+        .unwrap()
+        .child_by_binding("lhs")
+        .expect("lhs digit");
+    assert_eq!(lhs.text(), "1");
     let rhs_count = parse
-        .root
-        .children
-        .iter()
-        .filter(|child| child.binding_name == Some("rhs"))
+        .matched()
+        .unwrap()
+        .children()
+        .filter(|child| child.element().binding_name == Some("rhs"))
         .count();
     assert!(
         rhs_count >= 1,
@@ -1260,19 +1342,23 @@ fn parses_named_subexpression_binds_children() {
                    rule name = [A-Za-z]+\n\
                    end\n";
     let rules = parse_grammar_source(grammar);
-    let parse = interpret_region(&rules, "pair", "first::second", 0).expect("pair parse");
-    let root = parse.root;
+    let parse = parse_rules(&rules, "pair", "first::second", 0).expect("pair parse");
+    let parsed_tree = parse;
+    let root = parsed_tree.matched().unwrap();
 
-    let rhs = root.find_by_binding("rhs").expect("rhs binding present");
-    assert_eq!(rhs.text, "second");
+    let rhs = root.child_by_binding("rhs").expect("rhs binding present");
+    assert_eq!(rhs.text(), "second");
 
-    let names = root.find_rules("name");
+    let names = root
+        .walk()
+        .filter(|node| node.is_rule("name"))
+        .collect::<Vec<_>>();
     assert_eq!(names.len(), 2);
-    assert_eq!(names[0].text, "first");
-    assert_eq!(names[1].text, "second");
+    assert_eq!(names[0].text(), "first");
+    assert_eq!(names[1].text(), "second");
     // Only the second name carries the binding.
-    assert_eq!(names[0].binding_name, None);
-    assert_eq!(names[1].binding_name, Some("rhs"));
+    assert_eq!(names[0].element().binding_name, None);
+    assert_eq!(names[1].element().binding_name, Some("rhs"));
 }
 
 #[test]
@@ -1415,12 +1501,12 @@ fn caller_owned_excluded_text_rejects_matched_rules() {
         .map(|rule| rule.with_excluded_text(vec!["define"]))
         .collect::<Vec<_>>();
 
-    let error = interpret_region(&rules, "name", "define", 20).expect_err("excluded word");
+    let error = parse_rules(&rules, "name", "define", 20).expect_err("excluded word");
     assert_eq!(error.span, Span::new(20, 26));
     assert_eq!(error.expected, vec![ExpectedFragment::Rule("name")]);
 
-    let parse = interpret_region(&rules, "name", "circle", 30).expect("non-excluded name");
-    assert_eq!(parse.root.text, "circle");
+    let parse = parse_rules(&rules, "name", "circle", 30).expect("non-excluded name");
+    assert_eq!(parse.matched().unwrap().text(), "circle");
 }
 
 #[test]
@@ -1514,8 +1600,8 @@ fn parse_grammar_source_reports_duplicate_rule_names() {
     let grammar = "grammar dup\nrule x = `a`\nrule x = `b`\nend\n";
     let (rules, diagnostics) = parse_grammar_source_with_diagnostics(grammar);
     assert_eq!(rules.len(), 1);
-    let parse = interpret_region(&rules, "x", "a", 0).expect("first rule wins");
-    assert_eq!(parse.root.text, "a");
+    let parse = parse_rules(&rules, "x", "a", 0).expect("first rule wins");
+    assert_eq!(parse.matched().unwrap().text(), "a");
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(
         diagnostics[0].code(),
@@ -1562,8 +1648,8 @@ fn parse_grammar_source_accepts_equals_in_literal_body() {
     let grammar = "grammar ops\nrule equals = `=`\nend\n";
     let (rules, diagnostics) = parse_grammar_source_with_diagnostics(grammar);
     assert!(diagnostics.is_empty());
-    let parse = interpret_region(&rules, "equals", "=", 0).expect("equals literal");
-    assert_eq!(parse.root.text, "=");
+    let parse = parse_rules(&rules, "equals", "=", 0).expect("equals literal");
+    assert_eq!(parse.matched().unwrap().text(), "=");
 }
 
 #[test]
@@ -1612,11 +1698,11 @@ fn raw_rule_does_not_skip_internal_whitespace() {
     let rules = parse_grammar_source(grammar);
     assert!(matches!(rules[0].trivia, TriviaMode::Raw));
     // No whitespace between `(` and `)`: matches.
-    let parse = interpret_region(&rules, "pair", "()", 0).expect("()");
-    assert_eq!(parse.root.text, "()");
+    let parse = parse_rules(&rules, "pair", "()", 0).expect("()");
+    assert_eq!(parse.matched().unwrap().text(), "()");
     // Whitespace between: raw rule's Literal does not skip trivia, so the
     // inner `)` literal fails.
-    interpret_region(&rules, "pair", "( )", 0).expect_err("space rejected");
+    parse_rules(&rules, "pair", "( )", 0).expect_err("space rejected");
 }
 
 #[test]
@@ -1625,8 +1711,8 @@ fn non_raw_rule_skips_internal_whitespace() {
     let rules = parse_grammar_source(grammar);
     assert!(matches!(rules[0].trivia, TriviaMode::Default));
     // Default trivia mode skips whitespace before each literal.
-    let parse = interpret_region(&rules, "pair", "( )", 0).expect("space accepted");
-    assert_eq!(parse.root.text, "( )");
+    let parse = parse_rules(&rules, "pair", "( )", 0).expect("space accepted");
+    assert_eq!(parse.matched().unwrap().text(), "( )");
 }
 
 #[test]
@@ -1636,8 +1722,8 @@ fn raw_rule_matches_strings_with_until_delimiter() {
                    end\n";
     let rules = parse_grammar_source(grammar);
     let parse =
-        interpret_region(&rules, "string-literal", "\"hello world\"", 0).expect("string literal");
-    assert_eq!(parse.root.text, "\"hello world\"");
+        parse_rules(&rules, "string-literal", "\"hello world\"", 0).expect("string literal");
+    assert_eq!(parse.matched().unwrap().text(), "\"hello world\"");
 }
 
 #[test]
@@ -1661,7 +1747,7 @@ fn raw_root_rejects_trailing_region_whitespace() {
     let rules = parse_grammar_source(grammar);
     // Raw root rules do not let trailing whitespace slide; the trailing
     // spaces are unconsumed input and must produce an EndOfRegion error.
-    let error = interpret_region(&rules, "pair", "()   ", 0).expect_err("trailing whitespace");
+    let error = parse_rules(&rules, "pair", "()   ", 0).expect_err("trailing whitespace");
     assert_eq!(
         error.expected,
         vec![ExpectedFragment::EndOfRegion],
@@ -1678,7 +1764,7 @@ fn raw_rule_failure_span_points_at_internal_whitespace() {
     // Inside a raw rule, the missing-literal failure should land on the
     // unexpected whitespace itself, not on a non-whitespace character past
     // any trivia skip.
-    let error = interpret_region(&rules, "pair", "( )", 0).expect_err("interior space");
+    let error = parse_rules(&rules, "pair", "( )", 0).expect_err("interior space");
     assert_eq!(error.span.start, 1, "should point at the space");
     assert_eq!(error.span.end, 2);
 }
@@ -1690,10 +1776,10 @@ fn inspect_region_raw_root_reports_trailing_trivia() {
     // failure pointing at the unconsumed trailing whitespace.
     let grammar = "grammar tiny\nrule pair raw = `(` `)`\nend\n";
     let rules = parse_grammar_source(grammar);
-    let report = inspect_region(&rules, "pair", "()   ", 0);
-    let root = report.root.as_ref().expect("root matched");
-    assert_eq!(root.text, "()");
-    let error = report.error.as_ref().expect("trailing trivia rejected");
+    let report = inspect_rules(&rules, "pair", "()   ", 0);
+    let root = report.matched().expect("root matched");
+    assert_eq!(root.text(), "()");
+    let error = report.errors.first().expect("trailing trivia rejected");
     assert_eq!(error.expected, vec![ExpectedFragment::EndOfRegion]);
     assert_eq!(error.span.start, 2);
 }
@@ -1703,12 +1789,12 @@ fn cut_prevents_fallthrough_after_match() {
     let grammar = "grammar tiny\nrule x = ^`a` `b` | `c`\nend\n";
     let rules = parse_grammar_source(grammar);
     // No cut hit: the c alternative is still reachable.
-    let parse = interpret_region(&rules, "x", "c", 0).expect("c branch");
-    assert_eq!(parse.root.text, "c");
+    let parse = parse_rules(&rules, "x", "c", 0).expect("c branch");
+    assert_eq!(parse.matched().unwrap().text(), "c");
 
     // Cut fires after matching `a`; `b` then fails and the choice does
     // not fall through to `c`. The expected fragment should be `b`, not `c`.
-    let error = interpret_region(&rules, "x", "a", 0).expect_err("a without b");
+    let error = parse_rules(&rules, "x", "a", 0).expect_err("a without b");
     assert!(
         error
             .expected
@@ -1733,8 +1819,8 @@ fn cut_inside_optional_does_not_bubble() {
     let rules = parse_grammar_source(grammar);
     // `a` matches, cut fires, then `b` fails. The Optional swallows the
     // committed failure, so `c` still matches.
-    let parse = interpret_region(&rules, "x", "c", 0).expect("optional skipped");
-    assert_eq!(parse.root.text, "c");
+    let parse = parse_rules(&rules, "x", "c", 0).expect("optional skipped");
+    assert_eq!(parse.matched().unwrap().text(), "c");
 }
 
 #[test]
@@ -1745,8 +1831,8 @@ fn cut_inside_one_or_more_does_not_bubble() {
     // to the `a` alternative.
     let grammar = "grammar tiny\nrule x = (^`a` `b`)+ | `a`\nend\n";
     let rules = parse_grammar_source(grammar);
-    let parse = interpret_region(&rules, "x", "a", 0).expect("falls through to `a`");
-    assert_eq!(parse.root.text, "a");
+    let parse = parse_rules(&rules, "x", "a", 0).expect("falls through to `a`");
+    assert_eq!(parse.matched().unwrap().text(), "a");
 }
 
 #[test]
@@ -1757,8 +1843,8 @@ fn cut_inside_lookahead_does_not_bubble() {
     let rules = parse_grammar_source(grammar);
     // After cut matches `a` and `b` fails inside the lookahead, the
     // committed flag is cleared and the choice falls through to `a`.
-    let parse = interpret_region(&rules, "x", "a", 0).expect("falls through to `a`");
-    assert_eq!(parse.root.text, "a");
+    let parse = parse_rules(&rules, "x", "a", 0).expect("falls through to `a`");
+    assert_eq!(parse.matched().unwrap().text(), "a");
 }
 
 #[test]
@@ -1774,15 +1860,15 @@ fn positive_lookahead_accepts_without_consuming() {
                    rule name = [A-Za-z]+\n\
                    end\n";
     let rules = parse_grammar_source(grammar);
-    let parse = interpret_region(&rules, "pair", "hello", 0).expect("name lookahead");
-    assert_eq!(parse.root.text, "hello");
+    let parse = parse_rules(&rules, "pair", "hello", 0).expect("name lookahead");
+    assert_eq!(parse.matched().unwrap().text(), "hello");
     // The positive lookahead leaves no children of its own; only the
     // captured `name` should remain.
     assert_eq!(
         parse
-            .root
-            .children
-            .iter()
+            .matched()
+            .unwrap()
+            .children()
             .filter(|child| child.is_rule("name"))
             .count(),
         1
@@ -1796,8 +1882,8 @@ fn negative_lookahead_rejects_match_and_reports_fragment() {
                    rule name = [A-Za-z]+\n\
                    end\n";
     let rules = parse_grammar_source(grammar);
-    interpret_region(&rules, "item", "begin", 0).expect("non-end name");
-    let error = interpret_region(&rules, "item", "end", 0).expect_err("end rejected");
+    parse_rules(&rules, "item", "begin", 0).expect("non-end name");
+    let error = parse_rules(&rules, "item", "end", 0).expect_err("end rejected");
     assert!(
         error
             .expected
@@ -1815,8 +1901,8 @@ fn negative_lookahead_does_not_consume() {
                    rule name = [A-Za-z]+\n\
                    end\n";
     let rules = parse_grammar_source(grammar);
-    let parse = interpret_region(&rules, "both", "foo!", 0).expect("foo with bang");
-    assert_eq!(parse.root.text, "foo!");
+    let parse = parse_rules(&rules, "both", "foo!", 0).expect("foo with bang");
+    assert_eq!(parse.matched().unwrap().text(), "foo!");
 }
 
 #[test]
@@ -1861,10 +1947,10 @@ fn character_classes_accept_unicode_scalar_literals_and_ranges() {
     );
     assert!(diagnostics.is_empty());
     let text = "azÀÖ𐀀\u{effff}]";
-    let parsed = interpret_region(&rules, "name", text, 0).unwrap();
-    assert_eq!(parsed.root.span.end, text.len());
+    let parsed = parse_rules(&rules, "name", text, 0).unwrap();
+    assert_eq!(parsed.matched().unwrap().span().end, text.len());
     for bad in ["A", "×", "\u{ffff}", "\u{f0000}"] {
-        assert!(interpret_region(&rules, "name", bad, 0).is_err(), "{bad}");
+        assert!(parse_rules(&rules, "name", bad, 0).is_err(), "{bad}");
     }
     assert!(!character_class_contains(r"^\u{0}-\u{20}", '\n'));
     assert!(character_class_contains(r"\\u{41}", '\\'));
@@ -1959,14 +2045,14 @@ fn character_class_preserves_existing_grammars() {
 }
 
 #[test]
-fn compiled_grammar_matches_slice_behavior() {
+fn reused_parser_matches_fresh_parser_across_failures() {
     let grammar = "grammar tiny\n\
                    rule pair = name `:` type-name\n\
                    rule name = [A-Za-z_]+\n\
                    rule type-name = `<` name `>`\n\
                    end\n";
     let rules = parse_grammar_source(grammar);
-    let compiled = CompiledGrammar::compile(rules.clone());
+    let compiled = CompiledGrammar::compile(rules);
 
     // Lookup parity.
     for rule in compiled.rules() {
@@ -1974,28 +2060,12 @@ fn compiled_grammar_matches_slice_behavior() {
     }
     assert!(compiled.rule("missing").is_none());
 
-    // Parse parity for success.
-    let from_slice =
-        interpret_region(&rules, "pair", "radius: <integer>", 100).expect("slice parse");
-    let from_compiled = interpret_region_compiled(&compiled, "pair", "radius: <integer>", 100)
-        .expect("compiled parse");
-    assert_eq!(from_slice, from_compiled);
-
-    // Parse parity for failure.
-    let slice_err = interpret_region(&rules, "pair", "", 0).expect_err("slice err");
-    let compiled_err =
-        interpret_region_compiled(&compiled, "pair", "", 0).expect_err("compiled err");
-    assert_eq!(slice_err, compiled_err);
-
-    // Inspect parity for trailing input.
-    let slice_report = inspect_region(&rules, "pair", "radius: <integer> trail", 0);
-    let compiled_report = inspect_region_compiled(&compiled, "pair", "radius: <integer> trail", 0);
-    assert_eq!(slice_report, compiled_report);
-
-    // interpret_rule_error parity.
-    let slice_rule_err = interpret_rule_error(&rules, "name", "123", 0, 0);
-    let compiled_rule_err = interpret_rule_error_compiled(&compiled, "name", "123", 0, 0);
-    assert_eq!(slice_rule_err, compiled_rule_err);
+    let mut parser = compiled.parser();
+    for input in ["radius: <integer>", "", "radius: <integer> trail"] {
+        let fresh = compiled.parser().parse_syntax("pair", input, 100);
+        assert_eq!(parser.parse_syntax("pair", input, 100), fresh);
+        assert_eq!(parser.parse("pair", input, 100), fresh.into_result());
+    }
 }
 
 #[test]
@@ -2020,21 +2090,13 @@ fn span_cover_and_intersect() {
 fn descendants_in_span_returns_contained_nodes() {
     let grammar = "grammar tiny\nrule pair = name `:` name\nrule name = [A-Za-z]+\nend\n";
     let rules = parse_grammar_source(grammar);
-    let parse = interpret_region(&rules, "pair", "alpha: beta", 0).expect("pair parse");
+    let parse = parse_rules(&rules, "pair", "alpha: beta", 0).expect("pair parse");
 
-    let outer = parse.root.descendants_in_span(parse.root.span);
-    assert!(
-        outer.len() >= 3,
-        "outer span should contain at least the two names and root, got {}",
-        outer.len()
-    );
-    assert!(outer.iter().any(|node| node.is_rule("pair")));
-
-    let alpha_only = parse.root.descendants_in_span(Span::new(0, 5));
-    let names: Vec<_> = alpha_only
-        .iter()
-        .filter(|node| node.is_rule("name"))
-        .map(|node| node.text)
+    let root = parse.matched().unwrap();
+    let names: Vec<_> = root
+        .walk()
+        .filter(|n| n.is_rule("name") && Span::new(0, 5).contains_span(n.span()))
+        .map(|n| n.text())
         .collect();
     assert_eq!(names, vec!["alpha"]);
 }
@@ -2043,21 +2105,24 @@ fn descendants_in_span_returns_contained_nodes() {
 fn path_to_offset_walks_to_smallest_covering_node() {
     let grammar = "grammar tiny\nrule pair = name `:` name\nrule name = [A-Za-z]+\nend\n";
     let rules = parse_grammar_source(grammar);
-    let parse = interpret_region(&rules, "pair", "alpha: beta", 0).expect("pair parse");
+    let parse = parse_rules(&rules, "pair", "alpha: beta", 0).expect("pair parse");
 
-    let path = parse.root.path_to_offset(8);
+    let path: Vec<_> = parse.matched().unwrap().path_to_offset(8).collect();
     assert!(!path.is_empty(), "8 should be inside the second name");
     assert_eq!(path[0].name(), Some("pair"));
     let last = path.last().expect("non-empty path");
     assert!(
-        last.is_rule("name") || last.role() == RuleNodeRole::CharacterClass,
+        last.is_rule("name") || last.element().kind.role() == RuleNodeRole::CharacterClass,
         "deepest node should be inside the name token, got {:?}",
-        last.kind
+        last.element().kind
     );
-    assert!(last.text.contains('e') || last.text.contains('b'));
+    assert!(last.text().contains('e') || last.text().contains('b'));
 
-    let outside = parse.root.path_to_offset(parse.root.span.end + 1);
-    assert!(outside.is_empty());
+    let outside = parse
+        .matched()
+        .unwrap()
+        .path_to_offset(parse.matched().unwrap().span().end + 1);
+    assert_eq!(outside.count(), 0);
 }
 
 #[test]
@@ -2092,13 +2157,15 @@ fn default_trivia_policy_skips_whitespace_and_slash_comments() {
     let compiled = CompiledGrammar::compile(parse_grammar_source(grammar));
     assert_eq!(compiled.trivia_policy(), TriviaPolicy::Default);
 
-    let parse = interpret_region_compiled(&compiled, "pair", "// lead\n  a // mid\n b // tail", 0)
+    let parse = compiled
+        .parser()
+        .parse("pair", "// lead\n  a // mid\n b // tail", 0)
         .expect("default trivia skips whitespace and // comments");
-    assert_eq!(parse.root.text, "a // mid\n b");
+    assert_eq!(parse.matched().unwrap().text(), "a // mid\n b");
 }
 
 #[test]
-fn custom_hash_comment_trivia_works_for_slice_and_compiled() {
+fn custom_hash_comments_are_retained_as_trivia() {
     let grammar = "\
 grammar hash_lang
 rule trivia raw = [\\s] | hash-comment
@@ -2108,24 +2175,30 @@ rule name = [A-Za-z_]+
 end
 ";
     let rules = parse_grammar_source(grammar);
-    let compiled = CompiledGrammar::compile(rules.clone());
+    let compiled = CompiledGrammar::compile(rules);
     assert_eq!(
         compiled.trivia_policy(),
         TriviaPolicy::Rule(TRIVIA_RULE_NAME)
     );
 
     let source = "# leading\n alpha # mid\n : # after colon\n beta # trailing";
-    let from_slice = interpret_region(&rules, "pair", source, 0).expect("slice parse");
-    let from_compiled =
-        interpret_region_compiled(&compiled, "pair", source, 0).expect("compiled parse");
-    assert_eq!(from_slice, from_compiled);
-    assert_eq!(from_compiled.root.find_rules("name").len(), 2);
-    // Trivia nodes must never leak into the parse tree.
-    assert!(from_compiled.root.find_rules("trivia").is_empty());
-    assert!(from_compiled.root.find_rules("hash-comment").is_empty());
+    let tree = compiled.parser().parse("pair", source, 0).unwrap();
+    assert_eq!(tree.root().walk().filter(|n| n.is_rule("name")).count(), 2);
+    assert!(tree.root().find_rule("trivia").is_none());
+    assert!(tree.root().find_rule("hash-comment").is_none());
+    assert!(
+        tree.root()
+            .leaves()
+            .filter(|n| matches!(n.element().kind, RuleNodeKind::Trivia { .. })
+                && n.text().starts_with('#'))
+            .map(|n| n.text())
+            .eq(["# leading", "# mid", "# after colon", "# trailing"])
+    );
 
     // Default `//` comments are NOT skipped under the custom `#` trivia rule.
-    let err = interpret_region_compiled(&compiled, "pair", "// not a comment\nalpha: beta", 0)
+    let err = compiled
+        .parser()
+        .parse("pair", "// not a comment\nalpha: beta", 0)
         .expect_err("// comment must be rejected when custom trivia only handles #");
     assert_eq!(err.span, Span::new(0, 2));
 }
@@ -2141,18 +2214,22 @@ rule ident = [A-Za-z_]+
 end
 ";
     let compiled = CompiledGrammar::compile(parse_grammar_source(grammar));
-    let parse = interpret_region_compiled(
-        &compiled,
-        "query",
-        "-- header\nselect -- cols\n name from -- tbl\n users -- end",
-        0,
-    )
-    .expect("SQL -- comments should be skipped");
+    let parse = compiled
+        .parser()
+        .parse(
+            "query",
+            "-- header\nselect -- cols\n name from -- tbl\n users -- end",
+            0,
+        )
+        .expect("SQL -- comments should be skipped");
     let idents: Vec<&str> = parse
-        .root
-        .find_rules("ident")
+        .matched()
+        .unwrap()
+        .walk()
+        .filter(|node| node.is_rule("ident"))
+        .collect::<Vec<_>>()
         .into_iter()
-        .map(|node| node.text)
+        .map(|node| node.text())
         .collect();
     assert_eq!(idents, vec!["name", "users"]);
 }
@@ -2167,17 +2244,23 @@ rule pair = `a` `b`
 end
 ";
     let compiled = CompiledGrammar::compile(parse_grammar_source(grammar));
-    let parse = interpret_region_compiled(
-        &compiled,
-        "pair",
-        "/* lead */ a /* mid 1 *//* mid 2 */ b /* tail */",
-        0,
-    )
-    .expect("/* ... */ block comments should be skipped");
-    assert_eq!(parse.root.text, "a /* mid 1 *//* mid 2 */ b");
+    let parse = compiled
+        .parser()
+        .parse(
+            "pair",
+            "/* lead */ a /* mid 1 *//* mid 2 */ b /* tail */",
+            0,
+        )
+        .expect("/* ... */ block comments should be skipped");
+    assert_eq!(
+        parse.matched().unwrap().text(),
+        "a /* mid 1 *//* mid 2 */ b"
+    );
 
     // Unterminated block comment does not match `trivia` and fails cleanly.
-    let err = interpret_region_compiled(&compiled, "pair", "/* unterminated a b", 0)
+    let err = compiled
+        .parser()
+        .parse("pair", "/* unterminated a b", 0)
         .expect_err("unterminated block comment must fail");
     assert_eq!(err.span, Span::new(0, 2));
 }
@@ -2191,11 +2274,15 @@ rule pair = `a` `b`
 end
 ";
     let compiled = CompiledGrammar::compile(parse_grammar_source(grammar));
-    let parse = interpret_region_compiled(&compiled, "pair", " \t\n a \r\n b \t", 0)
+    let parse = compiled
+        .parser()
+        .parse("pair", " \t\n a \r\n b \t", 0)
         .expect("whitespace-only trivia skips whitespace");
-    assert_eq!(parse.root.text, "a \r\n b");
+    assert_eq!(parse.matched().unwrap().text(), "a \r\n b");
 
-    let err = interpret_region_compiled(&compiled, "pair", "a // comment\n b", 0)
+    let err = compiled
+        .parser()
+        .parse("pair", "a // comment\n b", 0)
         .expect_err("whitespace-only trivia must not skip // comments");
     assert_eq!(err.span, Span::new(2, 4));
 }
@@ -2207,9 +2294,13 @@ fn trivia_policy_none_disables_skipping_for_non_raw_rules() {
         .with_trivia_policy(TriviaPolicy::None);
     assert_eq!(compiled.trivia_policy(), TriviaPolicy::None);
 
-    interpret_region_compiled(&compiled, "pair", "()", 0)
+    compiled
+        .parser()
+        .parse("pair", "()", 0)
         .expect("adjacent literals match with TriviaPolicy::None");
-    let err = interpret_region_compiled(&compiled, "pair", "( )", 0)
+    let err = compiled
+        .parser()
+        .parse("pair", "( )", 0)
         .expect_err("space between literals must fail under TriviaPolicy::None");
     assert_eq!(err.span, Span::new(1, 2));
 }
@@ -2226,9 +2317,11 @@ end
         .with_trivia_policy(TriviaPolicy::Rule("space"));
     assert_eq!(compiled.trivia_policy(), TriviaPolicy::Rule("space"));
 
-    let parse = interpret_region_compiled(&compiled, "pair", "; lisp comment\n a ; mid\n b", 0)
+    let parse = compiled
+        .parser()
+        .parse("pair", "; lisp comment\n a ; mid\n b", 0)
         .expect("custom named trivia rule `space` should skip ; comments");
-    assert_eq!(parse.root.text, "a ; mid\n b");
+    assert_eq!(parse.matched().unwrap().text(), "a ; mid\n b");
 }
 
 #[test]
@@ -2250,13 +2343,10 @@ end
         child_inherit.trivia_policy(),
         TriviaPolicy::Rule(TRIVIA_RULE_NAME)
     );
-    interpret_region_compiled(
-        &child_inherit,
-        "triple",
-        "# lead\n a # mid\n b # more\n c",
-        0,
-    )
-    .expect("child inherits parent trivia rule");
+    child_inherit
+        .parser()
+        .parse("triple", "# lead\n a # mid\n b # more\n c", 0)
+        .expect("child inherits parent trivia rule");
 
     // Child overrides trivia to `--` comments; the override governs even inside
     // inherited rule `pair`.
@@ -2268,9 +2358,13 @@ end
         ),
         &parent,
     );
-    interpret_region_compiled(&child_override, "pair", "-- lead\n a -- mid\n b", 0)
+    child_override
+        .parser()
+        .parse("pair", "-- lead\n a -- mid\n b", 0)
         .expect("child trivia override applies inside inherited parent rule");
-    interpret_region_compiled(&child_override, "pair", "# old comment\n a b", 0)
+    child_override
+        .parser()
+        .parse("pair", "# old comment\n a b", 0)
         .expect_err("parent's # comment trivia is replaced by child's override");
 
     // Child composes parent's trivia with `super.trivia` to add block comments.
@@ -2282,13 +2376,10 @@ end
         ),
         &parent,
     );
-    interpret_region_compiled(
-        &child_compose,
-        "pair",
-        "# hash\n /* block */ a /* mid */ # mid2\n b",
-        0,
-    )
-    .expect("child can extend parent trivia using super.trivia");
+    child_compose
+        .parser()
+        .parse("pair", "# hash\n /* block */ a /* mid */ # mid2\n b", 0)
+        .expect("child can extend parent trivia using super.trivia");
 }
 
 #[test]
@@ -2301,9 +2392,13 @@ rule pair = `a` `b`
 end
 ";
     let star_compiled = CompiledGrammar::compile(parse_grammar_source(star_grammar));
-    interpret_region_compiled(&star_compiled, "pair", "# hi\n a  b", 0)
+    star_compiled
+        .parser()
+        .parse("pair", "# hi\n a  b", 0)
         .expect("nullable star trivia terminates cleanly");
-    interpret_region_compiled(&star_compiled, "pair", "x", 0)
+    star_compiled
+        .parser()
+        .parse("pair", "x", 0)
         .expect_err("non-matching input terminates cleanly");
 
     // Purely optional trivia rule that can match zero width.
@@ -2314,7 +2409,9 @@ rule pair = `(` `)`
 end
 ";
     let opt_compiled = CompiledGrammar::compile(parse_grammar_source(opt_grammar));
-    interpret_region_compiled(&opt_compiled, "pair", "xx(x)x", 0)
+    opt_compiled
+        .parser()
+        .parse("pair", "xx(x)x", 0)
         .expect("optional trivia consumes x and stops at zero progress");
 
     // Direct self-cycle in trivia rule must not overflow stack or spin.
@@ -2325,7 +2422,9 @@ rule pair = `(` `)`
 end
 ";
     let cyclic_compiled = CompiledGrammar::compile(parse_grammar_source(cyclic_grammar));
-    interpret_region_compiled(&cyclic_compiled, "pair", "()", 0)
+    cyclic_compiled
+        .parser()
+        .parse("pair", "()", 0)
         .expect("cyclic trivia fails cleanly without recursing infinitely");
 
     // Non-`raw` trivia rule must not recursively invoke trivia skipping.
@@ -2336,7 +2435,9 @@ rule pair = `a` `b`
 end
 ";
     let non_raw_compiled = CompiledGrammar::compile(parse_grammar_source(non_raw_trivia));
-    interpret_region_compiled(&non_raw_compiled, "pair", " # c\n a # c2\n b", 0)
+    non_raw_compiled
+        .parser()
+        .parse("pair", " # c\n a # c2\n b", 0)
         .expect("non-raw trivia runs in raw mode internally");
 
     // Missing trivia rule name skips nothing without panicking.
@@ -2344,9 +2445,13 @@ end
         "grammar missing\nrule pair = `(` `)`\nend\n",
     ))
     .with_trivia_policy(TriviaPolicy::Rule("does-not-exist"));
-    interpret_region_compiled(&missing_trivia, "pair", "()", 0)
+    missing_trivia
+        .parser()
+        .parse("pair", "()", 0)
         .expect("missing custom trivia rule skips nothing");
-    interpret_region_compiled(&missing_trivia, "pair", "( )", 0)
+    missing_trivia
+        .parser()
+        .parse("pair", "( )", 0)
         .expect_err("missing custom trivia rule does not skip whitespace");
 }
 
@@ -2361,11 +2466,17 @@ rule token-raw raw = `[` [a-z]+ `]`
 end
 ";
     let compiled = CompiledGrammar::compile(parse_grammar_source(grammar));
-    interpret_region_compiled(&compiled, "doc", "# hi\n [abc] # mid\n : # gap\n [def]", 0)
+    compiled
+        .parser()
+        .parse("doc", "# hi\n [abc] # mid\n : # gap\n [def]", 0)
         .expect("custom trivia works between wrapped raw tokens");
-    interpret_region_compiled(&compiled, "doc", "[# nope\nabc] : [def]", 0)
+    compiled
+        .parser()
+        .parse("doc", "[# nope\nabc] : [def]", 0)
         .expect_err("raw rule must not skip custom # trivia internally");
-    interpret_region_compiled(&compiled, "token-raw", "# lead\n [abc]", 0)
+    compiled
+        .parser()
+        .parse("token-raw", "# lead\n [abc]", 0)
         .expect_err("raw root rule must not skip leading custom trivia");
 }
 
@@ -2436,32 +2547,44 @@ end
 
     // `+=` extends ordered choice across all three levels (`bin | hex | number | ident`).
     assert_eq!(
-        interpret_region_compiled(&compiled, "expr", "/* c */ # h\n 0b1010", 0)
+        compiled
+            .parser()
+            .parse("expr", "/* c */ # h\n 0b1010", 0)
             .expect("leaf bin extension and extended trivia")
-            .root
-            .text,
+            .matched()
+            .unwrap()
+            .text(),
         "0b1010"
     );
     assert_eq!(
-        interpret_region_compiled(&compiled, "expr", "0xDEAD", 0)
+        compiled
+            .parser()
+            .parse("expr", "0xDEAD", 0)
             .expect("mid hex extension")
-            .root
-            .text,
+            .matched()
+            .unwrap()
+            .text(),
         "0xDEAD"
     );
     assert_eq!(
-        interpret_region_compiled(&compiled, "expr", "42", 0)
+        compiled
+            .parser()
+            .parse("expr", "42", 0)
             .expect("base number fallback")
-            .root
-            .text,
+            .matched()
+            .unwrap()
+            .text(),
         "42"
     );
     // `:=` overrode `ident` in `leaf` to allow digits and underscores.
     assert_eq!(
-        interpret_region_compiled(&compiled, "expr", "foo_1", 0)
+        compiled
+            .parser()
+            .parse("expr", "foo_1", 0)
             .expect("leaf ident override")
-            .root
-            .text,
+            .matched()
+            .unwrap()
+            .text(),
         "foo_1"
     );
 }
@@ -2715,11 +2838,8 @@ fn parametric_calls_require_the_declared_arity_even_without_validation() {
     for definition in ["take<`a`, `b`>", "take<>", "take"] {
         let source = alloc::format!("rule root = {definition}\nrule take<x> = `a`\n");
         let rules = parse_grammar_source(&source);
-        assert!(
-            interpret_region(&rules, "root", "a", 0).is_err(),
-            "{definition}"
-        );
-        assert!(interpret_region(&rules, "take", "a", 0).is_err());
+        assert!(parse_rules(&rules, "root", "a", 0).is_err(), "{definition}");
+        assert!(parse_rules(&rules, "take", "a", 0).is_err());
     }
 }
 
@@ -2729,19 +2849,19 @@ fn parametric_calls_respect_rule_boundaries() {
     for body in ["^x", "^x `!`"] {
         let grammar = alloc::format!("rule root = token<`a`> `?` | `a`\nrule token<x> = {body}\n");
         let rules = parse_grammar_source(&grammar);
-        assert!(interpret_region(&rules, "root", "a", 0).is_ok(), "{body}");
+        assert!(parse_rules(&rules, "root", "a", 0).is_ok(), "{body}");
     }
 }
 
 #[test]
 fn parametric_calls_use_the_targets_trivia_and_exclusions() {
     let rules = parse_grammar_source("rule root = pair<[0-9]>\nrule pair<x> raw = x `!`\n");
-    assert!(interpret_region(&rules, "root", "1 !", 0).is_err());
+    assert!(parse_rules(&rules, "root", "1 !", 0).is_err());
 
     let mut rules = parse_grammar_source("rule root raw = pair<[0-9]>\nrule pair<x> = x `!`\n");
-    assert!(interpret_region(&rules, "root", " 1 !", 0).is_ok());
+    assert!(parse_rules(&rules, "root", " 1 !", 0).is_ok());
     rules[1].excluded_text.push("1 !");
-    assert!(interpret_region(&rules, "root", " 1 !", 0).is_err());
+    assert!(parse_rules(&rules, "root", " 1 !", 0).is_err());
 }
 
 #[test]
@@ -2749,7 +2869,7 @@ fn parametric_memo_separates_same_inner_call_with_different_bindings() {
     let rules = parse_grammar_source(
         "rule root = wrap<`!`> | wrap<`?`>\nrule wrap<x> = inner<x>\nrule inner<y> = y\n",
     );
-    assert!(interpret_region(&rules, "root", "?", 0).is_ok());
+    assert!(parse_rules(&rules, "root", "?", 0).is_ok());
 }
 
 #[test]
@@ -2759,9 +2879,9 @@ fn parametric_cycles_fail_only_the_recursive_path() {
             "rule root = loop<`!`> | `?`\nrule loop<x> = {body}\nrule other<y> = loop<y>\n"
         );
         let rules = parse_grammar_source(&grammar);
-        let error = interpret_region(&rules, "root", "!", 17).unwrap_err();
+        let error = parse_rules(&rules, "root", "!", 17).unwrap_err();
         assert_eq!(error.span, Span::new(17, 18));
-        assert!(interpret_region(&rules, "root", "?", 0).is_ok());
+        assert!(parse_rules(&rules, "root", "?", 0).is_ok());
     }
 }
 
@@ -2771,7 +2891,7 @@ fn parametric_recursion_can_consume_input_and_nest_finite_arguments() {
         "rule root = chain<id<id<[0-9]>>, `,`>\nrule chain<x, sep> = x (sep chain<x, sep>)?\nrule id<t> = t\n",
     );
     let input = "1,2,3,4,5,6,7,8,9,1,2,3,4,5,6,7,8,9,1,2,3,4,5,6,7,8";
-    assert!(interpret_region(&rules, "root", input, 0).is_ok());
+    assert!(parse_rules(&rules, "root", input, 0).is_ok());
 }
 
 #[test]
@@ -2957,7 +3077,7 @@ fn class_contents_never_split_grammar_expressions() {
         let (rules, diagnostics) = parse_grammar_source_with_diagnostics(&grammar);
         assert!(diagnostics.is_empty(), "{expression}: {diagnostics:?}");
         assert!(
-            interpret_region(&rules, "root", input, 0).is_ok(),
+            parse_rules(&rules, "root", input, 0).is_ok(),
             "{expression}"
         );
     }
@@ -2996,27 +3116,32 @@ fn inert_transforms_preserve_direct_left_recursion() {
     ] {
         let grammar = alloc::format!("rule expr = {body}\nrule number = [0-9]");
         let rules = parse_grammar_source(&grammar);
-        let tree = interpret_region(&rules, "expr", "1+2+3", 0).unwrap().root;
-        assert_eq!(tree.find_by_binding("lhs").unwrap().text, "1+2");
+        let parsed_tree = parse_rules(&rules, "expr", "1+2+3", 0).unwrap();
+        let tree = parsed_tree.matched().unwrap();
+        assert_eq!(tree.child_by_binding("lhs").unwrap().text(), "1+2");
     }
 }
 
 #[test]
 fn left_recursion_obeys_ordered_choice_and_committed_failures() {
     let rules = parse_grammar_source("rule expr = [0-9] | expr `+` [0-9]");
-    assert!(interpret_region(&rules, "expr", "1+2", 0).is_err());
+    assert!(parse_rules(&rules, "expr", "1+2", 0).is_err());
 
     let rules = parse_grammar_source("rule expr = expr `+` [0-9] | ^`!` [0-9] | `!`");
-    assert!(interpret_region(&rules, "expr", "!", 0).is_err());
+    assert!(parse_rules(&rules, "expr", "!", 0).is_err());
 
     let rules = parse_grammar_source(
         "rule root = expr | [0-9] `+`\nrule expr = expr ^`+` [0-9] | expr `+` | [0-9]",
     );
-    let error = interpret_region(&rules, "expr", "1+", 20).unwrap_err();
+    let error = parse_rules(&rules, "expr", "1+", 20).unwrap_err();
     assert_eq!(error.span, Span::new(22, 22));
-    let tree = interpret_region(&rules, "root", "1+", 0).unwrap().root;
+    let parsed_tree = parse_rules(&rules, "root", "1+", 0).unwrap();
+    let tree = parsed_tree.matched().unwrap();
     assert!(
-        tree.find_rules("expr").is_empty(),
+        tree.walk()
+            .filter(|node| node.is_rule("expr"))
+            .collect::<Vec<_>>()
+            .is_empty(),
         "the cut stays within expr"
     );
 }
@@ -3084,16 +3209,16 @@ fn composed_rule_dispatches_from_inherited_entry_and_recovery() {
     );
     let g = CompiledGrammar::resolve_target(&[leaf, base, mid], "leaf").unwrap();
     let text = "yes 0xff 7";
-    let parsed = interpret_region_compiled(&g, "program", text, 12).unwrap();
-    assert_eq!(parsed.root.children.len(), 3);
+    let parsed = g.parser().parse("program", text, 12).unwrap();
+    assert_eq!(parsed.matched().unwrap().named_children().count(), 3);
     let report = g.parser().parse_repetition("program", text, 12);
     assert!(report.errors.is_empty());
     let strict = g.parser().parse_syntax("program", text, 12);
     assert_eq!(report.root(), strict.root());
-    assert!(interpret_region_compiled(&g, "pair", "yes yes", 0).is_ok());
-    assert!(interpret_region_compiled(&g, "program", "no", 0).is_err());
-    assert!(interpret_region_compiled(&g, "original", "yes", 0).is_err());
-    assert!(interpret_region_compiled(&g, "original", "0xff", 0).is_ok());
+    assert!(g.parser().parse("pair", "yes yes", 0).is_ok());
+    assert!(g.parser().parse("program", "no", 0).is_err());
+    assert!(g.parser().parse("original", "yes", 0).is_err());
+    assert!(g.parser().parse("original", "0xff", 0).is_ok());
 }
 
 #[test]
@@ -3106,8 +3231,8 @@ fn composed_rule_dispatch_preserves_parameters_and_checks_arity() {
         &base,
     )
     .unwrap();
-    assert!(interpret_region_compiled(&child, "root", "(7)", 0).is_ok());
-    assert!(interpret_region_compiled(&child, "root", "(x)", 0).is_err());
+    assert!(child.parser().parse("root", "(7)", 0).is_ok());
+    assert!(child.parser().parse("root", "(x)", 0).is_err());
     let errors = CompiledGrammar::try_compile_with_parent(
         parse_grammar_source("rule wrap := `bad`"),
         &child,
@@ -3127,8 +3252,8 @@ fn calls_inside_super_keep_the_entry_grammar() {
         &base,
     )
     .unwrap();
-    assert!(interpret_region_compiled(&child, "expr", "(yes)", 0).is_ok());
-    assert!(interpret_region_compiled(&base, "expr", "(yes)", 0).is_err());
+    assert!(child.parser().parse("expr", "(yes)", 0).is_ok());
+    assert!(base.parser().parse("expr", "(yes)", 0).is_err());
 }
 
 #[test]
@@ -3141,15 +3266,23 @@ fn alternative_labels_parse_and_round_trip_without_creating_captures() {
     let source = alloc::format!("rule expr = {text}\nrule digit = [0-9]");
     let (rules, diagnostics) = parse_grammar_source_with_diagnostics(&source);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    let tree = interpret_region(&rules, "expr", "2+3", 0).unwrap().root;
-    assert_eq!(tree.children.len(), 3);
-    assert_eq!(tree.children[0].binding_name, Some("lhs"));
-    assert!(tree.find_by_binding("sum").is_none());
-    assert_eq!(tree.alternative_name, Some("sum"));
-    let single = interpret_region(&rules, "expr", "2", 0).unwrap().root;
-    assert_eq!(single.children.len(), 1);
-    assert_eq!(single.children[0].binding_name, None);
-    assert_eq!(single.alternative_name, Some("atom"));
+    let parsed_tree = parse_rules(&rules, "expr", "2+3", 0).unwrap();
+    let tree = parsed_tree.matched().unwrap();
+    assert_eq!(tree.children().count(), 3);
+    assert_eq!(
+        tree.children().next().unwrap().element().binding_name,
+        Some("lhs")
+    );
+    assert!(tree.child_by_binding("sum").is_none());
+    assert_eq!(tree.element().alternative_name, Some("sum"));
+    let parsed_tree = parse_rules(&rules, "expr", "2", 0).unwrap();
+    let single = parsed_tree.matched().unwrap();
+    assert_eq!(single.children().count(), 1);
+    assert_eq!(
+        single.children().next().unwrap().element().binding_name,
+        None
+    );
+    assert_eq!(single.element().alternative_name, Some("atom"));
     let snapshot = CompiledGrammar::compile(rules)
         .parser()
         .parse_syntax("expr", "2+3", 0)
@@ -3190,13 +3323,14 @@ fn labeled_left_recursion_tracks_seed_and_each_growth() {
     let rules = parse_grammar_source(
         "rule expr = lhs:expr `+` digit #add | expr `-` digit #subtract | digit #atom\nrule digit = [0-9]",
     );
-    let root = interpret_region(&rules, "expr", "1+2-3", 0).unwrap().root;
-    assert_eq!(root.alternative_name, Some("subtract"));
-    let add = &root.children[0];
-    assert_eq!(add.alternative_name, Some("add"));
-    let seed = add.find_by_binding("lhs").unwrap();
-    assert_eq!(seed.alternative_name, Some("atom"));
-    assert_eq!(seed.text, "1");
+    let parsed_tree = parse_rules(&rules, "expr", "1+2-3", 0).unwrap();
+    let root = parsed_tree.matched().unwrap();
+    assert_eq!(root.element().alternative_name, Some("subtract"));
+    let add = &root.children().next().unwrap();
+    assert_eq!(add.element().alternative_name, Some("add"));
+    let seed = add.child_by_binding("lhs").unwrap();
+    assert_eq!(seed.element().alternative_name, Some("atom"));
+    assert_eq!(seed.text(), "1");
 }
 
 #[test]
@@ -3204,13 +3338,16 @@ fn labels_survive_applied_rule_memoization_and_backtracking() {
     let rules = parse_grammar_source(
         "rule root = pair<[0-9]> `!` #first | pair<[0-9]> `?` #second\nrule pair<x> = x x #double",
     );
-    let report = inspect_region(&rules, "root", "12?", 0);
+    let report = inspect_rules(&rules, "root", "12?", 0);
     assert!(report.metrics.memo_hits > 0);
-    let root = report.root.unwrap();
-    assert_eq!(root.alternative_name, Some("second"));
-    assert_eq!(root.children.len(), 2);
-    assert_eq!(root.children[0].alternative_name, Some("double"));
-    assert_eq!(root.children[0].text, "12");
+    let root = report.matched().unwrap();
+    assert_eq!(root.element().alternative_name, Some("second"));
+    assert_eq!(root.children().count(), 2);
+    assert_eq!(
+        root.children().next().unwrap().element().alternative_name,
+        Some("double")
+    );
+    assert_eq!(root.children().next().unwrap().text(), "12");
 }
 
 #[test]
@@ -3259,9 +3396,13 @@ fn named_alternatives_follow_extension_order_and_stop_at_replacement() {
 #[test]
 fn labeling_a_grouped_choice_keeps_direct_left_recursion() {
     let rules = parse_grammar_source("rule expr = (expr `+` [0-9] | [0-9]) #sum");
-    let root = interpret_region(&rules, "expr", "1+2", 0).unwrap().root;
-    assert_eq!(root.alternative_name, Some("sum"));
-    assert_eq!(root.children[0].alternative_name, Some("sum"));
+    let parsed_tree = parse_rules(&rules, "expr", "1+2", 0).unwrap();
+    let root = parsed_tree.matched().unwrap();
+    assert_eq!(root.element().alternative_name, Some("sum"));
+    assert_eq!(
+        root.children().next().unwrap().element().alternative_name,
+        Some("sum")
+    );
 }
 
 #[test]
@@ -3273,11 +3414,19 @@ fn inherited_entry_uses_composed_rules_but_super_selects_the_previous_body() {
         "grammar child extends base\nrule outer := super.outer [!]\nrule inner := [b]",
     );
     let grammar = CompiledGrammar::resolve_target(&[base, child], "child").unwrap();
-    let root = interpret_region_compiled(&grammar, "root", "b!", 0)
-        .unwrap()
-        .root;
-    assert_eq!(root.children[0].children[0].name(), Some("outer"));
-    assert!(interpret_region_compiled(&grammar, "root", "a!", 0).is_err());
+    let parsed_tree = grammar.parser().parse("root", "b!", 0).unwrap();
+    let root = parsed_tree.matched().unwrap();
+    assert_eq!(
+        root.children()
+            .next()
+            .unwrap()
+            .children()
+            .next()
+            .unwrap()
+            .name(),
+        Some("outer")
+    );
+    assert!(grammar.parser().parse("root", "a!", 0).is_err());
 }
 
 #[test]
@@ -3336,7 +3485,7 @@ fn slots_survive_overrides_and_declarations_follow_their_layer() {
         Some(current.overridden.unwrap().rule)
     );
     assert_eq!(g.declaration(replacement), g.direct_rule("value"));
-    assert!(interpret_region_compiled(&g, "root", "c", 0).is_ok());
+    assert!(g.parser().parse("root", "c", 0).is_ok());
     for entry in g.effective_rules() {
         assert_eq!(g.effective_rule_by_id(entry.id), Some(entry));
     }
@@ -3349,7 +3498,7 @@ fn slots_survive_overrides_and_declarations_follow_their_layer() {
     );
     assert!(g.pop_layer());
     assert!(g.effective_rule_by_id(extra).is_none());
-    assert!(interpret_region_compiled(&g, "root", "a", 0).is_ok());
+    assert!(g.parser().parse("root", "a", 0).is_ok());
 }
 
 #[test]
@@ -3396,11 +3545,12 @@ fn edits_preserve_original_branch_indices_and_bindings() {
     for (id, text) in ids.iter().zip(["a!", "m", "z", "a", "q"]) {
         let source = g.declaration(id.declaration).unwrap();
         let branch = &source.expression.alternatives()[id.index];
-        let node = interpret_region_compiled(&g, "atom", text, 0).unwrap().root;
-        assert_eq!(node.alternative_name, branch.alternative_name());
+        let parsed_tree = g.parser().parse("atom", text, 0).unwrap();
+        let node = parsed_tree.matched().unwrap();
+        assert_eq!(node.element().alternative_name, branch.alternative_name());
         assert_eq!(node.action(&g), source.action.as_ref());
     }
-    assert!(interpret_region_compiled(&g, "atom", "b", 0).is_err());
+    assert!(g.parser().parse("atom", "b", 0).is_err());
     assert!(g.pop_layer());
     assert!(g.alternative_ids(atom).eq(before));
 }
@@ -3424,11 +3574,10 @@ fn composed_choices_keep_branch_owners_without_implicit_rule_nodes() {
         ("m", "middle"),
         ("z", "last"),
     ] {
-        let root = interpret_region_compiled(&grammar, "atom", text, 0)
-            .unwrap()
-            .root;
-        assert_eq!(root.alternative_name, Some(label));
-        assert!(!root.children.iter().any(|node| node.is_rule("atom")));
+        let parsed_tree = grammar.parser().parse("atom", text, 0).unwrap();
+        let root = parsed_tree.matched().unwrap();
+        assert_eq!(root.element().alternative_name, Some(label));
+        assert!(!root.children().any(|node| node.is_rule("atom")));
     }
     assert_eq!(
         grammar
@@ -3462,19 +3611,37 @@ fn extending_a_labeled_group_keeps_its_left_recursion_and_scope() {
         &base,
     )
     .unwrap();
-    let root = interpret_region_compiled(&grammar, "expr", "1+2+3", 0)
-        .unwrap()
-        .root;
-    assert_eq!(root.alternative_name, Some("sum"));
-    assert_eq!(root.children[0].alternative_name, Some("sum"));
-    assert_eq!(root.children[0].text, "1+2");
+    let parsed_tree = grammar.parser().parse("expr", "1+2+3", 0).unwrap();
+    let root = parsed_tree.matched().unwrap();
+    assert_eq!(root.element().alternative_name, Some("sum"));
+    assert_eq!(
+        root.children().next().unwrap().element().alternative_name,
+        Some("sum")
+    );
+    assert_eq!(root.children().next().unwrap().text(), "1+2");
     // The group grows before the outer choice. A product cannot restart it.
-    assert!(interpret_region_compiled(&grammar, "expr", "1*2+3", 0).is_err());
-    let product = interpret_region_compiled(&grammar, "expr", "1+2*3", 0).unwrap();
-    assert_eq!(product.root.alternative_name, Some("product"));
-    assert_eq!(product.root.children[0].alternative_name, Some("sum"));
-    let variable = interpret_region_compiled(&grammar, "expr", "x", 0).unwrap();
-    assert_eq!(variable.root.alternative_name, Some("variable"));
+    assert!(grammar.parser().parse("expr", "1*2+3", 0).is_err());
+    let product = grammar.parser().parse("expr", "1+2*3", 0).unwrap();
+    assert_eq!(
+        product.matched().unwrap().element().alternative_name,
+        Some("product")
+    );
+    assert_eq!(
+        product
+            .matched()
+            .unwrap()
+            .children()
+            .next()
+            .unwrap()
+            .element()
+            .alternative_name,
+        Some("sum")
+    );
+    let variable = grammar.parser().parse("expr", "x", 0).unwrap();
+    assert_eq!(
+        variable.matched().unwrap().element().alternative_name,
+        Some("variable")
+    );
 }
 
 #[test]
@@ -3487,12 +3654,12 @@ fn prepended_atoms_take_priority_over_inherited_recursive_branches() {
         &base,
     )
     .unwrap();
-    assert!(interpret_region_compiled(&g, "expr", "1+1", 0).is_ok());
-    let report = inspect_region_compiled(&g, "expr", "x+1", 0);
-    let root = report.root.unwrap();
-    assert_eq!(root.alternative_name, Some("variable"));
-    assert_eq!(root.text, "x");
-    assert!(report.error.is_some());
+    assert!(g.parser().parse("expr", "1+1", 0).is_ok());
+    let report = g.parser().parse_syntax("expr", "x+1", 0);
+    let root = report.matched().unwrap();
+    assert_eq!(root.element().alternative_name, Some("variable"));
+    assert_eq!(root.text(), "x");
+    assert!(!report.errors.is_empty());
 }
 
 #[test]
@@ -3505,13 +3672,22 @@ fn composing_direct_left_recursion_grows_from_inherited_seeds() {
         &parent,
     )
     .unwrap();
-    let root = interpret_region_compiled(&g, "expr", "1-2+3", 0)
-        .unwrap()
-        .root;
-    assert_eq!(root.alternative_name, Some("plus"));
-    assert_eq!(root.children[0].alternative_name, Some("minus"));
+    let parsed_tree = g.parser().parse("expr", "1-2+3", 0).unwrap();
+    let root = parsed_tree.matched().unwrap();
+    assert_eq!(root.element().alternative_name, Some("plus"));
     assert_eq!(
-        root.children[0].children[0].alternative_name,
+        root.children().next().unwrap().element().alternative_name,
+        Some("minus")
+    );
+    assert_eq!(
+        root.children()
+            .next()
+            .unwrap()
+            .children()
+            .next()
+            .unwrap()
+            .element()
+            .alternative_name,
         Some("number")
     );
 }
@@ -3527,9 +3703,9 @@ fn editing_a_choice_recomputes_direct_left_recursion() {
     let digits =
         CompiledGrammar::try_compile_with_parent(parse_grammar_source("rule expr -= plus"), &sums)
             .unwrap();
-    assert!(interpret_region_compiled(&sums, "expr", "1+2", 0).is_ok());
-    assert!(interpret_region_compiled(&digits, "expr", "1+2", 0).is_err());
-    assert!(interpret_region_compiled(&digits, "expr", "1", 0).is_ok());
+    assert!(sums.parser().parse("expr", "1+2", 0).is_ok());
+    assert!(digits.parser().parse("expr", "1+2", 0).is_err());
+    assert!(digits.parser().parse("expr", "1", 0).is_ok());
 }
 
 #[test]
@@ -3543,7 +3719,7 @@ fn unchecked_composition_does_not_bind_missing_arguments() {
         g.validate()[0].code(),
         GrammarSourceDiagnosticCode::ParametricRuleArityMismatch
     );
-    assert!(interpret_region_compiled(&g, "root", "aa", 0).is_err());
+    assert!(g.parser().parse("root", "aa", 0).is_err());
 }
 
 #[test]
@@ -3557,10 +3733,12 @@ fn composing_parameterized_choices_preserves_each_declared_parameter_name() {
     )
     .unwrap();
     for (input, label) in [("44", "double"), ("7!", "marked")] {
-        let root = interpret_region_compiled(&g, "root", input, 0)
-            .unwrap()
-            .root;
-        assert_eq!(root.children[0].alternative_name, Some(label));
+        let parsed_tree = g.parser().parse("root", input, 0).unwrap();
+        let root = parsed_tree.matched().unwrap();
+        assert_eq!(
+            root.children().next().unwrap().element().alternative_name,
+            Some(label)
+        );
     }
 }
 
@@ -3577,15 +3755,18 @@ fn extending_a_token_retains_its_policy_and_branch_actions() {
     let token = g.rule("token").unwrap();
     assert!(token.local);
     assert!(token.action.is_none());
-    assert!(interpret_region_compiled(&g, "token", "a b", 0).is_err());
-    assert!(interpret_region_compiled(&g, "token", "c d", 0).is_err());
+    assert!(g.parser().parse("token", "a b", 0).is_err());
+    assert!(g.parser().parse("token", "c d", 0).is_err());
     let branches = token.expression.alternatives();
     assert!(matches!(branches[1], RuleExpression::Transform { .. }));
     assert_eq!(branches[1].alternative_name(), Some("old"));
     assert_eq!(
-        interpret_region_compiled(&g, "token", "ab", 0)
+        g.parser()
+            .parse("token", "ab", 0)
             .unwrap()
-            .root
+            .matched()
+            .unwrap()
+            .element()
             .alternative_name,
         Some("old")
     );
@@ -3600,14 +3781,14 @@ fn unchecked_subtraction_cannot_mask_an_earlier_definition() {
         grammar.direct_rule("item").unwrap().definition_kind,
         RuleDefinitionKind::Define
     );
-    assert!(interpret_region_compiled(&grammar, "item", "a", 0).is_ok());
+    assert!(grammar.parser().parse("item", "a", 0).is_ok());
 }
 
 #[test]
 fn subtraction_without_a_target_never_calls_its_selectors() {
     let text = "rule zero = [0]\nrule item -= zero";
     let rules = parse_grammar_source(text);
-    assert!(interpret_region(&rules, "item", "0", 0).is_err());
+    assert!(parse_rules(&rules, "item", "0", 0).is_err());
 
     let base = CompiledGrammar::compile(parse_grammar_source("rule zero = [0]"));
     let edit = parse_grammar_source("rule item -= zero");
@@ -3636,15 +3817,15 @@ fn subtraction_without_a_target_never_calls_its_selectors() {
                 .alternatives()
                 .is_empty()
         );
-        assert!(interpret_region_compiled(&grammar, "item", "0", 0).is_err());
+        assert!(grammar.parser().parse("item", "0", 0).is_err());
 
         // A later edit must not import the selector as an inherited branch.
         let extended = CompiledGrammar::compile_with_parent(
             parse_grammar_source("rule item += [1] #one"),
             &grammar,
         );
-        assert!(interpret_region_compiled(&extended, "item", "1", 0).is_ok());
-        assert!(interpret_region_compiled(&extended, "item", "0", 0).is_err());
+        assert!(extended.parser().parse("item", "1", 0).is_ok());
+        assert!(extended.parser().parse("item", "0", 0).is_err());
     }
 }
 
@@ -3658,9 +3839,13 @@ fn subtraction_preserves_parameter_bindings_on_surviving_branches() {
         &base,
     )
     .unwrap();
-    let root = interpret_region_compiled(&g, "root", "7", 0).unwrap().root;
-    assert_eq!(root.children[0].alternative_name, Some("single"));
-    assert!(interpret_region_compiled(&g, "root", "77", 0).is_err());
+    let parsed_tree = g.parser().parse("root", "7", 0).unwrap();
+    let root = parsed_tree.matched().unwrap();
+    assert_eq!(
+        root.children().next().unwrap().element().alternative_name,
+        Some("single")
+    );
+    assert!(g.parser().parse("root", "77", 0).is_err());
 }
 
 #[test]
@@ -3702,18 +3887,17 @@ fn subtracting_labels_preserves_identity_order_and_scope_across_layers() {
         [("d", Some("added"), 2), ("b", Some("base"), 3)]
     );
     for (input, label) in [("a", Some("b")), ("c", None), ("d", Some("d"))] {
-        let root = interpret_region_compiled(&g, "atom", input, 0)
-            .unwrap()
-            .root;
-        assert_eq!(root.alternative_name, label);
+        let parsed_tree = g.parser().parse("atom", input, 0).unwrap();
+        let root = parsed_tree.matched().unwrap();
+        assert_eq!(root.element().alternative_name, label);
     }
-    assert!(interpret_region_compiled(&g, "atom", "e", 0).is_err());
-    assert!(interpret_region_compiled(&g, "original", "e", 0).is_ok());
+    assert!(g.parser().parse("atom", "e", 0).is_err());
+    assert!(g.parser().parse("original", "e", 0).is_ok());
     let next =
         CompiledGrammar::try_compile_with_parent(parse_grammar_source("rule atom += [f] #a"), &g)
             .unwrap();
     assert_eq!(next.named_alternatives("atom")[0].name, "a");
-    assert!(interpret_region_compiled(&next, "atom", "f", 0).is_ok());
+    assert!(next.parser().parse("atom", "f", 0).is_ok());
 }
 
 #[test]
@@ -3767,34 +3951,46 @@ fn host_order_composes_independent_layers_and_anchors_super() {
     let [base, first, second] = &sources;
     assert_eq!(header_only.header(), second.header);
     assert_eq!(header_only.parent().unwrap().header(), base.header);
-    assert!(interpret_region_compiled(&header_only, "prior", "b", 0).is_err());
+    assert!(header_only.parser().parse("prior", "b", 0).is_err());
     let g = CompiledGrammar::compose(base, [first, second]).unwrap();
     assert_eq!(g.header(), second.header);
     assert_eq!(g.parent().unwrap().header(), first.header);
     assert_eq!(
-        interpret_region_compiled(&g, "token", "b", 0)
+        g.parser()
+            .parse("token", "b", 0)
             .unwrap()
-            .root
+            .matched()
+            .unwrap()
+            .element()
             .alternative_name,
         Some("two")
     );
     assert_eq!(
-        interpret_region_compiled(&g, "prior", "b", 0)
+        g.parser()
+            .parse("prior", "b", 0)
             .unwrap()
-            .root
-            .children[0]
+            .matched()
+            .unwrap()
+            .children()
+            .next()
+            .unwrap()
+            .element()
             .alternative_name,
         Some("one")
     );
     let reversed = CompiledGrammar::compose(base, [second, first]).unwrap();
     assert_eq!(
-        interpret_region_compiled(&reversed, "token", "b", 0)
+        reversed
+            .parser()
+            .parse("token", "b", 0)
             .unwrap()
-            .root
+            .matched()
+            .unwrap()
+            .element()
             .alternative_name,
         Some("one")
     );
-    assert!(interpret_region_compiled(&reversed, "prior", "b", 0).is_err());
+    assert!(reversed.parser().parse("prior", "b", 0).is_err());
 }
 
 #[test]
@@ -3978,7 +4174,7 @@ fn pushing_and_popping_layers_reuses_earlier_grammars() {
         g,
         CompiledGrammar::compose(&turtle, [&color, &print]).unwrap()
     );
-    assert!(interpret_region_compiled(&g, "drawing", "fcw", 0).is_err());
+    assert!(g.parser().parse("drawing", "fcw", 0).is_err());
     assert!(
         g.explain_alternative("command", "wait")
             .unwrap()
@@ -3988,7 +4184,7 @@ fn pushing_and_popping_layers_reuses_earlier_grammars() {
     assert!(g.pop_layer());
     assert_eq!(g.header(), color.header);
     assert_eq!(g.direct_rules().as_ptr(), colored);
-    assert!(interpret_region_compiled(&g, "drawing", "fcw", 0).is_ok());
+    assert!(g.parser().parse("drawing", "fcw", 0).is_ok());
     assert_eq!(
         g.explain_alternative("command", "wait")
             .unwrap()
@@ -4000,9 +4196,9 @@ fn pushing_and_popping_layers_reuses_earlier_grammars() {
     assert_eq!(g.direct_rules().as_ptr(), original);
     assert!(g.explain_alternative("command", "color").is_none());
     g.push_layer(&print).unwrap();
-    assert!(interpret_region_compiled(&g, "drawing", "f", 0).is_ok());
-    assert!(interpret_region_compiled(&g, "drawing", "c", 0).is_err());
-    assert!(interpret_region_compiled(&g, "drawing", "w", 0).is_err());
+    assert!(g.parser().parse("drawing", "f", 0).is_ok());
+    assert!(g.parser().parse("drawing", "c", 0).is_err());
+    assert!(g.parser().parse("drawing", "w", 0).is_err());
 }
 
 #[test]
@@ -4052,7 +4248,7 @@ fn unchanged_rules_use_their_original_storage_through_multiple_layers() {
         leaf.rules().map(|r| r.name).collect::<Vec<_>>(),
         ["root", "item"]
     );
-    assert!(interpret_region_compiled(leaf, "root", "b", 0).is_ok());
+    assert!(leaf.parser().parse("root", "b", 0).is_ok());
 }
 
 #[test]
@@ -4072,10 +4268,10 @@ fn dialects_can_share_sources_and_own_additional_layers() {
     extended
         .push_layer(parse_grammar_source_full("grammar final\nrule item -= a"))
         .unwrap();
-    assert!(interpret_region_compiled(&extended, "root", "a", 0).is_err());
-    assert!(interpret_region_compiled(&plain, "root", "a", 0).is_ok());
+    assert!(extended.parser().parse("root", "a", 0).is_err());
+    assert!(plain.parser().parse("root", "a", 0).is_ok());
     assert!(extended.pop_layer());
-    assert!(interpret_region_compiled(&extended, "root", "a", 0).is_ok());
+    assert!(extended.parser().parse("root", "a", 0).is_ok());
 }
 
 #[test]
@@ -4118,17 +4314,22 @@ fn matched_actions_follow_the_winning_declaration_including_super() {
         ("prior", "a", "old"),
         ("term", "b", "other"),
     ] {
-        let parse = interpret_region_compiled(&g, rule, text, 0).unwrap();
-        let node = parse.root.walk().find(|n| n.is_rule("term")).unwrap();
+        let parse = g.parser().parse(rule, text, 0).unwrap();
+        let node = parse
+            .matched()
+            .unwrap()
+            .walk()
+            .find(|n| n.is_rule("term"))
+            .unwrap();
         assert_eq!(node.action(&g).unwrap().name, expected);
         let snapshot = g.parser().parse_syntax(rule, text, 0).into_snapshot();
         assert_eq!(
             snapshot.root().find_rule("term").unwrap().action(&g),
             node.action(&g)
         );
-        assert!(node.children[0].action(&g).is_none());
+        assert!(node.children().next().unwrap().action(&g).is_none());
     }
-    assert!(interpret_region_compiled(&g, "term", "c", 0).is_err());
+    assert!(g.parser().parse("term", "c", 0).is_err());
 }
 
 #[test]
@@ -4157,11 +4358,11 @@ fn an_action_keeps_an_unlabeled_application_visible() {
     let g = CompiledGrammar::compile(parse_grammar_source(
         "rule start = wrap<digit>\nrule digit = [0-9]\nrule wrap<x> = `(` value:x `)` => wrap(value: value)",
     ));
-    let parse = interpret_region_compiled(&g, "start", "(2)", 0).unwrap();
-    let wrapper = &parse.root.children[0];
+    let parse = g.parser().parse("start", "(2)", 0).unwrap();
+    let wrapper = &parse.matched().unwrap().children().next().unwrap();
     assert!(wrapper.is_rule("wrap"));
     assert_eq!(wrapper.action(&g).unwrap().name, "wrap");
-    assert_eq!(wrapper.find_by_binding("value").unwrap().text, "2");
+    assert_eq!(wrapper.child_by_binding("value").unwrap().text(), "2");
 }
 
 #[test]
@@ -4170,9 +4371,8 @@ fn named_arguments_select_first_or_all_direct_children_by_binding_or_rule() {
         "grammar rows\nrule row = part (`,` part:word)* => row(all: word*, rest: part*, first: part, flag: true)\nrule part = word\nrule word = [a-z]+"
     ), []).unwrap();
     for (text, expected) in [("a,b,c", &["b", "c"][..]), ("a", &[][..])] {
-        let node = interpret_region_compiled(&grammar, "row", text, 0)
-            .unwrap()
-            .root;
+        let parsed_tree = grammar.parser().parse("row", text, 0).unwrap();
+        let node = parsed_tree.matched().unwrap();
         let action = node.action(&grammar).unwrap();
         assert!(node.captures(action, "missing").is_none());
         assert!(node.captures(action, "flag").is_none());
@@ -4189,7 +4389,7 @@ fn named_arguments_select_first_or_all_direct_children_by_binding_or_rule() {
             assert!(
                 node.captures(action, name)
                     .unwrap()
-                    .map(|n| n.text)
+                    .map(|n| n.text())
                     .eq(values.iter().copied())
             );
             assert!(
@@ -4260,11 +4460,12 @@ fn lossless_default_preserves_boundaries_comments_and_captures() {
         ]
     );
     let pair = region.find_rule("pair").unwrap();
-    let plain = interpret_region_compiled(&g, "pair", text, 23)
-        .unwrap()
-        .root;
-    assert_eq!(pair.span(), plain.span);
-    assert_eq!(plain.children.len(), 3);
+    assert_eq!(
+        pair.children()
+            .filter(|n| n.element().kind.role() != RuleNodeRole::Trivia)
+            .count(),
+        3
+    );
     assert_eq!(
         pair.captures(pair.action(&g).unwrap(), "value")
             .unwrap()
@@ -4310,8 +4511,10 @@ fn lossless_keeps_empty_regions_raw_tokens_and_failed_input() {
         ("item", "😢"),
     ] {
         let report = g.parser().parse_syntax(rule, text, 10);
-        let ordinary = inspect_region_compiled(&g, rule, text, 10);
-        assert_eq!(report.errors, ordinary.error.as_slice());
+        assert_eq!(
+            report.errors.first(),
+            g.parser().parse(rule, text, 10).err().as_ref()
+        );
         let root = report.root();
         assert_round_trip(root, text, 10);
         assert_eq!(
@@ -4345,12 +4548,12 @@ fn ascii_caseless_literals_preserve_spelling_and_use_explicit_boundaries() {
         (keyword.text(), keyword.span()),
         ("ReTuRn", Span::new(11, 17))
     );
-    assert!(interpret_region_compiled(&g, "word", "return1", 0).is_err());
-    assert!(interpret_region_compiled(&g, "raw", "A | π", 0).is_ok());
+    assert!(g.parser().parse("word", "return1", 0).is_err());
+    assert!(g.parser().parse("raw", "A | π", 0).is_ok());
     for text in [" A | π", "a | Π", "a | 🌲"] {
-        assert!(interpret_region_compiled(&g, "raw", text, 0).is_err());
+        assert!(g.parser().parse("raw", text, 0).is_err());
     }
-    assert!(interpret_region_compiled(&g, "exact", "IF", 0).is_err());
+    assert!(g.parser().parse("exact", "IF", 0).is_err());
 }
 
 #[test]
@@ -4493,10 +4696,7 @@ fn named_tokens_keep_spans_actions_bindings_and_surrounding_trivia() {
     assert_eq!(word.span(), Span::new(12, 15));
     assert_eq!(word.action(&g).unwrap().name, "read");
     assert!(word.is_rule("word") && word.children().next().is_none());
-    let plain = g.parser().parse("root", text, 10).into_result().unwrap();
-    let copy = plain.root.walk().find(|n| n.is_rule("word")).unwrap();
-    assert!(matches!(copy.kind, RuleNodeKind::Token { .. }));
-    assert_eq!(copy.action(&g), word.action(&g));
+    assert!(matches!(word.element().kind, RuleNodeKind::Token { .. }));
     let mut leaves = Vec::new();
     let metrics = visit_region_lossless(&g, "root", text, 10, |event| {
         if let SyntaxEvent::Token(e) = event {
@@ -4515,7 +4715,7 @@ fn named_tokens_keep_spans_actions_bindings_and_surrounding_trivia() {
     );
     assert_eq!(leaves.len(), 3);
     // Direct terminals do not allocate a node per character.
-    let long = inspect_region_compiled(&g, "root", "__abcdefghij_", 0);
+    let long = g.parser().parse_syntax("root", "__abcdefghij_", 0);
     assert_eq!(metrics.nodes_recorded, long.metrics.nodes_recorded);
 }
 
@@ -4527,20 +4727,22 @@ fn inline_groups_replay_child_links_with_the_callers_binding() {
          rule part token = [ab]",
     );
     let g = CompiledGrammar::compile(rules.clone());
-    let report = inspect_region_compiled(&g, "root", "aby", 0);
+    let report = g.parser().parse_syntax("root", "aby", 0);
     assert_eq!(report.metrics.memo_hits, 1);
     let parsed = report.into_result().unwrap();
-    assert_eq!(parsed, interpret_region(&rules, "root", "aby", 0).unwrap());
-    assert_eq!(parsed.root.children.len(), 3);
-    for child in &parsed.root.children[..2] {
+    assert_eq!(parsed, parse_rules(&rules, "root", "aby", 0).unwrap());
+    assert_eq!(parsed.matched().unwrap().children().count(), 3);
+    for child in parsed.matched().unwrap().named_children().take(2) {
         assert!(child.is_rule("part"));
-        assert_eq!(child.binding_name, Some("right"));
+        assert_eq!(child.element().binding_name, Some("right"));
     }
     // Explicit entry points retain their named root.
     assert!(
-        interpret_region_compiled(&g, "pair", "ab", 0)
+        g.parser()
+            .parse("pair", "ab", 0)
             .unwrap()
-            .root
+            .matched()
+            .unwrap()
             .is_rule("pair")
     );
 }
@@ -4556,12 +4758,21 @@ fn collapsing_keeps_operators_labels_actions_and_inner_bindings() {
          rule bound collapse = inner:[c]
          rule digit token = [0-9]",
     ));
-    let parse = interpret_region_compiled(&g, "root", "a*b*c*1", 0).unwrap();
-    assert_eq!(parse.root.find_rules("expr").len(), 3);
-    assert!(parse.root.find_rule("atom").is_none());
+    let parse = g.parser().parse("root", "a*b*c*1", 0).unwrap();
     assert_eq!(
         parse
-            .root
+            .matched()
+            .unwrap()
+            .walk()
+            .filter(|node| node.is_rule("expr"))
+            .count(),
+        3
+    );
+    assert!(parse.matched().unwrap().find_rule("atom").is_none());
+    assert_eq!(
+        parse
+            .matched()
+            .unwrap()
             .find_rule("annotated")
             .unwrap()
             .action(&g)
@@ -4570,14 +4781,29 @@ fn collapsing_keeps_operators_labels_actions_and_inner_bindings() {
         "emit"
     );
     assert_eq!(
-        parse.root.find_rule("labeled").unwrap().alternative_name,
+        parse
+            .matched()
+            .unwrap()
+            .find_rule("labeled")
+            .unwrap()
+            .element()
+            .alternative_name,
         Some("letter")
     );
     assert_eq!(
-        parse.root.find_rule("bound").unwrap().children[0].binding_name,
+        parse
+            .matched()
+            .unwrap()
+            .find_rule("bound")
+            .unwrap()
+            .children()
+            .next()
+            .unwrap()
+            .element()
+            .binding_name,
         Some("inner")
     );
-    assert!(parse.root.find_rule("digit").is_some());
+    assert!(parse.matched().unwrap().find_rule("digit").is_some());
 }
 
 #[test]
@@ -4617,17 +4843,44 @@ fn edited_shapes_and_token_runs_follow_the_effective_rules() {
         )],
     )
     .unwrap();
-    let parsed = interpret_region_compiled(&g, "root", "aé7", 5).unwrap();
-    assert_eq!(parsed.root.children.len(), 2);
-    assert_eq!(parsed.root.children[0].span, Span::new(5, 8));
-    assert!(parsed.root.children[1].is_rule("digit"));
+    let parsed = g.parser().parse("root", "aé7", 5).unwrap();
+    assert_eq!(parsed.matched().unwrap().children().count(), 2);
+    assert_eq!(
+        parsed.matched().unwrap().children().next().unwrap().span(),
+        Span::new(5, 8)
+    );
+    assert!(
+        parsed
+            .matched()
+            .unwrap()
+            .children()
+            .nth(1)
+            .unwrap()
+            .is_rule("digit")
+    );
     let recovered = g.parser().parse_repetition("root", "aé?7", 5);
     assert_eq!(recovered.errors.len(), 1);
     let mut children = recovered.root().find_rule("root").unwrap().children();
     let first = children.next().unwrap();
-    assert_eq!(first.element().kind, parsed.root.children[0].kind);
-    assert_eq!(first.span(), parsed.root.children[0].span);
-    assert_eq!(first.text(), parsed.root.children[0].text);
+    assert_eq!(
+        first.element().kind,
+        parsed
+            .matched()
+            .unwrap()
+            .children()
+            .next()
+            .unwrap()
+            .element()
+            .kind
+    );
+    assert_eq!(
+        first.span(),
+        parsed.matched().unwrap().children().next().unwrap().span()
+    );
+    assert_eq!(
+        first.text(),
+        parsed.matched().unwrap().children().next().unwrap().text()
+    );
     assert_eq!(children.next().unwrap().text(), "?");
     assert!(children.next().unwrap().is_rule("digit"));
 }
@@ -4648,10 +4901,7 @@ fn token_applications_preserve_grammar_arguments_and_diagnostics() {
         ["aaa", "bb"]
     );
     assert_eq!(
-        interpret_region_compiled(&g, "root", "aaac", 9)
-            .unwrap_err()
-            .span
-            .start,
+        g.parser().parse("root", "aaac", 9).unwrap_err().span.start,
         12
     );
 }
@@ -4666,13 +4916,13 @@ fn first_sets_skip_misses_but_preserve_diagnostic_replay() {
          rule word = ![q] [a-z]+",
     );
     let g = CompiledGrammar::compile(rules.clone());
-    let parsed = inspect_region_compiled(&g, "root", "abc", 0);
-    assert!(parsed.is_success());
+    let parsed = g.parser().parse_syntax("root", "abc", 0);
+    assert!(parsed.errors.is_empty());
     assert_eq!(parsed.metrics.memo_entries, 2);
     for text in ["", "q", "!", "5", " // note\n#", "λ"] {
         assert_eq!(
-            interpret_region_compiled(&g, "root", text, 12),
-            interpret_region(&rules, "root", text, 12),
+            g.parser().parse("root", text, 12),
+            parse_rules(&rules, "root", text, 12),
         );
     }
 }
@@ -4699,10 +4949,10 @@ fn first_sets_respect_super_dynamic_dispatch_and_local_bindings() {
     .unwrap();
     // Both inherited and explicit super calls dispatch word in the child.
     for rule in ["root", "original", "wrapper"] {
-        assert!(interpret_region_compiled(&grammar, rule, "b", 0).is_ok());
+        assert!(grammar.parser().parse(rule, "b", 0).is_ok());
     }
-    assert!(interpret_region_compiled(&grammar, "root", "l", 0).is_ok());
-    assert!(interpret_region_compiled(&grammar, "root", "c", 0).is_err());
+    assert!(grammar.parser().parse("root", "l", 0).is_ok());
+    assert!(grammar.parser().parse("root", "c", 0).is_err());
 }
 
 #[test]
@@ -4728,8 +4978,8 @@ fn first_sets_allow_nullable_unicode_and_trivia_switches() {
             text
         );
         assert_eq!(
-            interpret_region_compiled(&g, "root", text, 7),
-            interpret_region(&rules, "root", text, 7)
+            g.parser().parse("root", text, 7),
+            parse_rules(&rules, "root", text, 7)
         );
     }
 }
@@ -4743,7 +4993,7 @@ fn name_index_collisions_keep_the_first_declaration() {
             .map(|(name, text)| SourceAuthoredRule::new(name, RuleExpression::Literal(text)))
             .collect(),
     );
-    assert!(interpret_region_compiled(&g, "a", "first", 0).is_ok());
-    assert!(interpret_region_compiled(&g, "i", "second", 0).is_ok());
+    assert!(g.parser().parse("a", "first", 0).is_ok());
+    assert!(g.parser().parse("i", "second", 0).is_ok());
     assert!(g.rule("q").is_none());
 }

@@ -578,13 +578,12 @@ mod tests {
              rule test<x> = x [!] | [a]",
         ));
         for name in ["committed", "failed"] {
-            assert!(crate::interpret_region_compiled(&g, name, "a", 0).is_err());
+            assert!(g.parser().parse(name, "a", 0).is_err());
         }
-        let root = crate::interpret_region_compiled(&g, "outer", "a", 0)
-            .unwrap()
-            .root;
-        assert_eq!(root.alternative_name, Some("fallback"));
-        assert!(crate::interpret_region_compiled(&g, "failed", "ab!", 0).is_ok());
+        let parsed_tree = g.parser().parse("outer", "a", 0).unwrap();
+        let root = parsed_tree.matched().unwrap();
+        assert_eq!(root.element().alternative_name, Some("fallback"));
+        assert!(g.parser().parse("failed", "ab!", 0).is_ok());
     }
 
     #[test]
@@ -608,11 +607,13 @@ mod tests {
         .unwrap();
         // The inherited argument resolves in base. The helper beside it
         // resolves in the layer that contributed the winning alternative.
-        let root = crate::interpret_region_compiled(&g, "root", "ab", 0)
-            .unwrap()
-            .root;
-        assert_eq!(root.children[0].alternative_name, Some("extra"));
-        assert!(crate::interpret_region_compiled(&g, "root", "bb", 0).is_err());
+        let parsed_tree = g.parser().parse("root", "ab", 0).unwrap();
+        let root = parsed_tree.matched().unwrap();
+        assert_eq!(
+            root.children().next().unwrap().element().alternative_name,
+            Some("extra")
+        );
+        assert!(g.parser().parse("root", "bb", 0).is_err());
     }
 
     #[test]
@@ -623,11 +624,10 @@ mod tests {
              rule digit = [0-9]",
         ));
         // Plain application splices its children. A normal call retains expr.
-        let root = crate::interpret_region_compiled(&g, "root", "1", 0)
-            .unwrap()
-            .root;
-        assert!(root.children[0].is_rule("digit"));
-        assert!(crate::interpret_region_compiled(&g, "expr", "1+2", 0).is_ok());
+        let parsed_tree = g.parser().parse("root", "1", 0).unwrap();
+        let root = parsed_tree.matched().unwrap();
+        assert!(root.children().next().unwrap().is_rule("digit"));
+        assert!(g.parser().parse("expr", "1+2", 0).is_ok());
     }
 
     #[test]
@@ -664,7 +664,7 @@ mod tests {
 
     #[test]
     fn labels_only_reach_the_rule_through_transparent_wrappers() {
-        use crate::{RuleExpression as E, SourceAuthoredRule, interpret_region_compiled};
+        use crate::{RuleExpression as E, SourceAuthoredRule};
         use alloc::vec;
 
         let branch = || E::alternative("inner", E::character_class("a"));
@@ -684,10 +684,9 @@ mod tests {
             ("probe", "a", None),
         ] {
             check_reuse(&grammar, name, &[input]);
-            let node = interpret_region_compiled(&grammar, name, input, 0)
-                .unwrap()
-                .root;
-            assert_eq!(node.alternative_name, label);
+            let parsed_tree = grammar.parser().parse(name, input, 0).unwrap();
+            let node = parsed_tree.matched().unwrap();
+            assert_eq!(node.element().alternative_name, label);
         }
     }
 
@@ -723,10 +722,9 @@ mod tests {
             ("z", "dynamic", "emit"),
             ("a", "original", "base"),
         ] {
-            let node = crate::interpret_region_compiled(&grammar, "atom", text, 0)
-                .unwrap()
-                .root;
-            assert_eq!(node.alternative_name, Some(label));
+            let parsed_tree = grammar.parser().parse("atom", text, 0).unwrap();
+            let node = parsed_tree.matched().unwrap();
+            assert_eq!(node.element().alternative_name, Some(label));
             assert_eq!(node.action(&grammar).unwrap().name, action);
         }
     }
@@ -745,15 +743,22 @@ mod tests {
         )
         .unwrap();
         check_reuse(&grammar, "root", &["abx", "ab!", "ab", "a", ""]);
-        let report = crate::inspect_region_compiled(&grammar, "root", "abx", 0);
+        let report = grammar.parser().parse_syntax("root", "abx", 0);
         assert!(report.metrics.memo_hits > 0);
-        let node = report.into_result().unwrap().root;
-        assert_eq!(node.alternative_name, Some("second"));
+        let parsed_tree = report.into_result().unwrap();
+        let node = parsed_tree.matched().unwrap();
+        assert_eq!(node.element().alternative_name, Some("second"));
         assert_eq!(node.action(&grammar).unwrap().name, "emit");
-        assert_eq!(node.children.len(), 3);
-        assert_eq!(node.children[0].binding_name, Some("kept"));
-        assert_eq!(node.children[1].binding_name, Some("kept"));
-        assert_eq!(node.children[2].binding_name, None);
+        assert_eq!(node.children().count(), 3);
+        assert_eq!(
+            node.children().next().unwrap().element().binding_name,
+            Some("kept")
+        );
+        assert_eq!(
+            node.children().nth(1).unwrap().element().binding_name,
+            Some("kept")
+        );
+        assert_eq!(node.children().nth(2).unwrap().element().binding_name, None);
     }
 
     #[test]
@@ -829,8 +834,7 @@ mod tests {
                 );
             }
         }
-        let error =
-            |name, input| crate::interpret_region_compiled(&g, name, input, 17).unwrap_err();
+        let error = |name, input| g.parser().parse(name, input, 17).unwrap_err();
         use crate::ExpectedFragment::CharacterClass;
         assert_eq!(error("cut", "ab").expected, [CharacterClass("e")]);
         assert_eq!(
@@ -855,15 +859,31 @@ mod tests {
         )
         .unwrap();
         check_reuse(&g, "root", &["ab!", "ab", "a", "c", ""]);
-        let parse = |text| crate::interpret_region_compiled(&g, "root", text, 0);
-        assert_eq!(parse("c").unwrap().root.alternative_name, Some("fallback"));
+        let parse = |text| g.parser().parse("root", text, 0);
+        assert_eq!(
+            parse("c")
+                .unwrap()
+                .matched()
+                .unwrap()
+                .element()
+                .alternative_name,
+            Some("fallback")
+        );
         let error = parse("a").unwrap_err();
         assert!(
             error
                 .expected
                 .contains(&crate::ExpectedFragment::CharacterClass("b"))
         );
-        assert_eq!(parse("ab!").unwrap().root.alternative_name, Some("first"));
+        assert_eq!(
+            parse("ab!")
+                .unwrap()
+                .matched()
+                .unwrap()
+                .element()
+                .alternative_name,
+            Some("first")
+        );
     }
 
     #[test]
@@ -878,9 +898,12 @@ mod tests {
         )
         .unwrap();
         check_reuse(&g, "item", &["a!", "a", "b", ""]);
-        assert!(crate::interpret_region_compiled(&g, "item", "a", 0).is_err());
-        let inherited = crate::interpret_region_compiled(&g, "item", "b", 0).unwrap();
-        assert_eq!(inherited.root.alternative_name, Some("plain"));
+        assert!(g.parser().parse("item", "a", 0).is_err());
+        let inherited = g.parser().parse("item", "b", 0).unwrap();
+        assert_eq!(
+            inherited.matched().unwrap().element().alternative_name,
+            Some("plain")
+        );
     }
 
     #[test]
@@ -908,10 +931,9 @@ mod tests {
             "call",
         ] {
             check_reuse(&g, name, &["a", "ab", "aab", "c", ""]);
-            let node = crate::interpret_region_compiled(&g, name, "a", 0)
-                .unwrap()
-                .root;
-            assert_eq!(node.alternative_name, Some("outer"), "{name}");
+            let parsed_tree = g.parser().parse(name, "a", 0).unwrap();
+            let node = parsed_tree.matched().unwrap();
+            assert_eq!(node.element().alternative_name, Some("outer"), "{name}");
         }
     }
 
@@ -929,8 +951,8 @@ mod tests {
         )
         .unwrap();
         let input = "a".repeat(2048);
-        let report = crate::inspect_region_compiled(&g, "word", &input, 0);
-        assert!(report.is_success());
+        let report = g.parser().parse_syntax("word", &input, 0);
+        assert!(report.errors.is_empty());
         assert!(report.metrics.memo_entries < 4);
         check_reuse(&g, "word", &["", "a", "abc", "a!"]);
         check_reuse(&g, "tail", &["_", "_abc", "_1"]);
@@ -940,7 +962,7 @@ mod tests {
         .unwrap();
         check_reuse(&g, "word", &["a", "λ", "λ!λ!", ""]);
         check_reuse(&g, "tail", &["_", "_a", "_λ!"]);
-        assert!(crate::interpret_region_compiled(&g, "word", "λ!λ!", 0).is_ok());
+        assert!(g.parser().parse("word", "λ!λ!", 0).is_ok());
     }
 
     #[test]
@@ -953,7 +975,7 @@ mod tests {
         // A call starts a new rule scope. A missing parent or application
         // fails in the raw caller, before any rule was entered.
         for (rule, start) in [("call", 9), ("parent", 8), ("application", 8)] {
-            let err = crate::interpret_region_compiled(&g, rule, "a b", 7).unwrap_err();
+            let err = g.parser().parse(rule, "a b", 7).unwrap_err();
             assert_eq!(err.span, crate::Span::new(start, 10), "{rule}");
         }
     }
@@ -969,8 +991,8 @@ mod tests {
         ));
         let p = &g.program;
         assert_eq!(p.terminals.len(), 2);
-        assert!(crate::interpret_region_compiled(&g, "broken", "ac", 0).is_ok());
-        let error = crate::interpret_region_compiled(&g, "broken", "a", 0).unwrap_err();
+        assert!(g.parser().parse("broken", "ac", 0).is_ok());
+        let error = g.parser().parse("broken", "a", 0).unwrap_err();
         assert!(
             error
                 .expected
