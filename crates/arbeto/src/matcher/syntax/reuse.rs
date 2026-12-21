@@ -7,7 +7,7 @@ use super::{Builder, SyntaxElement, SyntaxEvent, SyntaxTree, events};
 use crate::DeclarationId;
 use crate::matcher::{MatchArena, NodeId};
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 struct Anchor {
     position: usize,
     // One past the source length includes an EOF dependency.
@@ -21,10 +21,49 @@ pub(crate) struct Index {
 }
 
 #[derive(Default)]
-pub(crate) struct Scratch {
+pub(crate) struct Scratch<'g> {
+    entries: Vec<super::Entry<'g>>,
+    index: Index,
     candidates: Vec<Candidate>,
     pub(crate) reused: usize,
     pub(crate) nodes: usize,
+}
+
+impl<'g> Scratch<'g> {
+    pub(in crate::matcher) fn take_index(&mut self) -> Index {
+        core::mem::take(&mut self.index)
+    }
+
+    // Recognition and emission need the old tree intact. Once both are
+    // done, copy from the shared output into each region's own allocation.
+    // Swapping allocations would pass large buffers to unrelated regions.
+    pub(crate) fn replace(
+        &mut self,
+        tree: &mut SyntaxTree<'g>,
+        index: &mut Index,
+        parse: super::Parse<'g, '_>,
+        next: Index,
+    ) -> (
+        Vec<crate::ParseError<'g>>,
+        crate::ParseMetrics,
+        crate::RecoveryReport<'g>,
+    ) {
+        tree.source.clear();
+        tree.source.reserve_exact(parse.source.len());
+        tree.source.push_str(parse.source);
+        tree.offset = parse.offset;
+        tree.entries.clear();
+        tree.entries.reserve_exact(parse.entries.len());
+        tree.entries.extend_from_slice(&parse.entries);
+        self.entries = parse.entries;
+        self.entries.clear();
+        index.anchors.clear();
+        index.anchors.reserve_exact(next.anchors.len());
+        index.anchors.extend_from_slice(&next.anchors);
+        self.index = next;
+        self.index.anchors.clear();
+        (parse.errors, parse.metrics, parse.recovery)
+    }
 }
 
 impl Index {
@@ -77,14 +116,14 @@ pub(in crate::matcher) struct Edit<'a, 'g> {
     previous: Option<Previous<'a, 'g>>,
     // Memo results can be speculative. Join them to syntax by arena node
     // only when the winning derivation is emitted.
-    scratch: &'a mut Scratch,
+    scratch: &'a mut Scratch<'g>,
     output: &'a mut Index,
 }
 
 impl<'a, 'g> Edit<'a, 'g> {
     pub(in crate::matcher) fn new(
         rule: DeclarationId,
-        scratch: &'a mut Scratch,
+        scratch: &'a mut Scratch<'g>,
         previous: Option<(&'a SyntaxTree<'g>, &'a Index)>,
         source: &str,
         output: &'a mut Index,
@@ -162,22 +201,12 @@ impl<'a, 'g> Edit<'a, 'g> {
         });
     }
 
-    // A substituted body occupies one match node, however large the
-    // syntax it represents. Estimate from the prior tree for small edits.
-    pub(super) fn capacity_hint(&self) -> usize {
-        self.previous.as_ref().map_or(0, |old| {
-            // A large insertion can be a single token or a comment.
-            // Limit any speculative growth to one ordinary builder step.
-            let growth = old
-                .len
-                .saturating_sub(old.tree.source.len())
-                .min(1 + old.tree.entries.len() / 4);
-            old.tree
-                .entries
-                .len()
-                .saturating_add(growth)
-                .min(old.len.saturating_add(1))
-        })
+    pub(super) fn take_entries(&mut self) -> Vec<super::Entry<'g>> {
+        if self.previous.is_some() {
+            core::mem::take(&mut self.scratch.entries)
+        } else {
+            Vec::new()
+        }
     }
 
     pub(super) fn sink<'b>(

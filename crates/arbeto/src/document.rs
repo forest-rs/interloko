@@ -35,6 +35,7 @@ pub struct Document<'a, 'g> {
     parser: Parser<'a, 'g>,
     rule: &'g str,
     mode: Mode,
+    scratch: SubtreeWork<'g>,
     revision: u64,
     regions: Vec<Region<'g>>,
 }
@@ -159,6 +160,7 @@ impl<'a, 'g> Document<'a, 'g> {
             parser,
             rule,
             mode: Mode::Inspect,
+            scratch: SubtreeWork::default(),
             revision: 0,
             regions: Vec::new(),
         }
@@ -175,7 +177,8 @@ impl<'a, 'g> Document<'a, 'g> {
     /// still starts at the root. The parser can skip the body of a call
     /// when its examined input, including any EOF probe, is unchanged.
     /// It copies the corresponding entries into the new flat syntax tree.
-    /// The previous revision is then released. If the matcher has to break
+    /// The document keeps buffer capacity across updates. [`Self::compact`]
+    /// releases unused capacity after a large edit. If the matcher has to break
     /// a recursion cycle at the same position, it falls back to full
     /// inspection and discards the region's index.
     #[must_use]
@@ -212,13 +215,16 @@ impl<'a, 'g> Document<'a, 'g> {
         &self.regions
     }
 
-    /// Release spare region slots and parser scratch space. Current syntax stays valid.
+    /// Release spare region, source, syntax and index capacity and drop
+    /// parser and edit scratch space. Current syntax stays valid.
     pub fn compact(&mut self) {
         self.regions.shrink_to_fit();
         for region in &mut self.regions {
             region.index.compact();
+            region.tree.compact();
         }
         self.parser.release_storage();
+        self.scratch = SubtreeWork::default();
     }
 
     /// Replace the framed input at `revision`. The source and spans are borrowed
@@ -267,41 +273,48 @@ impl<'a, 'g> Document<'a, 'g> {
         let mut parsed_bytes = 0;
         let mut reused_bytes = 0;
         let mut reused_nodes = 0;
-        let mut scratch = SubtreeWork::default();
-        let mut parse_region = |span: &Span, previous: Option<&Region<'g>>| {
-            let input = text(span);
-            parsed_bytes += input.len();
-            let (parse, index) = match self.mode {
-                Mode::Subtrees(item) => self.parser.inspect_edit(
-                    self.rule,
-                    input,
-                    span.start,
-                    item,
-                    &mut scratch,
-                    previous.map(|old| (&old.tree, &old.index)),
-                ),
-                Mode::Inspect => (
-                    self.parser.inspect(self.rule, input, span.start),
-                    SubtreeIndex::default(),
-                ),
-                Mode::Recover => (
-                    self.parser.parse_recovering(self.rule, input, span.start),
-                    SubtreeIndex::default(),
-                ),
-            };
-            Region::from_parse(parse, index)
-        };
-        if matches!(self.mode, Mode::Subtrees(_)) && parsed.len() == replaced.len() {
+        let scratch = &mut self.scratch;
+        scratch.nodes = 0;
+        scratch.reused = 0;
+        if let Mode::Subtrees(item) = self.mode
+            && parsed.len() == replaced.len()
+        {
             for (region, span) in self.regions[replaced.clone()]
                 .iter_mut()
                 .zip(&spans[parsed.clone()])
             {
-                *region = parse_region(span, Some(region));
+                let input = text(span);
+                parsed_bytes += input.len();
+                let (parse, index) = self.parser.inspect_edit(
+                    self.rule,
+                    input,
+                    span.start,
+                    item,
+                    scratch,
+                    Some((&region.tree, &region.index)),
+                );
+                (region.errors, region.metrics, region.recovery) =
+                    scratch.replace(&mut region.tree, &mut region.index, parse, index);
             }
         } else {
-            let added = spans[parsed.clone()]
-                .iter()
-                .map(|span| parse_region(span, None));
+            let added = spans[parsed.clone()].iter().map(|span| {
+                let input = text(span);
+                parsed_bytes += input.len();
+                let (parse, index) = match self.mode {
+                    Mode::Subtrees(item) => self
+                        .parser
+                        .inspect_edit(self.rule, input, span.start, item, scratch, None),
+                    Mode::Inspect => (
+                        self.parser.inspect(self.rule, input, span.start),
+                        SubtreeIndex::default(),
+                    ),
+                    Mode::Recover => (
+                        self.parser.parse_recovering(self.rule, input, span.start),
+                        SubtreeIndex::default(),
+                    ),
+                };
+                Region::from_parse(parse, index)
+            });
             self.regions.splice(replaced.clone(), added);
         }
         let (before, rest) = self.regions.split_at_mut(prefix);
@@ -386,6 +399,25 @@ mod tests {
         let change = doc.update(doc.revision(), source, &spans).unwrap();
         compare(doc, source, &spans);
         change
+    }
+
+    #[test]
+    fn warming_edit_buffers_preserves_the_region_storage_on_undo() {
+        let grammar = Grammar::compile(
+            "rule root = item*
+             rule item = [a-z]+ `;`",
+        )
+        .unwrap();
+        let mut doc = Document::with_subtrees(grammar.parser(), "root", "item").unwrap();
+        edit(&mut doc, "a;b;");
+        edit(&mut doc, "a;b;c;");
+        let source = doc.regions()[0].root().text().as_ptr();
+        edit(&mut doc, "a;b;");
+        assert_eq!(doc.regions()[0].root().text().as_ptr(), source);
+        doc.compact();
+        edit(&mut doc, "a;b;c;");
+        edit(&mut doc, "!");
+        edit(&mut doc, "a;b;");
     }
 
     #[test]

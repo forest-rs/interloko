@@ -10,7 +10,7 @@ use super::{ParseContext, RecoveryReport, SyntaxElement, SyntaxEvent, events, ma
 use crate::tree::Selector;
 use crate::{Grammar, GrammarAction, ParseError, ParseMetrics, Span, SyntaxKind};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Entry<'g> {
     kind: SyntaxKind<'g>,
     origin: Option<crate::AlternativeId>,
@@ -54,6 +54,11 @@ pub struct SyntaxTree<'g> {
 }
 
 impl<'g> SyntaxTree<'g> {
+    pub(crate) fn compact(&mut self) {
+        self.entries.shrink_to_fit();
+        self.source.shrink_to_fit();
+    }
+
     pub(crate) fn relocate(&mut self, offset: usize) {
         self.offset = offset;
     }
@@ -482,19 +487,20 @@ struct Builder<'g> {
 }
 
 impl<'g> Builder<'g> {
-    fn new(context: &ParseContext<'_, '_, 'g, '_>, root: Option<super::NodeId>) -> Self {
+    fn new(context: &mut ParseContext<'_, '_, 'g, '_>, root: Option<super::NodeId>) -> Self {
         // Recorded matches include speculative nodes and omit default trivia.
         // Bound the estimate by the winning prefix so a failed parse or a large
         // unparsed suffix cannot reserve a second copy of the match arena.
         let capacity = root.map_or(2, |id| {
-            let estimate = 1 + context.arena.nodes.len().min(context.node_end(id));
-            context
-                .edit
-                .as_ref()
-                .map_or(estimate, |edit| estimate.max(edit.capacity_hint()))
+            1 + context.arena.nodes.len().min(context.node_end(id))
         });
+        let mut entries = context
+            .edit
+            .as_mut()
+            .map_or_else(Vec::new, |edit| edit.take_entries());
+        entries.reserve_exact(capacity);
         Self {
-            entries: Vec::with_capacity(capacity),
+            entries,
             open: usize::MAX,
         }
     }
