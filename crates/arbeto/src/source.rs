@@ -60,6 +60,9 @@ impl<'g> From<&'g ParsedGrammarSource<'g>> for Cow<'g, ParsedGrammarSource<'g>> 
 /// Parses grammar source and returns rules, diagnostics, and the
 /// optional `grammar X extends Y` header.
 ///
+/// Annotations may precede a rule on separate lines. Blank lines and
+/// comments are transparent. A malformed rule consumes its annotations.
+///
 /// Diagnostics identify malformed lines. A duplicate declaration is
 /// reported and skipped. Use [`crate::Grammar::compile`] to also check
 /// references, parameter counts and inheritance before parsing input.
@@ -68,18 +71,49 @@ pub fn parse_grammar_source(source: &str) -> ParsedGrammarSource<'_> {
     let mut rules = Vec::<SourceAuthoredRule<'_>>::new();
     let mut diagnostics = Vec::new();
     let mut header = GrammarSourceHeader::default();
+    let mut leading_annotations = Vec::new();
+    let mut annotation_span: Option<Span> = None;
     let mut offset = 0_usize;
     for line in source.split_inclusive('\n') {
         let line_start = offset;
         let line_end = offset + line.len();
         offset = line_end;
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("//") || trimmed == "end" {
+        if trimmed.is_empty() || trimmed.starts_with("//") {
             continue;
         }
         let leading = line.find(trimmed).unwrap_or(0);
         let trimmed_start = line_start + leading;
         let trimmed_span = Span::new(trimmed_start, trimmed_start + trimmed.len());
+        if trimmed.starts_with('@') {
+            for token in split_whitespace_top_level(trimmed) {
+                if let Some(annotation) = parse_rule_annotation(token) {
+                    leading_annotations.push(annotation);
+                } else {
+                    diagnostics.push(GrammarSourceDiagnostic::new(
+                        trimmed_span,
+                        GrammarSourceDiagnosticCode::UnknownRuleModifier,
+                    ));
+                    break;
+                }
+            }
+            annotation_span =
+                Some(annotation_span.map_or(trimmed_span, |span| span.cover(trimmed_span)));
+            continue;
+        }
+        // Consume the block before any of the error exits below.
+        let annotations = core::mem::take(&mut leading_annotations);
+        if let Some(span) = annotation_span.take()
+            && !trimmed.starts_with("rule ")
+        {
+            diagnostics.push(GrammarSourceDiagnostic::new(
+                span,
+                GrammarSourceDiagnosticCode::MissingAnnotatedRule,
+            ));
+        }
+        if trimmed == "end" {
+            continue;
+        }
         let mut words = trimmed.split_whitespace();
         if words.next() == Some("grammar") {
             let declaration = match (words.next(), words.next(), words.next(), words.next()) {
@@ -143,7 +177,7 @@ pub fn parse_grammar_source(source: &str) -> ParsedGrammarSource<'_> {
             ));
             continue;
         }
-        let Some(modifiers) = parse_rule_modifiers(modifier_remainder) else {
+        let Some(modifiers) = parse_rule_modifiers(modifier_remainder, annotations) else {
             diagnostics.push(GrammarSourceDiagnostic::new(
                 trimmed_span,
                 GrammarSourceDiagnosticCode::UnknownRuleModifier,
@@ -202,6 +236,12 @@ pub fn parse_grammar_source(source: &str) -> ParsedGrammarSource<'_> {
             params,
             definition_kind,
         });
+    }
+    if let Some(span) = annotation_span {
+        diagnostics.push(GrammarSourceDiagnostic::new(
+            span,
+            GrammarSourceDiagnosticCode::MissingAnnotatedRule,
+        ));
     }
     // Unresolved targets may still be supplied by an ancestor.
     for rule in &rules {
@@ -310,8 +350,14 @@ struct RuleModifiers<'g> {
     annotations: Vec<RuleAnnotation<'g>>,
 }
 
-fn parse_rule_modifiers(input: &str) -> Option<RuleModifiers<'_>> {
-    let mut result = RuleModifiers::default();
+fn parse_rule_modifiers<'g>(
+    input: &'g str,
+    annotations: Vec<RuleAnnotation<'g>>,
+) -> Option<RuleModifiers<'g>> {
+    let mut result = RuleModifiers {
+        annotations,
+        ..RuleModifiers::default()
+    };
     for modifier in split_whitespace_top_level(input) {
         match modifier {
             "raw" => result.trivia = TriviaMode::Raw,

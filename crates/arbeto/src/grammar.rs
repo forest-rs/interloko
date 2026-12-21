@@ -358,9 +358,9 @@ pub struct SourceAuthoredRule<'g> {
     /// the grammar kernel.
     pub excluded_text: Vec<&'g str>,
     /// Inert rule annotations parsed from `@name` or `@name=value`
-    /// modifier tokens in the rule header.
+    /// tokens preceding the rule or in its header, in source order.
     pub annotations: Vec<RuleAnnotation<'g>>,
-    /// Source span in the grammar source.
+    /// Span of the `rule` line, excluding preceding annotations.
     pub source_span: Span,
     /// Syntax contributed by this rule on a successful match.
     pub shape: RuleShape,

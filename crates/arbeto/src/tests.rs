@@ -1557,6 +1557,48 @@ fn clean_grammar_has_no_source_diagnostics() {
 }
 
 #[test]
+fn annotations_preceding_a_rule_keep_source_order() {
+    let source = "grammar demo\r\n  @a @b=first\r\n// comment\n\n@b=second\nrule item @c = `x`\nrule other = item";
+    let parsed = parse_grammar_source(source);
+    assert!(parsed.diagnostics.is_empty());
+    let item = &parsed.rules[0];
+    assert_eq!(
+        item.annotations,
+        [
+            RuleAnnotation::flag("a"),
+            RuleAnnotation::new("b", Some("first")),
+            RuleAnnotation::new("b", Some("second")),
+            RuleAnnotation::flag("c"),
+        ]
+    );
+    assert_eq!(
+        &source[item.source_span.start..item.source_span.end],
+        "rule item @c = `x`"
+    );
+    assert!(parsed.rules[1].annotations.is_empty());
+}
+
+#[test]
+fn annotations_do_not_leak_across_errors_or_grammar_boundaries() {
+    let source = "@a\nrule bad\nrule good = `x`\n@b\nend\n@c";
+    let parsed = parse_grammar_source(source);
+    assert!(parsed.rules[0].annotations.is_empty());
+    let errors: Vec<_> = parsed
+        .diagnostics
+        .iter()
+        .map(|d| (d.code(), &source[d.span().start..d.span().end]))
+        .collect();
+    assert_eq!(
+        errors,
+        [
+            (GrammarSourceDiagnosticCode::MissingEquals, "rule bad"),
+            (GrammarSourceDiagnosticCode::MissingAnnotatedRule, "@b"),
+            (GrammarSourceDiagnosticCode::MissingAnnotatedRule, "@c"),
+        ]
+    );
+}
+
+#[test]
 fn parse_grammar_source_preserves_rule_annotations() {
     let grammar = "\
 grammar metadata
