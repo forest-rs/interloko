@@ -382,6 +382,12 @@ pub struct SourceAuthoredRule<'g> {
 }
 
 impl<'g> SourceAuthoredRule<'g> {
+    // Retain the winning declaration for action and annotation lookup,
+    // even when its enclosing choice is edited by a different layer.
+    fn needs_node(&self) -> bool {
+        self.action.is_some() || !self.annotations.is_empty()
+    }
+
     /// Constructs a plain rule definition from a name and expression.
     ///
     /// Useful for callers that already hold parsed [`RuleExpression`] values
@@ -1337,13 +1343,13 @@ impl<'a, 'g> ResolvedRule<'a, 'g> {
     /// Resolve the winning position once, independently of labels or actions.
     pub(crate) fn branch(&self, index: usize) -> (AlternativeId, bool) {
         match self.owner.origins(self.rule.name).get(index) {
-            Some(origin) => (origin.id, origin.has_action),
+            Some(origin) => (origin.id, origin.needs_node),
             None => (
                 AlternativeId {
                     declaration: self.id,
                     index,
                 },
-                self.rule.action.is_some(),
+                self.rule.needs_node(),
             ),
         }
     }

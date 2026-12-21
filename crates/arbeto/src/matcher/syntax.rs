@@ -452,12 +452,14 @@ impl<'g> Builder<'g> {
         repair: Parse<'g, '_>,
         errors: &mut Vec<ParseError<'g>>,
     ) -> bool {
-        // A root mismatch or unparsed suffix is a direct child of the region.
+        // Unmatched input has no origin. An authored fallback can itself
+        // be the root, with trivia on either side. Test before stripping
+        // declarations that belong only to the temporary editing layer.
         if repair.errors.is_empty()
-            || repair
-                .root()
-                .children()
-                .any(|child| child.element().kind.role() == crate::SyntaxRole::RecoveryError)
+            || repair.root().children().any(|child| {
+                let element = child.element();
+                element.kind == SyntaxKind::RecoveryError && element.origin.is_none()
+            })
         {
             return false;
         }
@@ -568,7 +570,8 @@ mod tests {
 
 #[cfg(test)]
 mod origins {
-    use crate::{Grammar, SyntaxKind, parse_grammar_source};
+    use crate::{Grammar, Span, SyntaxKind, parse_grammar_source};
+    use alloc::string::String;
     use alloc::vec::Vec;
 
     #[test]
@@ -695,6 +698,74 @@ mod origins {
                 .errors
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn recovery_retains_the_winning_declaration_across_edits_and_applications() {
+        for shape in ["inline", "collapse"] {
+            let source = alloc::format!(
+                "grammar base
+                 rule root = good | fallback | damaged<`!`>
+                 rule good = [0-9]
+                 rule fallback {shape} @recover=good = `?`
+                 rule damaged<t> @recover=good = t"
+            );
+            let mut grammar = Grammar::compile(&source).unwrap();
+            grammar
+                .push_layer(parse_grammar_source(
+                    "grammar editing extends base
+                 rule fallback += `x`",
+                ))
+                .unwrap();
+            let mut parser = grammar.parser();
+            for input in ["?", "!"] {
+                let parsed = parser.parse_recovering("root", input, 17);
+                assert_eq!(parsed.errors, [grammar.diagnose("good", input, 0, 17)]);
+                let leaf = parsed.root().leaves().next().unwrap().element();
+                assert_eq!(leaf.kind, SyntaxKind::RecoveryError);
+                let owner = grammar
+                    .declaration(leaf.origin.unwrap().declaration)
+                    .unwrap();
+                assert_eq!(owner.annotation_value("recover"), Some("good"));
+            }
+            let added = parser.parse_recovering("root", "x", 0);
+            assert!(added.errors.is_empty());
+            assert!(added.root().find_rule("fallback").is_none());
+        }
+    }
+
+    #[test]
+    fn a_complete_repair_can_be_the_item_itself() {
+        let grammar = Grammar::compile(
+            "grammar base
+             rule file = item+
+             rule item = digit `;`
+             rule digit = [0-9]",
+        )
+        .unwrap();
+        for (source, expected) in [("?; 2;", "?;"), ("?;! 2;", "?;! ")] {
+            let tree = grammar
+                .parser()
+                .parse_repetition_with("file", source, 100, || {
+                    parse_grammar_source(
+                        "grammar editing extends base
+                     rule item @recover=digit := `?;`",
+                    )
+                });
+            assert_eq!(tree.errors.len(), 1);
+            let skipped = tree
+                .root()
+                .leaves()
+                .find(|n| n.element().kind == SyntaxKind::RecoveryError)
+                .unwrap();
+            assert_eq!(skipped.text(), expected);
+            assert_eq!(skipped.span(), Span::new(100, 100 + expected.len()));
+            assert_eq!(skipped.element().origin, None);
+            assert_eq!(
+                tree.root().leaves().map(|n| n.text()).collect::<String>(),
+                source
+            );
+        }
     }
 
     #[test]
