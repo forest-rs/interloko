@@ -4871,6 +4871,64 @@ fn collapsing_keeps_operators_labels_actions_and_inner_bindings() {
 }
 
 #[test]
+fn opaque_calls_keep_only_the_token_and_the_leading_trivia() {
+    let grammar = Grammar::compile(
+        "rule trivia raw = [ ]+ #space
+         rule root = wrapped
+         rule wrapped token = apply<expr>
+         rule apply<t> = t #wrapped
+         rule expr raw = expr `+` digits | digits
+         rule digits raw = [0-9]+",
+    )
+    .unwrap();
+    let mut parser = grammar.parser();
+    let input = " 12+345+67";
+    let mut leaves = Vec::new();
+    let metrics = parser
+        .visit("root", input, 11, |event| {
+            if let SyntaxEvent::Token(t) = event {
+                leaves.push((t.text, t.alternative_name));
+            }
+        })
+        .unwrap();
+    assert_eq!(leaves, [(" ", Some("space")), ("12+345+67", None)]);
+    assert_eq!(metrics.nodes_recorded, 3);
+    let mut reads = Vec::new();
+    let parsed = parser.inspect_with_reads("root", input, 11, |r| reads.push(r));
+    assert_eq!(parsed.matched().unwrap().children().count(), 1);
+    let digits = grammar.effective_rule("digits").unwrap().declaration_id;
+    assert_eq!(reads.iter().filter(|r| r.declaration == digits).count(), 3);
+}
+
+#[test]
+fn revisiting_a_token_helper_works_in_either_order() {
+    for (first, second, visible) in [("word", "wrapped", false), ("wrapped", "word", true)] {
+        let source = alloc::format!(
+            "rule root = {first} [!] | {second} [?]
+             rule wrapped token = apply<word>
+             rule apply<t> = t
+             rule word raw = [a] [b]"
+        );
+        let g = Grammar::compile(&source).unwrap();
+        let mut p = g.parser();
+        let parsed = p.parse("root", "ab?", 0).unwrap();
+        assert_eq!(parsed.root().find_rule("word").is_some(), visible);
+        let mut names = Vec::new();
+        p.visit("root", "ab?", 0, |event| {
+            if let SyntaxEvent::Token(t) = event {
+                names.push(t.kind.name());
+            }
+        })
+        .unwrap();
+        if visible {
+            assert_eq!(names, [None, None, None]);
+        } else {
+            assert_eq!(names, [Some("wrapped"), None]);
+        }
+    }
+}
+
+#[test]
 fn token_alternatives_do_not_hide_memoized_helpers_from_later_calls() {
     let g = Grammar::compile(
         "rule root = wrapped [x] | helper [y]

@@ -90,7 +90,7 @@ impl<'p, 'g> GroupFrame<'p, 'g> {
                 best, before_tail, ..
             } => {
                 match result {
-                    Ok(mut matched) if matched.end > O::end(context.arena, *best) => {
+                    Ok(mut matched) if matched.end > best.end(context.arena) => {
                         let Arm::Tail { label, .. } = self.group.arms[index] else {
                             unreachable!()
                         };
@@ -180,10 +180,10 @@ pub(super) fn advance<'p, 'g, 's, O: Output<'g, 's>>(
                 Arm::Tail { binding, body, .. },
             ) => {
                 *before_tail = context.mark();
-                if O::TREE {
-                    context.arena.push_bound_child(*best, *binding);
+                if let Hit::Node(node) = *best {
+                    context.arena.push_bound_child(node, *binding);
                 }
-                (body, O::end(context.arena, *best))
+                (body, best.end(context.arena))
             }
             _ => continue,
         };

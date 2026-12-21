@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use core::{convert::Infallible, fmt, ops::ControlFlow};
 
 use super::{
-    ExpressionMatch, MatchArena, MemoKey, Output, ParseContext, ParseFailure, RuleFrame,
+    ExpressionMatch, Hit, MatchArena, MemoKey, Output, ParseContext, ParseFailure, RuleFrame,
     RuleResult, RuleUse, interpret_rule,
 };
 use crate::{AlternativeId, Span, TriviaMode, grammar::ResolvedRule};
@@ -276,7 +276,8 @@ pub(super) fn run<'g, 's, R: Reducer<'g, 's>>(
     let budget = ctx.output.remaining;
     let grammar = ctx.root_lookup;
     ctx.collect_expected = false;
-    let matched = interpret_rule(ctx, grammar, root, 0, RuleUse::Root);
+    let matched =
+        interpret_rule(ctx, grammar, root, 0, RuleUse::Root).map(|hit| hit.end(ctx.arena));
     let at = match matched {
         Ok(end) if !ctx.output.stopped() => {
             let raw = grammar
@@ -309,10 +310,6 @@ impl<'g, 's, R: Reducer<'g, 's>> Output<'g, 's> for Direct<'_, 's, R, R::Error> 
             self.reducer.rollback(mark);
         }
     }
-    fn append(_: &mut MatchArena<'g>, _: usize) {}
-    fn end(_: &MatchArena<'g>, end: usize) -> usize {
-        end
-    }
     fn stopped(&self) -> bool {
         self.error.is_some()
     }
@@ -343,7 +340,7 @@ impl<'g, 's, R: Reducer<'g, 's>> Output<'g, 's> for Direct<'_, 's, R, R::Error> 
         prediction: Option<usize>,
         position: usize,
         usage: RuleUse,
-    ) -> Result<ControlFlow<usize, RuleFrame<'p, 'g>>, ParseFailure<'g>> {
+    ) -> Result<ControlFlow<Hit, RuleFrame<'p, 'g>>, ParseFailure<'g>> {
         if ctx.output.stopped() || !target.rule.params.is_empty() {
             return Err(ParseFailure::rejected(position));
         }
@@ -360,7 +357,7 @@ impl<'g, 's, R: Reducer<'g, 's>> Output<'g, 's> for Direct<'_, 's, R, R::Error> 
         {
             return prev
                 .end
-                .map(ControlFlow::Break)
+                .map(|end| ControlFlow::Break(Hit::End(end)))
                 .ok_or_else(|| ParseFailure::rejected(position));
         }
         let active = &mut buffers.active;
@@ -406,7 +403,7 @@ impl<'g, 's, R: Reducer<'g, 's>> Output<'g, 's> for Direct<'_, 's, R, R::Error> 
                 position,
                 in_trivia: key.in_trivia,
                 opaque: rule.outer_token,
-                end: result.as_ref().ok().copied(),
+                end: result.as_ref().ok().map(|hit| hit.end(ctx.arena)),
             });
         }
         result
