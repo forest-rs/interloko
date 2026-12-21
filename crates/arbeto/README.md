@@ -93,9 +93,10 @@ Use `node.action(&grammar)` to resolve actions by declaration.
 
 ## Concepts
 
-Matching uses recursive descent with packrat memoization. Recursive expression
-dispatch keeps operation-specific stack frames separate so ordinary nested input
-fits host thread stacks in debug builds. Supported direct left recursion uses
+Matching uses packrat memoization. Ordinary rule calls suspend the caller
+in reusable parser storage. Backtracking stays within the active body.
+Parameter substitution and left-recursive growth still use the host stack.
+Supported direct left recursion uses
 seed-and-grow matching. Write the recursive alternatives before the base case,
 as in ``expr = expr `+` term | term``.
 An earlier successful base case takes priority over later recursive alternatives.

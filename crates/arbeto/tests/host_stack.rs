@@ -3,20 +3,35 @@
 use arbeto::{Grammar, Span, SyntaxEvent};
 
 #[test]
-fn consuming_recursion_fits_a_two_megabyte_stack() {
+fn ordinary_calls_and_diagnostic_replay_use_bounded_host_stack() {
     std::thread::Builder::new()
-        .stack_size(2 * 1024 * 1024)
+        .stack_size(256 * 1024)
         .spawn(|| {
-            let grammar = "grammar nested\nrule root = `(` root `)` | `x`\nend\n";
-
-            let source = format!("{}x{}", "(".repeat(96), ")".repeat(96));
-            let parsed = Grammar::compile(grammar)
-                .unwrap()
-                .parser()
-                .parse("root", &source, 37)
-                .expect("nested source");
+            let grammar = Grammar::compile(
+                "rule trivia raw = [_]+
+                 rule root = `(` root `)` | `x`",
+            )
+            .unwrap();
+            let mut parser = grammar.parser();
+            let count = 20_000;
+            let prefix = "(_".repeat(count);
+            let source = format!("{prefix}x{}", ")".repeat(count));
+            let parsed = parser.parse("root", &source, 37).unwrap();
             assert_eq!(parsed.root().text(), source);
             assert_eq!(parsed.root().span(), Span::new(37, 37 + source.len()));
+            assert_eq!(
+                parsed.root().walk().filter(|n| n.is_rule("root")).count(),
+                count + 1
+            );
+
+            let damaged = format!("{prefix}?");
+            let error = parser.parse("root", &damaged, 37).unwrap_err();
+            assert_eq!(error.span.start, 37 + prefix.len());
+            assert_eq!(grammar.diagnose("root", &damaged, 0, 37).span, error.span);
+            assert_eq!(
+                parser.inspect("root", "x", 9),
+                grammar.parser().inspect("root", "x", 9)
+            );
         })
         .expect("spawn parsing thread")
         .join()
