@@ -516,6 +516,7 @@ struct RuleSlot<'g> {
     depth: u32,
     index: usize,
     first: First,
+    trivia: TriviaMode,
 }
 
 impl<'g> RuleSlot<'g> {
@@ -543,6 +544,7 @@ impl<'g> RuleSlot<'g> {
             depth: 0,
             index,
             first: First::ANY,
+            trivia: rule.trivia,
         }
     }
 }
@@ -1397,14 +1399,14 @@ impl<'g> Grammar<'g> {
 
     /// Only the entry table predicts calls for the current composition.
     /// Local and super bodies may dispatch back into that table.
-    pub(crate) fn call_entry(&self, id: RuleId, entry: &Self) -> (ResolvedRule<'_, 'g>, First) {
-        let target = self.resolve_call(id).expect("bound rule");
+    pub(crate) fn prediction(&self, id: RuleId, entry: &Self) -> (First, TriviaMode) {
+        let slot = &self.slots[id.0];
         let first = if self.layer_id() == entry.layer_id() {
-            self.slots[id.0].first
+            slot.first
         } else {
             First::ANY
         };
-        (target, first)
+        (first, slot.trivia)
     }
 
     pub(crate) fn resolve_call(&self, RuleId(index): RuleId) -> Option<ResolvedRule<'_, 'g>> {
