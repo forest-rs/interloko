@@ -220,11 +220,15 @@ impl<'a, 'g> Parser<'a, 'g> {
         source: &'s str,
         offset: usize,
         rule: crate::DeclarationId,
-        scratch: &mut super::SubtreeWork,
+        scratch: &mut super::SubtreeWork<'g>,
         previous: Option<(&super::SyntaxTree<'g>, &super::SubtreeIndex)>,
     ) -> (super::Parse<'g, 's>, super::SubtreeIndex) {
         let buffers = self.reads.get_or_insert_with(Default::default);
-        let mut index = super::SubtreeIndex::default();
+        let mut index = if previous.is_some() {
+            scratch.take_index()
+        } else {
+            super::SubtreeIndex::default()
+        };
         let parse = {
             let mut edit = super::Edit::new(rule, scratch, previous, source, &mut index);
             let mut trace = super::reads::Trace::new(source, offset, None, buffers);
