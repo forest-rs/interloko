@@ -269,7 +269,8 @@ struct ParseFailure<'g> {
 /// Storage shared by independent parses of the same grammar. Only these
 /// buffers survive between calls. Input borrows and work counters live in
 /// a fresh ParseContext for each region.
-struct ParseStorage<'g> {
+struct ParseStorage<'p, 'g> {
+    bindings: Vec<CallFrame<'p, 'g>>,
     checkpoints: Vec<Checkpoint>,
     choices: Vec<Option<ParseFailure<'g>>>,
     arena: MatchArena<'g>,
@@ -294,9 +295,10 @@ impl MemoTables<'_> {
     }
 }
 
-impl<'g> ParseStorage<'g> {
+impl<'p, 'g> ParseStorage<'p, 'g> {
     const fn new() -> Self {
         Self {
+            bindings: Vec::new(),
             arena: MatchArena::new(),
             checkpoints: Vec::new(),
             choices: Vec::new(),
@@ -313,8 +315,8 @@ impl<'g> ParseStorage<'g> {
         &'a mut self,
         source: &'s str,
         source_offset: usize,
-        root_lookup: &'a Grammar<'g>,
-    ) -> ParseContext<'a, 'g, 's> {
+        root_lookup: &'p Grammar<'g>,
+    ) -> ParseContext<'a, 'p, 'g, 's> {
         ParseContext {
             source,
             source_offset,
@@ -325,6 +327,7 @@ impl<'g> ParseStorage<'g> {
                     .map_or(First::ANY, |target| target.first),
                 _ => First::ANY,
             },
+            bindings: &mut self.bindings,
             arena: &mut self.arena,
             checkpoints: &mut self.checkpoints,
             choices: &mut self.choices,
@@ -339,7 +342,8 @@ impl<'g> ParseStorage<'g> {
     }
 }
 
-struct ParseContext<'a, 'g, 's> {
+struct ParseContext<'a, 'p, 'g, 's> {
+    bindings: &'a mut Vec<CallFrame<'p, 'g>>,
     checkpoints: &'a mut Vec<Checkpoint>,
     choices: &'a mut Vec<Option<ParseFailure<'g>>>,
     source: &'s str,
@@ -348,7 +352,7 @@ struct ParseContext<'a, 'g, 's> {
     /// resolve through this root grammar so a child grammar that overrides
     /// `trivia` (or sets an explicit [`TriviaPolicy`]) governs trivia skipping
     /// even inside rules inherited from an ancestor grammar.
-    root_lookup: &'a Grammar<'g>,
+    root_lookup: &'p Grammar<'g>,
     trivia_first: First,
     arena: &'a mut MatchArena<'g>,
     memo: &'a mut MemoTables<'g>,
@@ -372,14 +376,15 @@ struct ParseContext<'a, 'g, 's> {
 
 // Neither a failed match nor an unwinding visitor should leave a previous
 // region's entries (including owned diagnostic vectors) in reusable storage.
-impl Drop for ParseContext<'_, '_, '_> {
+impl Drop for ParseContext<'_, '_, '_, '_> {
     fn drop(&mut self) {
         self.clear_matches();
     }
 }
 
-impl<'a, 'g, 's> ParseContext<'a, 'g, 's> {
+impl<'a, 'p, 'g, 's> ParseContext<'a, 'p, 'g, 's> {
     fn clear_matches(&mut self) {
+        self.bindings.clear();
         self.checkpoints.clear();
         self.choices.clear();
         self.arena.clear();
@@ -655,7 +660,7 @@ struct Repetition<'g> {
 
 // Keep the winning items in the same arena as ordinary rule matches.
 fn match_repetition<'g>(
-    context: &mut ParseContext<'_, 'g, '_>,
+    context: &mut ParseContext<'_, '_, 'g, '_>,
     root_rule: &'g str,
 ) -> Option<Repetition<'g>> {
     let entry = context.root_lookup;
@@ -785,7 +790,7 @@ fn next_char_boundary(source: &str, position: usize) -> usize {
 // first pass metrics for the work done, with memo_entries describing the
 // final live table.
 fn match_region<'g>(
-    context: &mut ParseContext<'_, 'g, '_>,
+    context: &mut ParseContext<'_, '_, 'g, '_>,
     root_rule: &'g str,
 ) -> (Option<NodeId>, Option<ParseError<'g>>) {
     let lookup = context.root_lookup;
@@ -887,9 +892,9 @@ enum RuleUse {
     Child,
 }
 
-fn interpret_rule<'g>(
-    context: &mut ParseContext<'_, 'g, '_>,
-    lookup: &Grammar<'g>,
+fn interpret_rule<'p, 'g>(
+    context: &mut ParseContext<'_, 'p, 'g, '_>,
+    lookup: &'p Grammar<'g>,
     name: &'g str,
     position: usize,
     usage: RuleUse,
@@ -900,10 +905,10 @@ fn interpret_rule<'g>(
     call_rule(context, lookup, target, position, usage)
 }
 
-fn call_rule<'g>(
-    context: &mut ParseContext<'_, 'g, '_>,
-    lookup: &Grammar<'g>,
-    target: ResolvedRule<'_, 'g>,
+fn call_rule<'p, 'g>(
+    context: &mut ParseContext<'_, 'p, 'g, '_>,
+    lookup: &'p Grammar<'g>,
+    target: ResolvedRule<'p, 'g>,
     position: usize,
     usage: RuleUse,
 ) -> Result<NodeId, ParseFailure<'g>> {
@@ -925,9 +930,9 @@ fn call_rule<'g>(
     interpret_resolved_rule(context, target, position, usage)
 }
 
-fn interpret_resolved_rule<'g>(
-    context: &mut ParseContext<'_, 'g, '_>,
-    target: ResolvedRule<'_, 'g>,
+fn interpret_resolved_rule<'p, 'g>(
+    context: &mut ParseContext<'_, 'p, 'g, '_>,
+    target: ResolvedRule<'p, 'g>,
     position: usize,
     usage: RuleUse,
 ) -> Result<NodeId, ParseFailure<'g>> {
@@ -989,9 +994,9 @@ fn interpret_resolved_rule<'g>(
 ///
 /// The authoring lookup binds local helpers and explicit `super` calls.
 /// Ordinary calls use the entry grammar held by the parse context.
-fn interpret_rule_definition<'g>(
-    context: &mut ParseContext<'_, 'g, '_>,
-    target: ResolvedRule<'_, 'g>,
+fn interpret_rule_definition<'p, 'g>(
+    context: &mut ParseContext<'_, 'p, 'g, '_>,
+    target: ResolvedRule<'p, 'g>,
     position: usize,
     shape: RuleShape,
 ) -> Result<NodeId, ParseFailure<'g>> {
@@ -1055,7 +1060,8 @@ struct Checkpoint {
 struct Environment<'a, 'g> {
     owner: &'a Grammar<'g>,
     program: &'a Program<'g>,
-    bindings: Option<&'a CallFrame<'a, 'g>>,
+    // Stack slots can be reused. Memo keys use the distinct frame ID.
+    bindings: Option<usize>,
 }
 
 struct CallFrame<'a, 'g> {
@@ -1079,9 +1085,9 @@ fn commit(checkpoints: &mut [Checkpoint], target: CutTarget, committed: &mut boo
 /// Backtracking belongs to the current body. Calls still cross the
 /// ordinary memoized rule boundary and can re-enter with checkpoints
 /// already on the stack. Never pop the caller's checkpoint.
-fn execute_body<'g>(
-    context: &mut ParseContext<'_, 'g, '_>,
-    env: Environment<'_, 'g>,
+fn execute_body<'p, 'g>(
+    context: &mut ParseContext<'_, 'p, 'g, '_>,
+    env: Environment<'p, 'g>,
     body: &Body,
     start: usize,
     raw: bool,
@@ -1131,10 +1137,12 @@ fn execute_body<'g>(
             }
             Op::Parameter(parameter) => {
                 let (index, scope) = program.parameter(parameter);
-                let frame = bindings.expect("parameter outside application");
+                let frame = &context.bindings[bindings.expect("parameter outside application")];
+                let caller = frame.caller;
+                let arg = &frame.site.args[index];
                 // Substitution crosses lexical environments, not a rule
                 // boundary. A cut in the argument can commit this choice.
-                let result = execute_body(context, frame.caller, &frame.site.args[index], pos, raw);
+                let result = execute_body(context, caller, arg, pos, raw);
                 let (end, cut) = match result {
                     Ok(matched) => {
                         if scope.forward_label {
@@ -1267,7 +1275,7 @@ fn execute_body<'g>(
 /// Unwind failed operands to the next retry. Only diagnostic passes need
 /// to remember earlier alternatives, and only until their choice ends.
 fn unwind<'g>(
-    context: &mut ParseContext<'_, 'g, '_>,
+    context: &mut ParseContext<'_, '_, 'g, '_>,
     depth: usize,
     from: usize,
     mut error: ParseFailure<'g>,
@@ -1308,9 +1316,9 @@ fn unwind<'g>(
     Err(error)
 }
 
-fn execute_call<'g>(
-    context: &mut ParseContext<'_, 'g, '_>,
-    owner: &Grammar<'g>,
+fn execute_call<'p, 'g>(
+    context: &mut ParseContext<'_, 'p, 'g, '_>,
+    owner: &'p Grammar<'g>,
     call: Call,
     position: usize,
     raw: bool,
@@ -1330,10 +1338,10 @@ fn execute_call<'g>(
     Ok(context.node_end(node))
 }
 
-fn grow_choice<'g>(
-    context: &mut ParseContext<'_, 'g, '_>,
-    env: Environment<'_, 'g>,
-    (target, shape): (&ResolvedRule<'_, 'g>, RuleShape),
+fn grow_choice<'p, 'g>(
+    context: &mut ParseContext<'_, 'p, 'g, '_>,
+    env: Environment<'p, 'g>,
+    (target, shape): (&ResolvedRule<'p, 'g>, RuleShape),
     start: usize,
     raw: bool,
     group: &Group<'g>,
@@ -1456,7 +1464,7 @@ fn grow_choice<'g>(
 }
 
 fn match_terminal<'g>(
-    context: &mut ParseContext<'_, 'g, '_>,
+    context: &mut ParseContext<'_, '_, 'g, '_>,
     terminal: Terminal<'g>,
     ascii: Option<u128>,
     position: usize,
@@ -1530,10 +1538,10 @@ fn match_terminal<'g>(
     }
 }
 
-fn apply<'g>(
-    context: &mut ParseContext<'_, 'g, '_>,
-    caller: Environment<'_, 'g>,
-    site: &Application,
+fn apply<'p, 'g>(
+    context: &mut ParseContext<'_, 'p, 'g, '_>,
+    caller: Environment<'p, 'g>,
+    site: &'p Application,
     position: usize,
 ) -> Result<usize, ParseFailure<'g>> {
     let (scope, index) = site
@@ -1553,7 +1561,8 @@ fn apply<'g>(
     // even if each expansion wraps the arguments in a new expression.
     // Following lexical callers permits finite nesting such as id<id<digit>>.
     let mut ancestor = caller.bindings;
-    while let Some(frame) = ancestor {
+    while let Some(index) = ancestor {
+        let frame = &context.bindings[index];
         if frame.position != position {
             break;
         }
@@ -1567,7 +1576,7 @@ fn apply<'g>(
         caller_scope: caller.owner.layer_id(),
         program: site.layer,
         arguments: site.key,
-        caller_frame: caller.bindings.map(|frame| frame.id),
+        caller_frame: caller.bindings.map(|index| context.bindings[index].id),
         in_trivia: context.in_trivia(),
     };
     if let Some(result) =
@@ -1589,6 +1598,8 @@ fn apply<'g>(
         caller,
     };
     context.next_frame_id += 1;
+    let index = context.bindings.len();
+    context.bindings.push(frame);
     let children_from = context.arena.pending.len();
     let start = if raw {
         position
@@ -1603,9 +1614,10 @@ fn apply<'g>(
     let env = Environment {
         owner: active,
         program,
-        bindings: Some(&frame),
+        bindings: Some(index),
     };
     let result = execute_body(context, env, &definition.body, start, raw);
+    context.bindings.pop();
     context.arena.in_token = outer_token;
     context.lookahead_depth -= usize::from(raw);
     // Plain applications splice their children unless metadata needs a node.
@@ -1799,12 +1811,14 @@ mod tests {
             assert_eq!(report, g.parser().inspect("root", source, offset));
 
             assert!(storage.arena.nodes.is_empty());
+            assert!(storage.bindings.is_empty());
             assert!(storage.choices.is_empty());
             assert!(storage.memo.rules.entries.is_empty());
             assert!(storage.memo.applications.entries.is_empty());
             assert!(storage.memo.trivia.is_empty());
             assert!(storage.memo.failures.is_empty());
             let current = [
+                storage.bindings.capacity(),
                 storage.arena.nodes.capacity(),
                 storage.memo.rules.entries.capacity(),
                 storage.memo.applications.entries.capacity(),

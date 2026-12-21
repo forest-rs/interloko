@@ -45,7 +45,7 @@ pub enum SyntaxEvent<'g, 's> {
 }
 
 pub(super) fn visit<'g, 's>(
-    context: &mut ParseContext<'_, 'g, 's>,
+    context: &mut ParseContext<'_, '_, 'g, 's>,
     root_rule: &'g str,
     emit: impl FnMut(SyntaxEvent<'g, 's>),
 ) -> Result<ParseMetrics, ParseError<'g>> {
@@ -61,7 +61,7 @@ pub(super) fn visit<'g, 's>(
 /// failed regions, with a single leaf for any unparsed suffix.
 /// A winning recovery rule replaces its entire subtree with one error leaf.
 pub(super) fn emit_region<'g, 's>(
-    context: &mut ParseContext<'_, 'g, 's>,
+    context: &mut ParseContext<'_, '_, 'g, 's>,
     root: Option<NodeId>,
     error: Option<&ParseError<'g>>,
     mut recover: impl FnMut(SyntaxElement<'g, 's>) -> Option<SyntaxKind<'g>>,
@@ -103,7 +103,7 @@ pub(super) fn emit_region<'g, 's>(
     emit(SyntaxEvent::Finish);
 }
 
-impl<'g, 's> ParseContext<'_, 'g, 's> {
+impl<'g, 's> ParseContext<'_, '_, 'g, 's> {
     fn visit_tree(
         &mut self,
         root: NodeId,

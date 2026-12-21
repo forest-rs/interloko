@@ -311,7 +311,7 @@ impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
 }
 
 pub(super) fn parse<'g, 's>(
-    context: &mut ParseContext<'_, 'g, 's>,
+    context: &mut ParseContext<'_, '_, 'g, 's>,
     rule: &'g str,
     editing: Option<&Grammar<'g>>,
 ) -> Parse<'g, 's> {
@@ -339,7 +339,7 @@ pub(super) fn parse<'g, 's>(
 
 pub(super) fn repetition<'g, 's>(
     base: &Grammar<'g>,
-    context: &mut ParseContext<'_, 'g, 's>,
+    context: &mut ParseContext<'_, '_, 'g, 's>,
     rule: &'g str,
     layer: impl FnOnce() -> Option<crate::ParsedGrammarSource<'g>>,
 ) -> Parse<'g, 's> {
@@ -404,7 +404,7 @@ struct Builder<'g> {
 }
 
 impl<'g> Builder<'g> {
-    fn new(context: &ParseContext<'_, 'g, '_>, root: Option<super::NodeId>) -> Self {
+    fn new(context: &ParseContext<'_, '_, 'g, '_>, root: Option<super::NodeId>) -> Self {
         // Recorded matches include speculative nodes and omit default trivia.
         // Bound the estimate by the winning prefix so a failed parse or a large
         // unparsed suffix cannot reserve a second copy of the match arena.
@@ -476,7 +476,7 @@ impl<'g> Builder<'g> {
 
     fn finish<'s>(
         self,
-        context: &ParseContext<'_, 'g, 's>,
+        context: &ParseContext<'_, '_, 'g, 's>,
         errors: Vec<ParseError<'g>>,
     ) -> Parse<'g, 's> {
         debug_assert_eq!(self.open, usize::MAX);

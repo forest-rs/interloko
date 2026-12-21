@@ -28,7 +28,7 @@ use crate::{Grammar, ParseError, ParseMetrics};
 /// ```
 pub struct Parser<'a, 'g> {
     grammar: &'a Grammar<'g>,
-    storage: ParseStorage<'g>,
+    storage: ParseStorage<'a, 'g>,
 }
 
 impl<'g> Grammar<'g> {
@@ -55,7 +55,7 @@ impl<'a, 'g> Parser<'a, 'g> {
         self.storage = ParseStorage::new();
     }
 
-    fn start<'s>(&mut self, source: &'s str, offset: usize) -> ParseContext<'_, 'g, 's> {
+    fn start<'s>(&mut self, source: &'s str, offset: usize) -> ParseContext<'_, 'a, 'g, 's> {
         self.storage.start(source, offset, self.grammar)
     }
 
