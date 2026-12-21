@@ -26,10 +26,8 @@ The implemented grammar slice has three load-bearing pieces:
 - a session-owned host registry used as catalog plumbing for available
   environments and staged extensions;
 - trusted staged grammar extensions that emit structural frontend forms;
-- source-authored staged grammars, `records` and `calculator`, whose grammar
-  source is parsed into `RuleExpression` and interpreted over staged regions,
-  with explicit staged-region metadata recording the parser driver and oracle
-  status.
+- staged grammars for `records` and `calculator` that evaluate actions on
+  indexed syntax and record the contributing rules and source spans.
 
 Those frontend forms are compiler data, not source text. `ast.rs` consumes
 staged function and class forms directly when building AST definitions, and the
@@ -449,20 +447,12 @@ applications. For Rust callers, replace `dump_parser_shadow_report()` with
 `ParserProductSummary` and `ParserShadowReport` comparison APIs have been
 removed along with the second parser.
 
-For staged regions, `show-parse-trace` and EOP records show the adapter name,
-parser driver, oracle/fallback status, activation directive span, source span,
-frontend forms, debug materialized source, and inert source-data result. For
-records and calculator, the metadata is explicit:
-
-```text
-driver=interpreted-grammar
-oracle=none
-```
-
-The inert result repeats those facts as `driver: interpreted-grammar` and
-`oracle: none`, then includes the `rule-node` parse tree. The directive and
-`// staged-loko:` markers are frontend/workbench metadata; they are not part of
-the Loko language semantics.
+For staged regions, `show-parse-trace` and EOP records show the adapter,
+activation directive span, source span, frontend forms, materialized source
+and inert source data. Inspect `adapter` for the selected extension and
+`parse-tree` for its syntax. Remove `driver` and `oracle` from
+`StagedRegionEmission` constructors and `StagedParseRegion` consumers,
+including JSON readers. Both fields carried constant values.
 
 ## Source Data
 

@@ -1040,13 +1040,11 @@ pub(super) fn dump_mop(artifacts: &SessionArtifacts) -> String {
     for region in &artifacts.grammar_parse.staged_regions {
         let _ = writeln!(
             out,
-            "  {} adapter={} activation={} grammar={} driver={} oracle={} directive={}..{} span={}..{} forms={} materialized={:?} data={}",
+            "  {} adapter={} activation={} grammar={} directive={}..{} span={}..{} forms={} materialized={:?} data={}",
             grammar_frontend::staged_parse_region_object_id(region),
             region.adapter,
             region.activation,
             region.grammar,
-            region.driver.as_str(),
-            region.oracle.as_str(),
             region.activation_directive.start,
             region.activation_directive.end,
             region.source_span.start,

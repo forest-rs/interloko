@@ -14,9 +14,9 @@ use super::grammar::{
 };
 use super::{
     GrammarId, GrammarProjection, GrammarRule, GrammarRuleId, ProjectionOrigin,
-    RECORDS_GRAMMAR_NAME, StagedParseDriver, StagedParseOracle, StagedRegionEmission,
-    expected_fragment_dump, expected_fragments_value, grammar_rule_expression_data_from_expr,
-    source_span_data, staged_action_error_diagnostic, staged_expected_diagnostic,
+    RECORDS_GRAMMAR_NAME, StagedRegionEmission, expected_fragment_dump, expected_fragments_value,
+    grammar_rule_expression_data_from_expr, source_span_data, staged_action_error_diagnostic,
+    staged_expected_diagnostic,
 };
 
 const RECORDS_GRAMMAR_RESOURCE: &str = "grammars/records.arbeto";
@@ -74,20 +74,10 @@ fn emit_region(grammar: &Grammar, region: Node<'_>) -> StagedRegionEmission {
     let (rule_counts, rule_applications) = rule_usage(region);
     StagedRegionEmission {
         forms,
-        driver: StagedParseDriver::InterpretedGrammar,
-        oracle: StagedParseOracle::None,
         data: SourceData::record(
             "records-region",
             vec![
                 source_data::field("grammar", SourceData::symbol(RECORDS_GRAMMAR_NAME)),
-                source_data::field(
-                    "driver",
-                    SourceData::symbol(StagedParseDriver::InterpretedGrammar.as_str()),
-                ),
-                source_data::field(
-                    "oracle",
-                    SourceData::symbol(StagedParseOracle::None.as_str()),
-                ),
                 source_data::field("parse-tree", syntax_source_data(region)),
                 source_data::field("records", SourceData::list(records)),
             ],
@@ -106,20 +96,10 @@ fn records_parse_error_emission(
     let diagnostic = records_parse_error_diagnostic(body, source_offset, &error);
     StagedRegionEmission {
         forms: Vec::new(),
-        driver: StagedParseDriver::InterpretedGrammar,
-        oracle: StagedParseOracle::None,
         data: SourceData::record(
             "records-region",
             vec![
                 source_data::field("grammar", SourceData::symbol(RECORDS_GRAMMAR_NAME)),
-                source_data::field(
-                    "driver",
-                    SourceData::symbol(StagedParseDriver::InterpretedGrammar.as_str()),
-                ),
-                source_data::field(
-                    "oracle",
-                    SourceData::symbol(StagedParseOracle::None.as_str()),
-                ),
                 source_data::field(
                     "parse-error",
                     SourceData::record(

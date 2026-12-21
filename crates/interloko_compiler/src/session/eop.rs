@@ -1908,12 +1908,10 @@ pub(super) fn project_staged_parse_region(
         ]),
         execution: None,
         inspection: format!(
-            "adapter={} activation={} grammar={} driver={} oracle={} directive={}..{} span={}..{} forms={} materialized={:?} data={}",
+            "adapter={} activation={} grammar={} directive={}..{} span={}..{} forms={} materialized={:?} data={}",
             region.adapter,
             region.activation,
             region.grammar,
-            region.driver.as_str(),
-            region.oracle.as_str(),
             region.activation_directive.start,
             region.activation_directive.end,
             region.source_span.start,
