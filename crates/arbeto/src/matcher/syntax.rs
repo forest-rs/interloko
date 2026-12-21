@@ -52,6 +52,10 @@ pub struct SyntaxTree<'g> {
 }
 
 impl<'g> SyntaxTree<'g> {
+    pub(crate) fn relocate(&mut self, offset: usize) {
+        self.offset = offset;
+    }
+
     /// Visit the entire region, including trivia and any unparsed bytes.
     #[must_use]
     pub fn root(&self) -> SyntaxNode<'_, 'g, '_> {
@@ -68,11 +72,23 @@ impl<'g, 's> Parse<'g, 's> {
     /// the tree and discards its diagnostics and work counters.
     #[must_use]
     pub fn into_tree(self) -> SyntaxTree<'g> {
-        SyntaxTree {
+        self.into_parts().0
+    }
+
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
+        SyntaxTree<'g>,
+        Vec<ParseError<'g>>,
+        ParseMetrics,
+        RecoveryReport<'g>,
+    ) {
+        let tree = SyntaxTree {
             entries: self.entries,
             source: String::from(self.source),
             offset: self.offset,
-        }
+        };
+        (tree, self.errors, self.metrics, self.recovery)
     }
 
     /// Require an error-free tree, returning the first diagnostic on failure.
@@ -130,6 +146,13 @@ pub struct SyntaxNode<'a, 'g, 's> {
 }
 
 impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
+    /// Number of indexed elements in this subtree, including this node,
+    /// anonymous leaves, trivia and errors. Reading the stored count is O(1).
+    #[must_use]
+    pub fn subtree_len(self) -> usize {
+        self.entries.len()
+    }
+
     /// Returns the kind, spelling, absolute span, binding and alternative label.
     #[must_use]
     pub fn element(self) -> SyntaxElement<'g, 's> {

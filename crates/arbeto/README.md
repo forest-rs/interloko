@@ -44,6 +44,14 @@ assert!(field.named_children().any(|node| node.is_rule("name")));
 
 ### Parsing multiple regions
 
+When the host already knows the boundaries of independent records, use
+[`Document`] to keep their syntax across revisions. [`Document::update`]
+checks the new span map, compares complete records and parses the changed
+window. Reused records keep their syntax and shift their errors to the new
+file offsets. Include delimiters that the grammar inspects, such as the
+line containing `.` after a LambdaMOO verb. An incomplete record needs a
+new boundary from the host before it can be parsed safely in isolation.
+
 For a file of independent records, create one [`Parser`](crate::Parser) with
 [`Grammar::parser`]. Each record gets fresh matching state and its
 own byte offset. The parser reuses its allocation capacity. Returned trees
