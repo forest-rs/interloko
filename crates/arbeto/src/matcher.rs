@@ -322,7 +322,18 @@ impl<'p, 'g> ParseStorage<'p, 'g> {
         source_offset: usize,
         root_lookup: &'p Grammar<'g>,
     ) -> ParseContext<'a, 'p, 'g, 's> {
+        self.start_with(source, source_offset, root_lookup, Tree)
+    }
+
+    fn start_with<'a, 's, O>(
+        &'a mut self,
+        source: &'s str,
+        source_offset: usize,
+        root_lookup: &'p Grammar<'g>,
+        output: O,
+    ) -> ParseContext<'a, 'p, 'g, 's, O> {
         ParseContext {
+            output,
             source,
             source_offset,
             root_lookup,
@@ -346,7 +357,8 @@ impl<'p, 'g> ParseStorage<'p, 'g> {
     }
 }
 
-struct ParseContext<'a, 'p, 'g, 's> {
+struct ParseContext<'a, 'p, 'g, 's, O = Tree> {
+    output: O,
     growth: &'a mut Vec<growth::GroupFrame<'p, 'g>>,
     calls: &'a mut Vec<Suspended<'p, 'g>>,
     bindings: &'a mut Vec<CallFrame<'p, 'g>>,
@@ -384,13 +396,13 @@ struct ParseContext<'a, 'p, 'g, 's> {
 
 // Neither a failed match nor an unwinding visitor should leave a previous
 // region's entries (including owned diagnostic vectors) in reusable storage.
-impl Drop for ParseContext<'_, '_, '_, '_> {
+impl<O> Drop for ParseContext<'_, '_, '_, '_, O> {
     fn drop(&mut self) {
         self.clear_matches();
     }
 }
 
-impl<'a, 'p, 'g, 's> ParseContext<'a, 'p, 'g, 's> {
+impl<O> ParseContext<'_, '_, '_, '_, O> {
     fn clear_matches(&mut self) {
         self.growth.clear();
         self.calls.clear();
@@ -401,7 +413,15 @@ impl<'a, 'p, 'g, 's> ParseContext<'a, 'p, 'g, 's> {
         self.memo.clear();
         self.next_frame_id = 0;
     }
+}
 
+impl<'a, 'p, 'g, 's, O: Output<'g, 's>> ParseContext<'a, 'p, 'g, 's, O> {
+    fn mark(&self) -> usize {
+        self.output.mark(self.arena)
+    }
+    fn rewind(&mut self, mark: usize) {
+        self.output.rewind(self.arena, mark)
+    }
     const fn in_trivia(&self) -> bool {
         self.trivia_depth > 0
     }
@@ -481,18 +501,18 @@ impl<'a, 'p, 'g, 's> ParseContext<'a, 'p, 'g, 's> {
         if let Some(reads) = &mut self.reads {
             reads.begin(position);
         }
-        let pending_from = self.arena.pending.len();
+        let pending_from = self.mark();
         self.trivia_depth += 1;
         self.lookahead_depth += 1;
         let mut current = position;
         while current < self.source.len() {
-            let step_pending = self.arena.pending.len();
+            let step_pending = self.mark();
             let matched =
                 interpret_rule(self, self.root_lookup, rule_name, current, RuleUse::Trivia);
-            self.arena.pending.truncate(step_pending);
+            self.rewind(step_pending);
             match matched {
                 Ok(node) => {
-                    let end = self.node_end(node);
+                    let end = O::end(self.arena, node);
                     // Zero-progress guard: a nullable trivia rule must stop
                     // immediately instead of spinning at the same offset.
                     if end <= current {
@@ -503,7 +523,7 @@ impl<'a, 'p, 'g, 's> ParseContext<'a, 'p, 'g, 's> {
                 Err(_) => break,
             }
         }
-        self.arena.pending.truncate(pending_from);
+        self.rewind(pending_from);
         self.lookahead_depth -= 1;
         self.trivia_depth -= 1;
         if position >= self.memo.trivia.len() {
@@ -979,13 +999,69 @@ enum RuleUse {
     Child,
 }
 
-fn interpret_rule<'p, 'g>(
-    context: &mut ParseContext<'_, 'p, 'g, '_>,
+/// Output-specific rule calls. The instruction loop owns control flow and
+/// restores the output mark saved with each backtracking position.
+trait Output<'g, 's>: Sized {
+    type Hit: Copy;
+    fn mark(&self, arena: &MatchArena<'g>) -> usize;
+    fn rewind(&mut self, arena: &mut MatchArena<'g>, mark: usize);
+    fn end(arena: &MatchArena<'g>, hit: Self::Hit) -> usize;
+    fn append(arena: &mut MatchArena<'g>, hit: Self::Hit);
+    fn enter<'p>(
+        ctx: &mut ParseContext<'_, 'p, 'g, 's, Self>,
+        target: ResolvedRule<'p, 'g>,
+        prediction: Option<usize>,
+        position: usize,
+        usage: RuleUse,
+    ) -> Result<ControlFlow<Self::Hit, RuleFrame<'p, 'g>>, ParseFailure<'g>>;
+    fn advance<'p>(
+        ctx: &mut ParseContext<'_, 'p, 'g, 's, Self>,
+        rule: &RuleFrame<'p, 'g>,
+        result: Option<BodyResult<'g>>,
+    ) -> ControlFlow<Result<Self::Hit, ParseFailure<'g>>, BodyFrame<'p, 'g>>;
+}
+
+struct Tree;
+
+impl<'g, 's> Output<'g, 's> for Tree {
+    type Hit = NodeId;
+    fn mark(&self, arena: &MatchArena<'g>) -> usize {
+        arena.pending.len()
+    }
+    fn rewind(&mut self, arena: &mut MatchArena<'g>, mark: usize) {
+        arena.pending.truncate(mark);
+    }
+    fn end(arena: &MatchArena<'g>, hit: NodeId) -> usize {
+        arena.nodes[hit].end
+    }
+    fn append(arena: &mut MatchArena<'g>, hit: NodeId) {
+        arena.push_child(hit);
+    }
+    fn enter<'p>(
+        ctx: &mut ParseContext<'_, 'p, 'g, 's>,
+        target: ResolvedRule<'p, 'g>,
+        prediction: Option<usize>,
+        position: usize,
+        usage: RuleUse,
+    ) -> Result<ControlFlow<NodeId, RuleFrame<'p, 'g>>, ParseFailure<'g>> {
+        enter_rule(ctx, target, prediction, position, usage)
+    }
+    fn advance<'p>(
+        ctx: &mut ParseContext<'_, 'p, 'g, 's>,
+        rule: &RuleFrame<'p, 'g>,
+        result: Option<BodyResult<'g>>,
+    ) -> ControlFlow<NodeResult<'g>, BodyFrame<'p, 'g>> {
+        rule.advance(ctx, result)
+    }
+}
+
+fn interpret_rule<'p, 'g, 's, O: Output<'g, 's>>(
+    context: &mut ParseContext<'_, 'p, 'g, 's, O>,
     lookup: &'p Grammar<'g>,
     name: &'g str,
     position: usize,
     usage: RuleUse,
-) -> Result<NodeId, ParseFailure<'g>> {
+) -> Result<O::Hit, ParseFailure<'g>> {
     let Some(id) = lookup.rule_id(name) else {
         return Err(context.missing_rule(name, position));
     };
@@ -993,7 +1069,7 @@ fn interpret_rule<'p, 'g>(
         .predict(lookup, id, position)
         .map_err(ParseFailure::rejected)?;
     let target = lookup.resolve_call(id).expect("bound rule");
-    match enter_rule(context, target, prediction, position, usage)? {
+    match O::enter(context, target, prediction, position, usage)? {
         ControlFlow::Break(node) => Ok(node),
         ControlFlow::Continue(rule) => execute_body(context, rule),
     }
@@ -1063,40 +1139,8 @@ fn enter_rule<'p, 'g>(
         reads.begin(position);
         reads.memo.rules.push(position);
     }
-    // Only raw controls diagnostics. A token independently controls syntax.
-    let raw = matches!(rule.trivia, TriviaMode::Raw);
-    context.lookahead_depth += usize::from(raw);
-    let shape = match usage {
-        RuleUse::Trivia => RuleShape::Token,
-        RuleUse::Root if rule.shape != RuleShape::Token => RuleShape::Node,
-        _ => rule.shape,
-    };
-    let outer_token = core::mem::replace(&mut context.arena.in_token, shape == RuleShape::Token);
-    let raw = raw || in_trivia;
-    let start = if raw {
-        position
-    } else if let Some(start) = prediction
-        && context.reads.is_none()
-    {
-        start
-    } else {
-        // A traced rule must include the dependency on its own leading trivia.
-        context.skip_trivia(position)
-    };
-    if let Some(reads) = &mut context.reads
-        && prediction.is_some()
-    {
-        reads.through(start + 1);
-    }
-    let frame = RuleFrame {
-        growing: target.program().1.growth.is_some(),
-        target,
-        slot,
-        start,
-        from: context.arena.pending.len(),
-        shape,
-        outer_token,
-    };
+    let frame = RuleFrame::begin(context, target, prediction, position, usage, slot);
+    let start = frame.start;
     // The caller still decides whether to enter the rule, skips its leading
     // trivia and supplies the binding. Only the body can be substituted.
     if let Some(reads) = &mut context.reads
@@ -1114,6 +1158,66 @@ fn enter_rule<'p, 'g>(
 }
 
 impl<'p, 'g> RuleFrame<'p, 'g> {
+    fn begin<'s, O: Output<'g, 's>>(
+        context: &mut ParseContext<'_, 'p, 'g, 's, O>,
+        target: ResolvedRule<'p, 'g>,
+        prediction: Option<usize>,
+        position: usize,
+        usage: RuleUse,
+        slot: usize,
+    ) -> Self {
+        let rule = target.rule;
+        // Only raw controls diagnostics. A token independently controls syntax.
+        let raw = matches!(rule.trivia, TriviaMode::Raw);
+        context.lookahead_depth += usize::from(raw);
+        let shape = match usage {
+            RuleUse::Trivia => RuleShape::Token,
+            RuleUse::Root if rule.shape != RuleShape::Token => RuleShape::Node,
+            _ => rule.shape,
+        };
+        let outer_token =
+            core::mem::replace(&mut context.arena.in_token, shape == RuleShape::Token);
+        let raw = raw || context.in_trivia();
+        let start = if raw {
+            position
+        } else if let Some(start) = prediction
+            && context.reads.is_none()
+        {
+            start
+        } else {
+            // A traced rule must include the dependency on its own leading trivia.
+            context.skip_trivia(position)
+        };
+        if let Some(reads) = &mut context.reads
+            && prediction.is_some()
+        {
+            reads.through(start + 1);
+        }
+        Self {
+            growing: target.program().1.growth.is_some(),
+            target,
+            slot,
+            start,
+            from: context.mark(),
+            shape,
+            outer_token,
+        }
+    }
+
+    fn body<'s, O: Output<'g, 's>>(
+        &self,
+        context: &ParseContext<'_, 'p, 'g, 's, O>,
+    ) -> BodyFrame<'p, 'g> {
+        let (program, definition) = self.target.program();
+        let env = Environment {
+            owner: self.target.owner,
+            program,
+            bindings: None,
+        };
+        let raw = self.target.rule.trivia == TriviaMode::Raw || context.in_trivia();
+        BodyFrame::new(context, env, &definition.body, self.start, raw)
+    }
+
     /// Start the definition or resume it after an alternative returns.
     /// Only a final result completes the memo slot.
     #[inline]
@@ -1138,27 +1242,14 @@ impl<'p, 'g> RuleFrame<'p, 'g> {
                     .finish(&self.target, self.shape, self.start, self.from, matched))
             })
         } else {
-            let (program, definition) = self.target.program();
-            let env = Environment {
-                owner: self.target.owner,
-                program,
-                bindings: None,
-            };
-            let raw = self.target.rule.trivia == TriviaMode::Raw || context.in_trivia();
-            return ControlFlow::Continue(BodyFrame::new(
-                context,
-                env,
-                &definition.body,
-                self.start,
-                raw,
-            ));
+            return ControlFlow::Continue(self.body(context));
         };
         ControlFlow::Break(self.complete(context, result, None))
     }
 
-    fn check_text(
+    fn check_text<'s, O: Output<'g, 's>>(
         &self,
-        context: &mut ParseContext<'_, 'p, 'g, '_>,
+        context: &mut ParseContext<'_, 'p, 'g, 's, O>,
         end: usize,
     ) -> Result<(), ParseFailure<'g>> {
         let rule = self.target.rule;
@@ -1167,7 +1258,7 @@ impl<'p, 'g> RuleFrame<'p, 'g> {
                 .excluded_text
                 .contains(&&context.source[self.start..end])
         {
-            context.arena.pending.truncate(self.from);
+            context.rewind(self.from);
             return Err(context.expected_at_source(
                 self.start,
                 ExpectedFragment::Rule(rule.name),
@@ -1217,7 +1308,7 @@ impl<'p, 'g> RuleFrame<'p, 'g> {
 
 struct Checkpoint {
     position: usize,
-    children: usize,
+    output: usize,
     on_failure: Guard,
 }
 
@@ -1286,12 +1377,12 @@ enum Return<'p, 'g> {
 
 /// Custom trivia can enter while another body is suspended. Its runner
 /// must stop at its own base, leaving the interrupted caller untouched.
-fn execute_body<'p, 'g>(
-    context: &mut ParseContext<'_, 'p, 'g, '_>,
+fn execute_body<'p, 'g, 's, O: Output<'g, 's>>(
+    context: &mut ParseContext<'_, 'p, 'g, 's, O>,
     root: RuleFrame<'p, 'g>,
-) -> NodeResult<'g> {
+) -> Result<O::Hit, ParseFailure<'g>> {
     let base = context.calls.len();
-    let mut active = match root.advance(context, None) {
+    let mut active = match O::advance(context, &root, None) {
         ControlFlow::Break(node) => return node,
         ControlFlow::Continue(body) => body,
     };
@@ -1299,7 +1390,7 @@ fn execute_body<'p, 'g>(
         let mut result = active.run(context);
         loop {
             if context.calls.len() == base {
-                active = match root.advance(context, Some(result)) {
+                active = match O::advance(context, &root, Some(result)) {
                     ControlFlow::Break(node) => return node,
                     ControlFlow::Continue(body) => body,
                 };
@@ -1310,7 +1401,7 @@ fn execute_body<'p, 'g>(
             let next = match on_return {
                 Return::Rule { rule, is_super } => {
                     let name = rule.target.rule.name;
-                    match rule.advance(context, Some(result)) {
+                    match O::advance(context, &rule, Some(result)) {
                         ControlFlow::Break(node) => active.receive(context, node, name, is_super),
                         ControlFlow::Continue(child) => {
                             active.suspend(context, child, Return::Rule { rule, is_super });
@@ -1330,8 +1421,8 @@ fn execute_body<'p, 'g>(
 }
 
 impl<'p, 'g> BodyFrame<'p, 'g> {
-    fn new(
-        context: &ParseContext<'_, 'p, 'g, '_>,
+    fn new<'s, O: Output<'g, 's>>(
+        context: &ParseContext<'_, 'p, 'g, 's, O>,
         env: Environment<'p, 'g>,
         body: &Body,
         start: usize,
@@ -1344,7 +1435,7 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
             end: body.end,
             pos: start,
             depth: context.checkpoints.len(),
-            from: context.arena.pending.len(),
+            from: context.mark(),
             branch: 0,
             alternative_name: None,
             raw,
@@ -1352,9 +1443,9 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
         }
     }
 
-    fn suspend(
+    fn suspend<'s, O: Output<'g, 's>>(
         &mut self,
-        context: &mut ParseContext<'_, 'p, 'g, '_>,
+        context: &mut ParseContext<'_, 'p, 'g, 's, O>,
         child: Self,
         on_return: Return<'p, 'g>,
     ) {
@@ -1364,9 +1455,9 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
 
     // Substitution changes the lexical environment without crossing a
     // rule boundary. A cut in the argument can commit the caller's choice.
-    fn receive_argument(
+    fn receive_argument<'s, O: Output<'g, 's>>(
         &mut self,
-        context: &mut ParseContext<'_, 'p, 'g, '_>,
+        context: &mut ParseContext<'_, 'p, 'g, 's, O>,
         result: BodyResult<'g>,
         scope: Scope,
     ) -> Result<usize, ParseFailure<'g>> {
@@ -1393,10 +1484,10 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
     }
 
     #[inline]
-    fn receive(
+    fn receive<'s, O: Output<'g, 's>>(
         &self,
-        context: &mut ParseContext<'_, 'p, 'g, '_>,
-        result: NodeResult<'g>,
+        context: &mut ParseContext<'_, 'p, 'g, 's, O>,
+        result: Result<O::Hit, ParseFailure<'g>>,
         name: &'g str,
         is_super: bool,
     ) -> Result<usize, ParseFailure<'g>> {
@@ -1407,14 +1498,14 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
             }
             failure
         })?;
-        context.arena.push_child(node);
-        Ok(context.node_end(node))
+        O::append(context.arena, node);
+        Ok(O::end(context.arena, node))
     }
 
     #[inline]
-    fn resume(
+    fn resume<'s, O: Output<'g, 's>>(
         &mut self,
-        context: &mut ParseContext<'_, 'p, 'g, '_>,
+        context: &mut ParseContext<'_, 'p, 'g, 's, O>,
         next: Result<usize, ParseFailure<'g>>,
     ) -> Result<(), ParseFailure<'g>> {
         match next {
@@ -1427,7 +1518,7 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                     if let Guard::Retry(dest) | Guard::Optional(dest) = mark.on_failure {
                         self.pc = dest;
                         self.pos = mark.position;
-                        context.arena.pending.truncate(mark.children);
+                        context.rewind(mark.output);
                         context.checkpoints.pop();
                         return Ok(());
                     }
@@ -1442,7 +1533,10 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
         Ok(())
     }
 
-    fn run(&mut self, context: &mut ParseContext<'_, 'p, 'g, '_>) -> BodyResult<'g> {
+    fn run<'s, O: Output<'g, 's>>(
+        &mut self,
+        context: &mut ParseContext<'_, 'p, 'g, 's, O>,
+    ) -> BodyResult<'g> {
         while self.pc < self.end {
             let program = self.env.program;
             let op = program.op(self.pc);
@@ -1476,8 +1570,8 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                     let target = scope.resolve_call(index).expect("bound rule");
                     let name = target.rule.name;
                     let is_super = matches!(call, Call::Super(_));
-                    match enter_rule(context, target, prediction, self.pos, RuleUse::Child) {
-                        Ok(ControlFlow::Continue(rule)) => match rule.advance(context, None) {
+                    match O::enter(context, target, prediction, self.pos, RuleUse::Child) {
+                        Ok(ControlFlow::Continue(rule)) => match O::advance(context, &rule, None) {
                             ControlFlow::Break(node) => self.receive(context, node, name, is_super),
                             ControlFlow::Continue(child) => {
                                 self.suspend(context, child, Return::Rule { rule, is_super });
@@ -1526,7 +1620,7 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                 }
                 Op::Bind(name) => {
                     let mark = context.checkpoints.pop().unwrap();
-                    context.arena.bind_children(mark.children, name);
+                    context.arena.bind_children(mark.output, name);
                     continue;
                 }
                 Op::Choice => {
@@ -1561,7 +1655,7 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                     }
                     context.checkpoints.push(Checkpoint {
                         position: self.pos,
-                        children: context.arena.pending.len(),
+                        output: context.mark(),
                         on_failure,
                     });
                     continue;
@@ -1594,12 +1688,13 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                     // All optional zero-width iterations discard their children.
                     if self.pos == mark.position {
                         if matches!(mark.on_failure, Guard::Optional(_)) {
-                            context.arena.pending.truncate(mark.children);
+                            let saved = mark.output;
+                            context.rewind(saved);
                         }
                         context.checkpoints.pop();
                     } else {
                         mark.position = self.pos;
-                        mark.children = context.arena.pending.len();
+                        mark.output = context.output.mark(context.arena);
                         mark.on_failure = Guard::Optional(self.pc);
                         self.pc = dest;
                     }
@@ -1607,7 +1702,7 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                 }
                 Op::Test(positive) => {
                     let mark = context.checkpoints.pop().unwrap();
-                    context.arena.pending.truncate(mark.children);
+                    context.rewind(mark.output);
                     context.lookahead_depth -= 1;
                     if positive {
                         Ok(mark.position)
@@ -1637,8 +1732,8 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
 
 /// Unwind failed operands to the next retry. Only diagnostic passes need
 /// to remember earlier alternatives, and only until their choice ends.
-fn unwind<'g>(
-    context: &mut ParseContext<'_, '_, 'g, '_>,
+fn unwind<'g, 's, O: Output<'g, 's>>(
+    context: &mut ParseContext<'_, '_, 'g, 's, O>,
     depth: usize,
     from: usize,
     mut error: ParseFailure<'g>,
@@ -1646,7 +1741,7 @@ fn unwind<'g>(
     context.note_failure(&error);
     while context.checkpoints.len() > depth {
         let mark = context.checkpoints.pop().unwrap();
-        context.arena.pending.truncate(mark.children);
+        context.rewind(mark.output);
         match mark.on_failure {
             Guard::Retry(dest) => {
                 if context.collect_expected {
@@ -1675,12 +1770,12 @@ fn unwind<'g>(
             Guard::Optional(dest) => return Ok((dest, mark.position)),
         }
     }
-    context.arena.pending.truncate(from);
+    context.rewind(from);
     Err(error)
 }
 
-fn match_terminal<'g>(
-    context: &mut ParseContext<'_, '_, 'g, '_>,
+fn match_terminal<'g, 's, O: Output<'g, 's>>(
+    context: &mut ParseContext<'_, '_, 'g, 's, O>,
     terminal: Terminal<'g>,
     ascii: Option<u128>,
     position: usize,
@@ -1765,8 +1860,8 @@ fn match_terminal<'g>(
     }
 }
 
-fn enter_application<'p, 'g>(
-    context: &mut ParseContext<'_, 'p, 'g, '_>,
+fn enter_application<'p, 'g, 's, O: Output<'g, 's>>(
+    context: &mut ParseContext<'_, 'p, 'g, 's, O>,
     caller: Environment<'p, 'g>,
     site: &'p Application,
     position: usize,
@@ -1827,7 +1922,7 @@ fn enter_application<'p, 'g>(
     if let Some(reads) = &mut context.reads {
         reads.begin(position);
     }
-    let children_from = context.arena.pending.len();
+    let children_from = context.mark();
     let start = if raw {
         position
     } else {
@@ -1866,8 +1961,8 @@ fn enter_application<'p, 'g>(
     )))
 }
 
-fn finish_application<'g>(
-    context: &mut ParseContext<'_, '_, 'g, '_>,
+fn finish_application<'g, 's, O: Output<'g, 's>>(
+    context: &mut ParseContext<'_, '_, 'g, 's, O>,
     result: BodyResult<'g>,
 ) -> Result<usize, ParseFailure<'g>> {
     let CallFrame {
@@ -1891,7 +1986,7 @@ fn finish_application<'g>(
                 .excluded_text
                 .contains(&&context.source[start..matched.end]) =>
         {
-            context.arena.pending.truncate(children_from);
+            context.rewind(children_from);
             Err(context.expected_at_source(start, ExpectedFragment::Rule(rule), raw))
         }
         Ok(matched) => {
