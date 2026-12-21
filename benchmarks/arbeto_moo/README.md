@@ -88,3 +88,31 @@ only the affected verb twice with a warm parser. Source construction,
 host framing, grammar compilation and correctness checks are excluded.
 All rows include the cost of owning each newly parsed region. Allocation
 bytes measure cumulative traffic across the pair.
+
+## Auditing rule reads after edits
+
+With the same pinned database, run the audit without a mooR checkout.
+
+```sh
+LAMBDACORE_DB="$db/core.db" benchmarks/arbeto_moo/run.sh reads
+```
+
+For each verb, append a statement, delete the last semicolon if present,
+and insert `()` after the first eligible name. Each edit starts with the
+original source. The runner checks the complete traced parse against
+ordinary inspection before and after each edit.
+
+The audit pairs rule evaluations reached in both parses at the same
+position up to the edit, with the same declaration and trivia context.
+When the edit falls outside an earlier evaluation's examined bytes and
+EOF probe, the entire read record must match. For calls starting strictly
+after the edit, it compares the records after shifting every position by
+the change in source length. The verb grammar has no parameterized calls.
+
+A separate count shows how often checking only the consumed bytes would
+miss a change of success or matched end. Matching read records alone
+cannot establish that a syntax subtree can be reused.
+
+The measured passes use one parser per pass over the unedited verbs.
+The callback consumes each record without saving it. The checks and
+comparison tables are outside the measurement.

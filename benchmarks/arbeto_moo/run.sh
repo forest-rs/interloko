@@ -9,7 +9,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$root/target/moo-compare"}
 case "${1:-}" in
-    edits) driver=edits ;;
+    edits|reads) driver=$1 ;;
     "") driver=main ;;
     *)
         sh "$root/benchmarks/arbeto_moo/profile.sh" "$1" "$root" "$work" "$db"
