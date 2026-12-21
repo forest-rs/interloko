@@ -4,35 +4,66 @@ use arbeto::{Grammar, Span, SyntaxEvent};
 
 #[test]
 fn ordinary_calls_and_diagnostic_replay_use_bounded_host_stack() {
+    on_small_stack(|| {
+        let grammar = Grammar::compile(
+            "rule trivia raw = [_]+
+                 rule root = `(` root `)` | `x`",
+        )
+        .unwrap();
+        let mut parser = grammar.parser();
+        let count = 20_000;
+        let prefix = "(_".repeat(count);
+        let source = format!("{prefix}x{}", ")".repeat(count));
+        let parsed = parser.parse("root", &source, 37).unwrap();
+        assert_eq!(parsed.root().text(), source);
+        assert_eq!(parsed.root().span(), Span::new(37, 37 + source.len()));
+        assert_eq!(
+            parsed.root().walk().filter(|n| n.is_rule("root")).count(),
+            count + 1
+        );
+
+        let damaged = format!("{prefix}?");
+        let error = parser.parse("root", &damaged, 37).unwrap_err();
+        assert_eq!(error.span.start, 37 + prefix.len());
+        assert_eq!(grammar.diagnose("root", &damaged, 0, 37).span, error.span);
+        assert_eq!(
+            parser.inspect("root", "x", 9),
+            grammar.parser().inspect("root", "x", 9)
+        );
+    });
+}
+
+#[test]
+fn recursive_applications_forward_the_argument_through_every_caller() {
+    on_small_stack(|| {
+        // Commit after the opener so failure exercises one deep forwarding
+        // chain, without retrying the entire chain for every outer prefix.
+        let grammar = Grammar::compile(
+            "rule root = nested<`x`>
+             rule nested<value> token = ^`(` nested<value> `)` | value",
+        )
+        .unwrap();
+        let mut parser = grammar.parser();
+        let count = 10_000;
+        let source = format!("{}x{}", "(".repeat(count), ")".repeat(count));
+        let tree = parser.parse("root", &source, 0).unwrap();
+        assert_eq!(tree.matched().unwrap().text(), source);
+        let damaged = source.replace('x', "?");
+        assert_eq!(
+            parser.parse("root", &damaged, 13).unwrap_err().span.start,
+            count + 13
+        );
+        assert_eq!(
+            parser.inspect("root", "(x)", 0),
+            grammar.parser().inspect("root", "(x)", 0)
+        );
+    });
+}
+
+fn on_small_stack(test: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(256 * 1024)
-        .spawn(|| {
-            let grammar = Grammar::compile(
-                "rule trivia raw = [_]+
-                 rule root = `(` root `)` | `x`",
-            )
-            .unwrap();
-            let mut parser = grammar.parser();
-            let count = 20_000;
-            let prefix = "(_".repeat(count);
-            let source = format!("{prefix}x{}", ")".repeat(count));
-            let parsed = parser.parse("root", &source, 37).unwrap();
-            assert_eq!(parsed.root().text(), source);
-            assert_eq!(parsed.root().span(), Span::new(37, 37 + source.len()));
-            assert_eq!(
-                parsed.root().walk().filter(|n| n.is_rule("root")).count(),
-                count + 1
-            );
-
-            let damaged = format!("{prefix}?");
-            let error = parser.parse("root", &damaged, 37).unwrap_err();
-            assert_eq!(error.span.start, 37 + prefix.len());
-            assert_eq!(grammar.diagnose("root", &damaged, 0, 37).span, error.span);
-            assert_eq!(
-                parser.inspect("root", "x", 9),
-                grammar.parser().inspect("root", "x", 9)
-            );
-        })
+        .spawn(test)
         .expect("spawn parsing thread")
         .join()
         .expect("parsing thread completed");

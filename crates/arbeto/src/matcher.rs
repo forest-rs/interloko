@@ -21,7 +21,8 @@ use crate::class::character_class_contains;
 use crate::error::{ExpectedFragment, ParseError};
 use crate::expr::RuleExpression;
 use crate::grammar::program::{
-    Application, Arm, Body, Call, CutTarget, Group, Guard, Op, Program, Terminal, match_input,
+    Application, Arm, Body, Call, CutTarget, Group, Guard, Op, Program, Scope, Terminal,
+    match_input,
 };
 use crate::grammar::{
     AlternativeId, DeclarationId, First, Grammar, ResolvedRule, RuleShape, SourceAuthoredRule,
@@ -1124,6 +1125,12 @@ struct CallFrame<'a, 'g> {
     position: usize,
     site: &'a Application,
     caller: Environment<'a, 'g>,
+    resolved: ResolvedRule<'a, 'g>,
+    key: ApplyMemoKey,
+    start: usize,
+    children_from: usize,
+    raw: bool,
+    outer_token: bool,
 }
 
 fn commit(checkpoints: &mut [Checkpoint], target: CutTarget, committed: &mut bool) {
@@ -1154,8 +1161,16 @@ struct BodyFrame<'p, 'g> {
 
 struct Suspended<'p, 'g> {
     caller: BodyFrame<'p, 'g>,
-    rule: RuleFrame<'p, 'g>,
-    is_super: bool,
+    on_return: Return<'p, 'g>,
+}
+
+enum Return<'p, 'g> {
+    Rule {
+        rule: RuleFrame<'p, 'g>,
+        is_super: bool,
+    },
+    Application,
+    Argument(Scope),
 }
 
 /// Custom trivia can enter while another body is suspended. Its runner
@@ -1171,15 +1186,17 @@ fn execute_body<'p, 'g>(
             if context.calls.len() == base {
                 return result;
             }
-            let Suspended {
-                caller,
-                rule,
-                is_super,
-            } = context.calls.pop().unwrap();
-            let name = rule.target.rule.name;
-            let node = rule.finish(context, result);
+            let Suspended { caller, on_return } = context.calls.pop().unwrap();
             active = caller;
-            let next = active.receive(context, node, name, is_super);
+            let next = match on_return {
+                Return::Rule { rule, is_super } => {
+                    let name = rule.target.rule.name;
+                    let node = rule.finish(context, result);
+                    active.receive(context, node, name, is_super)
+                }
+                Return::Application => finish_application(context, result),
+                Return::Argument(scope) => active.receive_argument(context, result, scope),
+            };
             match active.resume(context, next) {
                 Ok(()) => break,
                 Err(error) => result = Err(error),
@@ -1209,6 +1226,46 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
             raw,
             committed: false,
         }
+    }
+
+    fn suspend(
+        &mut self,
+        context: &mut ParseContext<'_, 'p, 'g, '_>,
+        child: Self,
+        on_return: Return<'p, 'g>,
+    ) {
+        let caller = core::mem::replace(self, child);
+        context.calls.push(Suspended { caller, on_return });
+    }
+
+    // Substitution changes the lexical environment without crossing a
+    // rule boundary. A cut in the argument can commit the caller's choice.
+    fn receive_argument(
+        &mut self,
+        context: &mut ParseContext<'_, 'p, 'g, '_>,
+        result: BodyResult<'g>,
+        scope: Scope,
+    ) -> Result<usize, ParseFailure<'g>> {
+        let (end, cut) = match result {
+            Ok(matched) => {
+                if scope.forward_label {
+                    self.alternative_name = matched.alternative_name;
+                }
+                (Ok(matched.end), matched.committed)
+            }
+            Err(mut error) => {
+                let cut = core::mem::take(&mut error.committed);
+                (Err(error), cut)
+            }
+        };
+        if cut {
+            commit(
+                &mut context.checkpoints[self.depth..],
+                scope.cut,
+                &mut self.committed,
+            );
+        }
+        end
     }
 
     fn receive(
@@ -1277,12 +1334,7 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                     match enter_rule(context, scope, target, self.pos, RuleUse::Child) {
                         Ok(ControlFlow::Continue(rule)) => {
                             let child = rule.body(context);
-                            let caller = core::mem::replace(self, child);
-                            context.calls.push(Suspended {
-                                caller,
-                                rule,
-                                is_super,
-                            });
+                            self.suspend(context, child, Return::Rule { rule, is_super });
                             continue;
                         }
                         Ok(ControlFlow::Break(node)) => {
@@ -1294,46 +1346,32 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                 Op::Apply(index) => {
                     let site = program.application(index);
                     self.pc = site.end;
-                    apply(
-                        context,
-                        Environment {
-                            owner: self.author,
-                            ..self.env
-                        },
-                        site,
-                        self.pos,
-                    )
+                    let caller = Environment {
+                        owner: self.author,
+                        ..self.env
+                    };
+                    match enter_application(context, caller, site, self.pos) {
+                        Ok(ControlFlow::Continue(child)) => {
+                            self.suspend(context, child, Return::Application);
+                            continue;
+                        }
+                        Ok(ControlFlow::Break(end)) => Ok(end),
+                        Err(error) => Err(error),
+                    }
                 }
                 Op::Parameter(parameter) => {
                     let (index, scope) = program.parameter(parameter);
                     let frame = &context.bindings
                         [self.env.bindings.expect("parameter outside application")];
-                    let caller = frame.caller;
-                    let arg = &frame.site.args[index];
-                    // Substitution crosses lexical environments, not a rule
-                    // boundary. A cut in the argument can commit this choice.
-                    let arg_body = BodyFrame::new(context, caller, arg, self.pos, self.raw);
-                    let result = execute_body(context, arg_body);
-                    let (end, cut) = match result {
-                        Ok(matched) => {
-                            if scope.forward_label {
-                                self.alternative_name = matched.alternative_name;
-                            }
-                            (Ok(matched.end), matched.committed)
-                        }
-                        Err(mut error) => {
-                            let cut = core::mem::take(&mut error.committed);
-                            (Err(error), cut)
-                        }
-                    };
-                    if cut {
-                        commit(
-                            &mut context.checkpoints[self.depth..],
-                            scope.cut,
-                            &mut self.committed,
-                        );
-                    }
-                    end
+                    let argument = BodyFrame::new(
+                        context,
+                        frame.caller,
+                        &frame.site.args[index],
+                        self.pos,
+                        self.raw,
+                    );
+                    self.suspend(context, argument, Return::Argument(scope));
+                    continue;
                 }
                 Op::Label(name) => {
                     self.alternative_name = Some(name);
@@ -1698,12 +1736,12 @@ fn match_terminal<'g>(
     }
 }
 
-fn apply<'p, 'g>(
+fn enter_application<'p, 'g>(
     context: &mut ParseContext<'_, 'p, 'g, '_>,
     caller: Environment<'p, 'g>,
     site: &'p Application,
     position: usize,
-) -> Result<usize, ParseFailure<'g>> {
+) -> Result<ControlFlow<usize, BodyFrame<'p, 'g>>, ParseFailure<'g>> {
     let (scope, index) = site
         .call
         .target(context.root_lookup, caller.owner)
@@ -1748,18 +1786,9 @@ fn apply<'p, 'g>(
         context.metrics.memo_hits = context.metrics.memo_hits.saturating_add(1);
         let applied = result.as_ref().map_err(Clone::clone)?;
         context.arena.push_stored_links(applied.children.clone());
-        return Ok(applied.end);
+        return Ok(ControlFlow::Break(applied.end));
     }
     context.metrics.memo_misses = context.metrics.memo_misses.saturating_add(1);
-    let frame = CallFrame {
-        id: context.next_frame_id,
-        position,
-        site,
-        caller,
-    };
-    context.next_frame_id += 1;
-    let index = context.bindings.len();
-    context.bindings.push(frame);
     let children_from = context.arena.pending.len();
     let start = if raw {
         position
@@ -1771,16 +1800,50 @@ fn apply<'p, 'g>(
         &mut context.arena.in_token,
         target.shape == RuleShape::Token,
     );
+    let index = context.bindings.len();
+    context.bindings.push(CallFrame {
+        id: context.next_frame_id,
+        position,
+        site,
+        caller,
+        resolved,
+        key,
+        start,
+        children_from,
+        raw,
+        outer_token,
+    });
+    context.next_frame_id += 1;
     let env = Environment {
         owner: active,
         program,
         bindings: Some(index),
     };
-    let result = execute_body(
+    Ok(ControlFlow::Continue(BodyFrame::new(
         context,
-        BodyFrame::new(context, env, &definition.body, start, raw),
-    );
-    context.bindings.pop();
+        env,
+        &definition.body,
+        start,
+        raw,
+    )))
+}
+
+fn finish_application<'g>(
+    context: &mut ParseContext<'_, '_, 'g, '_>,
+    result: BodyResult<'g>,
+) -> Result<usize, ParseFailure<'g>> {
+    let CallFrame {
+        position,
+        resolved,
+        key,
+        start,
+        children_from,
+        raw,
+        outer_token,
+        ..
+    } = context.bindings.pop().expect("active application");
+    let target = resolved.rule;
+    let rule = target.name;
     context.arena.in_token = outer_token;
     context.lookahead_depth -= usize::from(raw);
     // Plain applications splice their children unless metadata needs a node.

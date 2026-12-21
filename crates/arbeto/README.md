@@ -95,7 +95,8 @@ Use `node.action(&grammar)` to resolve actions by declaration.
 
 Matching uses packrat memoization. Ordinary rule calls suspend the caller
 in reusable parser storage. Backtracking stays within the active body.
-Parameter substitution and left-recursive growth still use the host stack.
+Applications and parameter substitution share the execution stack.
+Left-recursive growth still uses the host stack.
 Supported direct left recursion uses
 seed-and-grow matching. Write the recursive alternatives before the base case,
 as in ``expr = expr `+` term | term``.
