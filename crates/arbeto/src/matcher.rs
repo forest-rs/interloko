@@ -29,8 +29,7 @@ use crate::grammar::program::{
     Application, Body, Call, CutTarget, Guard, Op, Program, Scope, Terminal, match_input,
 };
 use crate::grammar::{
-    AlternativeId, DeclarationId, First, Grammar, ResolvedRule, RuleShape, SourceAuthoredRule,
-    TriviaMode, TriviaPolicy,
+    AlternativeId, DeclarationId, First, Grammar, ResolvedRule, RuleShape, TriviaMode, TriviaPolicy,
 };
 use crate::tree::{ParseMetrics, SyntaxKind};
 
@@ -1503,10 +1502,10 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                     if matches!(op, Op::Run(_))
                         && context.arena.in_token
                         && !context.collect_expected
-                        && let Some(class) =
+                        && let Some((class, mask)) =
                             program.run_class(self.pc, self.author, context.root_lookup)
                     {
-                        let next = scan_class(context.source, self.pos, class);
+                        let next = scan_class(context.source, self.pos, class, mask);
                         if let Some(reads) = &mut context.reads {
                             reads.through(next + 1);
                         }
@@ -1687,10 +1686,7 @@ fn match_terminal<'g>(
             if let Some(reads) = &mut context.reads {
                 reads.through(start + first.map_or(1, char::len_utf8));
             }
-            let matched_ch = first.filter(|ch| match ascii {
-                Some(mask) if ch.is_ascii() => mask & (1 << (*ch as u8)) != 0,
-                _ => character_class_contains(value, *ch),
-            });
+            let matched_ch = first.filter(|&ch| class_contains(value, ascii, ch));
             let Some(ch) = matched_ch else {
                 return Err(context.expected_at_source(
                     start,
@@ -1897,9 +1893,16 @@ fn finish_application<'g>(
     result
 }
 
-fn scan_class(source: &str, mut position: usize, class: &str) -> usize {
+fn class_contains(class: &str, ascii: Option<u128>, ch: char) -> bool {
+    match ascii {
+        Some(mask) if ch.is_ascii() => mask & (1 << ch as u8) != 0,
+        _ => character_class_contains(class, ch),
+    }
+}
+
+fn scan_class(source: &str, mut position: usize, class: &str, mask: u128) -> usize {
     for ch in source[position..].chars() {
-        if !character_class_contains(class, ch) {
+        if !class_contains(class, Some(mask), ch) {
             break;
         }
         position += ch.len_utf8();
@@ -1907,34 +1910,35 @@ fn scan_class(source: &str, mut position: usize, class: &str) -> usize {
     position
 }
 
-fn raw_class<'g>(rule: &SourceAuthoredRule<'g>) -> Option<&'g str> {
-    if rule.trivia == TriviaMode::Raw
-        && rule.params.is_empty()
-        && rule.excluded_text.is_empty()
-        && let RuleExpression::CharacterClass(class) = rule.expression
-    {
-        Some(class)
-    } else {
-        None
-    }
-}
-
 impl<'g> Program<'g> {
-    fn run_class<'a>(
+    fn run_class(
         &self,
         pc: usize,
-        owner: &'a Grammar<'g>,
-        entry: &'a Grammar<'g>,
-    ) -> Option<&'g str> {
-        match self.op(pc) {
-            Op::Match(index) => match self.terminal(index).0 {
-                Terminal::Class(class) => Some(class),
-                _ => None,
-            },
+        owner: &Grammar<'g>,
+        entry: &Grammar<'g>,
+    ) -> Option<(&'g str, u128)> {
+        let (program, op) = match self.op(pc) {
             Op::Call(call) => {
                 let (scope, index) = call.target(entry, owner)?;
-                raw_class(scope.resolve_call(index)?.rule)
+                let target = scope.resolve_call(index)?;
+                let rule = target.rule;
+                if rule.trivia != TriviaMode::Raw
+                    || !rule.params.is_empty()
+                    || !rule.excluded_text.is_empty()
+                    || !matches!(rule.expression, RuleExpression::CharacterClass(_))
+                {
+                    return None;
+                }
+                let (program, def) = target.program();
+                (program, program.op(def.body.start))
             }
+            op => (self, op),
+        };
+        let Op::Match(index) = op else {
+            return None;
+        };
+        match program.terminal(index) {
+            (Terminal::Class(class), Some(mask)) => Some((class, mask)),
             _ => None,
         }
     }

@@ -262,6 +262,43 @@ fn linked_choice_uses_overridden_prefixes_and_the_entry_trivia_policy() {
 }
 
 #[test]
+fn raw_predictions_follow_the_effective_callees_trivia_mode() {
+    let base = Grammar::compile(
+        "grammar base
+         rule root raw = number | [x]
+         rule number raw = digits
+         rule digits raw = [0-9]+
+         end",
+    )
+    .unwrap();
+    let report = base.parser().inspect("root", "x", 0);
+    assert!(report.errors.is_empty());
+    assert_eq!(report.metrics.rule_attempts, 1);
+
+    let child = Grammar::unchecked_child(
+        test_rules(
+            "grammar child extends base
+         rule digits := [0-9]+
+         end",
+        ),
+        &base,
+    );
+    assert!(child.parser().parse("root", " 12", 0).is_ok());
+    assert!(base.parser().parse("root", " 12", 0).is_err());
+}
+
+#[test]
+fn token_runs_share_ascii_masks_and_match_non_ascii_scalars() {
+    for op in ["letter+", "[a-zπ]+"] {
+        let src = alloc::format!("rule name token raw = {op}\nrule letter raw = [a-zπ]");
+        let grammar = Grammar::compile(&src).unwrap();
+        let report = grammar.parser().inspect("name", "oakπxρ", 0);
+        assert_eq!(report.matched().unwrap().text(), "oakπx");
+        assert_eq!(report.errors[0].span, Span::new(6, 8));
+    }
+}
+
+#[test]
 fn linked_pairs_preserve_grouping_backtracking_and_empty_iterations() {
     let rules = test_rules(
         "grammar arithmetic
