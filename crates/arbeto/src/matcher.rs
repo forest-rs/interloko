@@ -1,10 +1,11 @@
-//! Packrat-memoized recursive-descent matcher, left recursion, and recovery.
+//! Packrat matcher with explicit call and backtracking stacks.
 //!
 //! This module owns the internal match arena, per-position packrat memo tables,
 //! expression evaluation, direct left-recursion seed-and-grow matching,
-//! top-level repetition recovery, and the public interpretation entry points.
+//! top-level repetition recovery, and the public parser entry points.
 
 mod events;
+mod growth;
 mod parser;
 mod syntax;
 pub use events::{SyntaxElement, SyntaxEvent};
@@ -21,8 +22,7 @@ use crate::class::character_class_contains;
 use crate::error::{ExpectedFragment, ParseError};
 use crate::expr::RuleExpression;
 use crate::grammar::program::{
-    Application, Arm, Body, Call, CutTarget, Group, Guard, Op, Program, Scope, Terminal,
-    match_input,
+    Application, Body, Call, CutTarget, Guard, Op, Program, Scope, Terminal, match_input,
 };
 use crate::grammar::{
     AlternativeId, DeclarationId, First, Grammar, ResolvedRule, RuleShape, SourceAuthoredRule,
@@ -271,6 +271,7 @@ struct ParseFailure<'g> {
 /// buffers survive between calls. Input borrows and work counters live in
 /// a fresh ParseContext for each region.
 struct ParseStorage<'p, 'g> {
+    growth: Vec<growth::GroupFrame<'p, 'g>>,
     calls: Vec<Suspended<'p, 'g>>,
     bindings: Vec<CallFrame<'p, 'g>>,
     checkpoints: Vec<Checkpoint>,
@@ -300,6 +301,7 @@ impl MemoTables<'_> {
 impl<'p, 'g> ParseStorage<'p, 'g> {
     const fn new() -> Self {
         Self {
+            growth: Vec::new(),
             calls: Vec::new(),
             bindings: Vec::new(),
             arena: MatchArena::new(),
@@ -330,6 +332,7 @@ impl<'p, 'g> ParseStorage<'p, 'g> {
                     .map_or(First::ANY, |target| target.first),
                 _ => First::ANY,
             },
+            growth: &mut self.growth,
             calls: &mut self.calls,
             bindings: &mut self.bindings,
             arena: &mut self.arena,
@@ -347,6 +350,7 @@ impl<'p, 'g> ParseStorage<'p, 'g> {
 }
 
 struct ParseContext<'a, 'p, 'g, 's> {
+    growth: &'a mut Vec<growth::GroupFrame<'p, 'g>>,
     calls: &'a mut Vec<Suspended<'p, 'g>>,
     bindings: &'a mut Vec<CallFrame<'p, 'g>>,
     checkpoints: &'a mut Vec<Checkpoint>,
@@ -389,6 +393,7 @@ impl Drop for ParseContext<'_, '_, '_, '_> {
 
 impl<'a, 'p, 'g, 's> ParseContext<'a, 'p, 'g, 's> {
     fn clear_matches(&mut self) {
+        self.growth.clear();
         self.calls.clear();
         self.bindings.clear();
         self.checkpoints.clear();
@@ -910,11 +915,7 @@ fn interpret_rule<'p, 'g>(
     };
     match enter_rule(context, lookup, target, position, usage)? {
         ControlFlow::Break(node) => Ok(node),
-        ControlFlow::Continue(rule) => {
-            let body = rule.body(context);
-            let result = execute_body(context, body);
-            rule.finish(context, result)
-        }
+        ControlFlow::Continue(rule) => execute_body(context, rule),
     }
 }
 
@@ -930,6 +931,7 @@ struct RuleFrame<'p, 'g> {
     from: usize,
     shape: RuleShape,
     outer_token: bool,
+    growing: bool,
 }
 
 fn enter_rule<'p, 'g>(
@@ -1000,6 +1002,7 @@ fn enter_rule<'p, 'g>(
         context.skip_trivia(position)
     };
     let frame = RuleFrame {
+        growing: target.program().1.growth.is_some(),
         target,
         slot,
         start,
@@ -1007,59 +1010,49 @@ fn enter_rule<'p, 'g>(
         shape,
         outer_token,
     };
-    let (program, definition) = frame.target.program();
-    if let Some(group) = &definition.growth {
-        let env = Environment {
-            owner: frame.target.owner,
-            program,
-            bindings: None,
-        };
-        let result = grow_choice(
-            context,
-            env,
-            (&frame.target, shape),
-            start,
-            raw,
-            group,
-            group.label.map(|_| 0),
-        );
-        let result = result.and_then(|node| {
-            frame.check_text(context, context.node_end(node))?;
-            Ok(node)
-        });
-        return frame.complete(context, result).map(ControlFlow::Break);
-    }
     Ok(ControlFlow::Continue(frame))
 }
 
 impl<'p, 'g> RuleFrame<'p, 'g> {
-    fn body(&self, context: &ParseContext<'_, 'p, 'g, '_>) -> BodyFrame<'p, 'g> {
-        let (program, definition) = self.target.program();
-        BodyFrame::new(
-            context,
-            Environment {
+    /// Start the definition or resume it after an alternative returns.
+    /// Only a final result completes the memo slot.
+    fn advance(
+        &self,
+        context: &mut ParseContext<'_, 'p, 'g, '_>,
+        result: Option<BodyResult<'g>>,
+    ) -> ControlFlow<NodeResult<'g>, BodyFrame<'p, 'g>> {
+        let result = if self.growing {
+            match growth::advance(context, self, result) {
+                ControlFlow::Continue(body) => return ControlFlow::Continue(body),
+                ControlFlow::Break(node) => node.and_then(|node| {
+                    self.check_text(context, context.node_end(node))?;
+                    Ok(node)
+                }),
+            }
+        } else if let Some(result) = result {
+            result.and_then(|matched| {
+                self.check_text(context, matched.end)?;
+                Ok(context
+                    .arena
+                    .finish(&self.target, self.shape, self.start, self.from, matched))
+            })
+        } else {
+            let (program, definition) = self.target.program();
+            let env = Environment {
                 owner: self.target.owner,
                 program,
                 bindings: None,
-            },
-            &definition.body,
-            self.start,
-            self.target.rule.trivia == TriviaMode::Raw || context.in_trivia(),
-        )
-    }
-
-    fn finish(
-        self,
-        context: &mut ParseContext<'_, 'p, 'g, '_>,
-        result: BodyResult<'g>,
-    ) -> NodeResult<'g> {
-        let result = result.and_then(|matched| {
-            self.check_text(context, matched.end)?;
-            Ok(context
-                .arena
-                .finish(&self.target, self.shape, self.start, self.from, matched))
-        });
-        self.complete(context, result)
+            };
+            let raw = self.target.rule.trivia == TriviaMode::Raw || context.in_trivia();
+            return ControlFlow::Continue(BodyFrame::new(
+                context,
+                env,
+                &definition.body,
+                self.start,
+                raw,
+            ));
+        };
+        ControlFlow::Break(self.complete(context, result))
     }
 
     fn check_text(
@@ -1084,7 +1077,7 @@ impl<'p, 'g> RuleFrame<'p, 'g> {
     }
 
     fn complete(
-        self,
+        &self,
         context: &mut ParseContext<'_, 'p, 'g, '_>,
         result: NodeResult<'g>,
     ) -> NodeResult<'g> {
@@ -1177,22 +1170,35 @@ enum Return<'p, 'g> {
 /// must stop at its own base, leaving the interrupted caller untouched.
 fn execute_body<'p, 'g>(
     context: &mut ParseContext<'_, 'p, 'g, '_>,
-    mut active: BodyFrame<'p, 'g>,
-) -> BodyResult<'g> {
+    root: RuleFrame<'p, 'g>,
+) -> NodeResult<'g> {
     let base = context.calls.len();
-    loop {
+    let mut active = match root.advance(context, None) {
+        ControlFlow::Break(node) => return node,
+        ControlFlow::Continue(body) => body,
+    };
+    'run: loop {
         let mut result = active.run(context);
         loop {
             if context.calls.len() == base {
-                return result;
+                active = match root.advance(context, Some(result)) {
+                    ControlFlow::Break(node) => return node,
+                    ControlFlow::Continue(body) => body,
+                };
+                continue 'run;
             }
             let Suspended { caller, on_return } = context.calls.pop().unwrap();
             active = caller;
             let next = match on_return {
                 Return::Rule { rule, is_super } => {
                     let name = rule.target.rule.name;
-                    let node = rule.finish(context, result);
-                    active.receive(context, node, name, is_super)
+                    match rule.advance(context, Some(result)) {
+                        ControlFlow::Break(node) => active.receive(context, node, name, is_super),
+                        ControlFlow::Continue(child) => {
+                            active.suspend(context, child, Return::Rule { rule, is_super });
+                            continue 'run;
+                        }
+                    }
                 }
                 Return::Application => finish_application(context, result),
                 Return::Argument(scope) => active.receive_argument(context, result, scope),
@@ -1332,11 +1338,13 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                     let name = target.rule.name;
                     let is_super = matches!(call, Call::Super(_));
                     match enter_rule(context, scope, target, self.pos, RuleUse::Child) {
-                        Ok(ControlFlow::Continue(rule)) => {
-                            let child = rule.body(context);
-                            self.suspend(context, child, Return::Rule { rule, is_super });
-                            continue;
-                        }
+                        Ok(ControlFlow::Continue(rule)) => match rule.advance(context, None) {
+                            ControlFlow::Break(node) => self.receive(context, node, name, is_super),
+                            ControlFlow::Continue(child) => {
+                                self.suspend(context, child, Return::Rule { rule, is_super });
+                                continue;
+                            }
+                        },
                         Ok(ControlFlow::Break(node)) => {
                             self.receive(context, Ok(node), name, is_super)
                         }
@@ -1527,138 +1535,6 @@ fn unwind<'g>(
     }
     context.arena.pending.truncate(from);
     Err(error)
-}
-
-fn grow_choice<'p, 'g>(
-    context: &mut ParseContext<'_, 'p, 'g, '_>,
-    env: Environment<'p, 'g>,
-    (target, shape): (&ResolvedRule<'p, 'g>, RuleShape),
-    start: usize,
-    raw: bool,
-    group: &Group<'g>,
-    outer: Option<usize>,
-) -> Result<NodeId, ParseFailure<'g>> {
-    // Nested groups can grow independently, but all of their nodes belong
-    // to the same top-level branch in the original declaration.
-    let name = target.rule.name;
-    let origins: &[crate::grammar::Origin] = if outer.is_some() {
-        &[]
-    } else {
-        env.owner.origins(target.rule.name)
-    };
-    let alternatives = &group.arms;
-    let label = group.label;
-    let children_from = context.arena.pending.len();
-    let mut accumulated = None;
-    let mut seed = None;
-    for (index, alt) in alternatives.iter().enumerate() {
-        let branch = Environment {
-            owner: env.owner.branch(origins, index),
-            ..env
-        };
-        let result = match alt {
-            Arm::Tail { .. } => continue,
-            Arm::Nested(inner) => grow_choice(
-                context,
-                branch,
-                (target, shape),
-                start,
-                raw,
-                inner,
-                Some(outer.unwrap_or(index)),
-            ),
-            Arm::Seed(body) => {
-                execute_body(context, BodyFrame::new(context, branch, body, start, raw)).map(
-                    |matched| {
-                        context.arena.finish(
-                            target,
-                            shape,
-                            start,
-                            children_from,
-                            ExpressionMatch {
-                                branch: outer.unwrap_or(index),
-                                alternative_name: label.or(matched.alternative_name),
-                                ..matched
-                            },
-                        )
-                    },
-                )
-            }
-        };
-        match result {
-            Ok(node) => {
-                // A successful seed wins over recursive alternatives after it.
-                seed = Some((node, &alternatives[..index]));
-                break;
-            }
-            Err(failure) if failure.committed => {
-                return Err(ParseFailure {
-                    committed: false,
-                    ..failure
-                });
-            }
-            Err(failure) => merge_failure(&mut accumulated, failure),
-        }
-    }
-    let Some((seed, candidates)) = seed else {
-        return Err(accumulated.unwrap_or_else(|| {
-            context.expected_at_source(start, ExpectedFragment::Rule(name), raw)
-        }));
-    };
-    let mut current_node = seed;
-    let mut current_end = context.node_end(seed);
-    'grow: loop {
-        for (index, alt) in candidates.iter().enumerate() {
-            let Arm::Tail {
-                binding,
-                label: tail_label,
-                body,
-            } = alt
-            else {
-                continue;
-            };
-            context.arena.push_bound_child(current_node, *binding);
-            let branch = Environment {
-                owner: env.owner.branch(origins, index),
-                ..env
-            };
-            match execute_body(
-                context,
-                BodyFrame::new(context, branch, body, current_end, raw),
-            ) {
-                Ok(matched) if matched.end > current_end => {
-                    current_end = matched.end;
-                    current_node = context.arena.finish(
-                        target,
-                        shape,
-                        start,
-                        children_from,
-                        ExpressionMatch {
-                            branch: outer.unwrap_or(index),
-                            alternative_name: label.or(*tail_label),
-                            ..matched
-                        },
-                    );
-                    continue 'grow;
-                }
-                Ok(_) => {
-                    context.arena.pending.truncate(children_from);
-                    break 'grow;
-                }
-                Err(failure) => {
-                    context.arena.pending.truncate(children_from);
-                    if failure.committed {
-                        return Err(ParseFailure {
-                            committed: false,
-                            ..failure
-                        });
-                    }
-                }
-            }
-        }
-        break;
-    }
-    Ok(current_node)
 }
 
 fn match_terminal<'g>(
@@ -2037,6 +1913,7 @@ mod tests {
             assert_eq!(report, g.parser().inspect("root", source, offset));
 
             assert!(storage.arena.nodes.is_empty());
+            assert!(storage.growth.is_empty());
             assert!(storage.calls.is_empty());
             assert!(storage.bindings.is_empty());
             assert!(storage.choices.is_empty());

@@ -60,6 +60,43 @@ fn recursive_applications_forward_the_argument_through_every_caller() {
     });
 }
 
+#[test]
+fn nested_growth_can_suspend_in_both_seed_and_tail() {
+    on_small_stack(|| {
+        let grammar = Grammar::compile(
+            // Commit to each operator so a failed operand propagates all
+            // the way out instead of ending growth at a valid prefix.
+            "rule expr = expr ^`+` primary #sum | (expr ^`*` primary | primary) #product
+             rule primary = ^`(` expr `)` | [0-9]",
+        )
+        .unwrap();
+        let mut parser = grammar.parser();
+        let count = 10_000;
+        for prefix in ["(", "1+(", "2*("] {
+            let opens = prefix.repeat(count);
+            let source = format!("{opens}3{}", ")".repeat(count));
+            let parsed = parser.parse("expr", &source, 0).unwrap();
+            let root = parsed.matched().unwrap();
+            assert_eq!(root.text(), source);
+            assert_eq!(
+                root.element().alternative_name,
+                Some(if prefix == "1+(" { "sum" } else { "product" })
+            );
+            assert_eq!(
+                root.walk()
+                    .filter(|n| n.text() == "3" && n.is_rule("primary"))
+                    .count(),
+                1
+            );
+            let damaged = format!("{opens}?");
+            assert_eq!(
+                parser.parse("expr", &damaged, 0).unwrap_err().span.start,
+                opens.len()
+            );
+        }
+    });
+}
+
 fn on_small_stack(test: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(256 * 1024)

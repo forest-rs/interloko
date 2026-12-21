@@ -93,10 +93,13 @@ Use `node.action(&grammar)` to resolve actions by declaration.
 
 ## Concepts
 
-Matching uses packrat memoization. Ordinary rule calls suspend the caller
-in reusable parser storage. Backtracking stays within the active body.
-Applications and parameter substitution share the execution stack.
-Left-recursive growth still uses the host stack.
+Matching uses packrat memoization. The parser keeps suspended rule calls,
+parameter substitutions and left-recursive choices in reusable buffers.
+Input nesting grows those buffers without adding a Rust stack frame per
+call. [`Parser::release_storage`] releases their capacity. This applies
+to matching and syntax traversal. Grammar construction and any recursive
+visitors supplied by a host have their own stack requirements.
+
 Supported direct left recursion uses
 seed-and-grow matching. Write the recursive alternatives before the base case,
 as in ``expr = expr `+` term | term``.

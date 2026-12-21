@@ -73,7 +73,7 @@ impl<'a, 'g> Parser<'a, 'g> {
     /// Parses an immutable, indexed [`Parse`](crate::Parse).
     ///
     /// Emitting the winning tree uses an explicit stack in parser storage.
-    /// Nested grammar calls during matching can still use the host stack.
+    /// Nested rule calls and left-recursive growth also use parser storage.
     ///
     /// To migrate a reader from `parse_lossless`, use `tree.root()`
     /// for the region, `cursor.children()` for its children and
