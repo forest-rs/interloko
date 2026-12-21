@@ -4,7 +4,8 @@ env:
   # come automatically. If the version specified here is no longer the latest stable version,
   # then please feel free to submit a PR that adjusts it along with the potential clippy fixes.
   RUST_STABLE_VER: "1.98" # In quotes because otherwise (e.g.) 1.70 would be interpreted as 1.7
-  # The workspace does not declare a `rust-version`, so there is no MSRV job.
+  # Keep in sync with workspace.package.rust-version.
+  RUST_MIN_VER: "1.91"
   # Packages that build without the standard library. Everything else in the workspace is a
   # tool or example that links `std`.
   RUST_NO_STD_PKGS: >-
@@ -79,6 +80,32 @@ jobs:
 
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  check-msrv:
+    name: cargo check (msrv)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: install msrv toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_MIN_VER }}
+          targets: x86_64-unknown-none
+
+      - name: restore cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.event_name != 'merge_group' }}
+
+      - name: cargo check (no_std)
+        run: cargo check ${{ env.RUST_NO_STD_PKGS }} --locked --target x86_64-unknown-none
+
+      - name: cargo check
+        run: cargo check --workspace --all-features --locked
 
   no-std:
     name: cargo clippy (no_std)

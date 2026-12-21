@@ -2,6 +2,7 @@
 name = "arbeto"
 version = "0.1.0"
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "Composable grammars and a no_std packrat parser with named alternatives and parse trees."
 repository = "https://github.com/forest-rs/interloko"

@@ -1,5 +1,7 @@
 # Arbeto
 
+Arbeto requires Rust 1.91 or newer.
+
 Arbeto is a `no_std` parser for composable grammars. Write a grammar, add
 or remove alternatives in separate layers, and inspect the resulting parse
 tree. Each match carries byte spans into the original source.

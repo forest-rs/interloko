@@ -20,6 +20,9 @@ incremental compilation, and inspectable execution concrete.
 
 ## Try It
 
+The workspace requires Rust 1.91 or newer. CI checks the minimum version on
+Linux, macOS and Windows, including the core crates without `std`.
+
 Try the [standalone Arbeto language examples](examples/arbeto_languages)
 with a Smalltalk method or an RDF Turtle document.
 The [LambdaMOO example](examples/arbeto_moo) shows how to represent

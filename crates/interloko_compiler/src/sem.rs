@@ -5797,8 +5797,10 @@ impl Lowering {
                                     }
                                     _ => None,
                                 });
+                            if let Some(union) = union {
+                                return CallableResultCheck::Union(union);
+                            }
                             match (narrow, range) {
-                                _ if let Some(union) = union => CallableResultCheck::Union(union),
                                 (Some(class), range) => CallableResultCheck::Narrow {
                                     from: *kind,
                                     class,
