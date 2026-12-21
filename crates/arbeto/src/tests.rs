@@ -4648,7 +4648,7 @@ fn event_output_matches_the_tree_without_emitting_speculation() {
     let mut depth = 0;
     let mut output = alloc::string::String::new();
     g.parser()
-        .visit_lossless("root", source, 30, |event| {
+        .visit("root", source, 30, |event| {
             let item = match event {
                 SyntaxEvent::Start(e) => {
                     depth += 1;
@@ -4684,7 +4684,7 @@ fn event_output_matches_the_tree_without_emitting_speculation() {
     for bad in ["dog", "cat ?"] {
         assert!(
             g.parser()
-                .visit_lossless("root", bad, 30, |_| panic!("premature output"))
+                .visit("root", bad, 30, |_| panic!("premature output"))
                 .is_err()
         );
     }
@@ -4761,7 +4761,7 @@ fn named_tokens_keep_spans_actions_bindings_and_surrounding_trivia() {
     let mut leaves = Vec::new();
     let metrics = g
         .parser()
-        .visit_lossless("root", text, 10, |event| {
+        .visit("root", text, 10, |event| {
             if let SyntaxEvent::Token(e) = event {
                 leaves.push((e.kind, e.span, e.text, e.binding_name));
             }
