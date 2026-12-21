@@ -48,6 +48,11 @@ fn recursive_applications_forward_the_argument_through_every_caller() {
         let source = format!("{}x{}", "(".repeat(count), ")".repeat(count));
         let tree = parser.parse("root", &source, 0).unwrap();
         assert_eq!(tree.matched().unwrap().text(), source);
+        let mut calls = 0;
+        let traced = parser.inspect_with_reads("root", &source, 0, |_| calls += 1);
+        assert_eq!(traced, tree);
+        assert_eq!(calls, count + 2);
+
         let damaged = source.replace('x', "?");
         assert_eq!(
             parser.parse("root", &damaged, 13).unwrap_err().span.start,
@@ -154,4 +159,26 @@ fn a_panicking_visitor_does_not_leave_open_branches() {
     assert!(aborted.is_err());
     let fresh = g.parser().inspect("word", "c", 17);
     assert_eq!(parser.inspect("word", "c", 17), fresh);
+}
+
+#[test]
+fn a_panicking_read_callback_does_not_leak_dependencies_between_regions() {
+    let grammar = Grammar::compile(
+        "rule root = &item item
+         rule item raw = [a-z]+",
+    )
+    .unwrap();
+    let mut parser = grammar.parser();
+    let aborted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        parser.inspect_with_reads("root", "long", 0, |_| panic!("stop before the memo hit"));
+    }));
+    assert!(aborted.is_err());
+    let mut calls = Vec::new();
+    let parsed = parser.inspect_with_reads("root", "a!", 17, |read| calls.push(read));
+    assert_eq!(parsed, grammar.parser().inspect("root", "a!", 17));
+    assert_eq!(calls.len(), 2);
+    for call in calls {
+        assert_eq!(call.examined, Span::new(17, 19));
+        assert!(!call.read_eof);
+    }
 }

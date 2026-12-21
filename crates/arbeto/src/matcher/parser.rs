@@ -1,5 +1,7 @@
 //! Reuse match storage while keeping the result independent of the parser.
 
+use alloc::boxed::Box;
+
 use super::{ParseContext, ParseStorage, SyntaxEvent, events};
 use crate::{Grammar, GrammarError, ParseError, ParseMetrics};
 
@@ -92,6 +94,7 @@ impl RecoveryReport<'_> {
 pub struct Parser<'a, 'g> {
     grammar: &'a Grammar<'g>,
     storage: ParseStorage<'a, 'g>,
+    reads: Option<Box<super::reads::Buffers>>,
     recovery_limit: usize,
 }
 
@@ -103,6 +106,7 @@ impl<'g> Grammar<'g> {
         Parser {
             grammar: self,
             storage: ParseStorage::new(),
+            reads: None,
             recovery_limit: usize::MAX,
         }
     }
@@ -131,6 +135,7 @@ impl<'a, 'g> Parser<'a, 'g> {
     /// Releases all retained match buffers. Already returned trees remain valid.
     pub fn release_storage(&mut self) {
         self.storage = ParseStorage::new();
+        self.reads = None;
     }
 
     fn start<'s>(&mut self, source: &'s str, offset: usize) -> ParseContext<'_, 'a, 'g, 's> {
@@ -180,6 +185,33 @@ impl<'a, 'g> Parser<'a, 'g> {
         source_offset: usize,
     ) -> super::Parse<'g, 's> {
         super::syntax::parse(&mut self.start(source, source_offset), root_rule, None)
+    }
+
+    /// Inspect a region and observe the input dependencies of memoized
+    /// rule and application evaluations in completion order.
+    ///
+    /// The callback receives one [`crate::RuleRead`] per completed memo
+    /// miss during recognition, including failed and abandoned alternatives.
+    /// A rejected first-byte prediction or memo hit contributes to its
+    /// caller without emitting another event. The region's trailing-input
+    /// check, syntax emission and diagnostic replay are outside this trace.
+    /// A root rejected by prediction can therefore yield no events.
+    ///
+    /// Trace buffers grow with the memo tables and are retained for later
+    /// calls until [`Self::release_storage`]. Ordinary inspection never
+    /// allocates them.
+    pub fn inspect_with_reads<'s>(
+        &mut self,
+        root_rule: &'g str,
+        source: &'s str,
+        source_offset: usize,
+        mut emit: impl FnMut(super::RuleRead),
+    ) -> super::Parse<'g, 's> {
+        let buffers = self.reads.get_or_insert_with(Default::default);
+        let mut trace = super::reads::Trace::new(source, source_offset, &mut emit, buffers);
+        let mut context = self.storage.start(source, source_offset, self.grammar);
+        context.reads = Some(&mut trace);
+        super::syntax::parse(&mut context, root_rule, None)
     }
 
     /// Parse a top-level `item*` or `item+`, resuming at the next consuming

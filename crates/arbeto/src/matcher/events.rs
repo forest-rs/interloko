@@ -193,7 +193,7 @@ impl<'g, 's> ParseContext<'_, '_, 'g, 's> {
                         id: target.id,
                         in_trivia: true,
                     };
-                    let Some(&RuleMatch::Matched(id)) =
+                    let Some((_, &RuleMatch::Matched(id))) =
                         self.memo
                             .rules
                             .get(pos, &key, &mut self.metrics.memo_probes)

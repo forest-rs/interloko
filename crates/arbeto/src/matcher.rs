@@ -7,9 +7,11 @@
 mod events;
 mod growth;
 mod parser;
+mod reads;
 mod syntax;
 pub use events::{SyntaxElement, SyntaxEvent};
 pub use parser::{Parser, RecoveryReport};
+pub use reads::RuleRead;
 pub use syntax::{Parse, SyntaxNode, SyntaxTree};
 
 use alloc::vec;
@@ -333,6 +335,7 @@ impl<'p, 'g> ParseStorage<'p, 'g> {
             memo: &mut self.memo,
             next_frame_id: 0,
             metrics: ParseMetrics::default(),
+            reads: None,
             collect_expected: true,
             farthest: None,
             lookahead_depth: 0,
@@ -359,6 +362,7 @@ struct ParseContext<'a, 'p, 'g, 's> {
     memo: &'a mut MemoTables<'g>,
     next_frame_id: usize,
     metrics: ParseMetrics,
+    reads: Option<&'a mut reads::Trace<'a, 's>>,
     // Region matching first tests the grammar without allocating expectations.
     // Recovery also defers them until a skipped region needs a diagnostic.
     collect_expected: bool,
@@ -406,13 +410,25 @@ impl<'a, 'p, 'g, 's> ParseContext<'a, 'p, 'g, 's> {
             return position;
         }
         match self.root_lookup.trivia_policy() {
-            TriviaPolicy::Default => skip_default_trivia(self.source, position),
+            TriviaPolicy::Default => {
+                let end = skip_default_trivia(self.source, position);
+                if let Some(reads) = &mut self.reads {
+                    // A lone slash tests the following byte for a line comment.
+                    reads.through(
+                        end + 1 + usize::from(self.source.as_bytes().get(end) == Some(&b'/')),
+                    );
+                }
+                end
+            }
             TriviaPolicy::None => position,
             TriviaPolicy::Rule(rule_name) => self.skip_rule_trivia(rule_name, position),
         }
     }
 
     fn skip_rule_trivia(&mut self, rule_name: &'g str, position: usize) -> usize {
+        if let Some(reads) = &mut self.reads {
+            reads.through(position + 1);
+        }
         if position >= self.source.len() {
             return position;
         }
@@ -426,7 +442,13 @@ impl<'a, 'p, 'g, 's> ParseContext<'a, 'p, 'g, 's> {
         if let Some(&cached) = self.memo.trivia.get(position)
             && cached != usize::MAX
         {
+            if let Some(reads) = &mut self.reads {
+                reads.through(reads.memo.trivia[position]);
+            }
             return cached;
+        }
+        if let Some(reads) = &mut self.reads {
+            reads.begin(position);
         }
         let pending_from = self.arena.pending.len();
         self.trivia_depth += 1;
@@ -455,6 +477,11 @@ impl<'a, 'p, 'g, 's> ParseContext<'a, 'p, 'g, 's> {
         self.trivia_depth -= 1;
         if position >= self.memo.trivia.len() {
             self.memo.trivia.resize(position + 1, usize::MAX);
+        }
+        if let Some(reads) = &mut self.reads {
+            // The loop probes for another piece even at the end of input.
+            reads.through(current + 1);
+            reads.finish_trivia(position);
         }
         self.memo.trivia[position] = current;
         current
@@ -595,13 +622,13 @@ impl<K: PartialEq, V> PositionMemo<K, V> {
 
     /// Returns the value recorded for `key` at `position`, adding the
     /// number of entries compared to `probes`.
-    fn get(&self, position: usize, key: &K, probes: &mut usize) -> Option<&V> {
+    fn get(&self, position: usize, key: &K, probes: &mut usize) -> Option<(usize, &V)> {
         let mut index = self.heads.get(position).copied()?;
         while index != Self::NO_ENTRY {
             let entry = &self.entries[index];
             *probes = probes.saturating_add(1);
             if entry.key == *key {
-                return Some(&entry.value);
+                return Some((index, &entry.value));
             }
             index = entry.next;
         }
@@ -808,6 +835,8 @@ fn match_prefix<'g>(
         .is_some_and(|rule| matches!(rule.trivia, TriviaMode::Raw));
     context.collect_expected = false;
     let result = interpret_rule(context, lookup, root_rule, 0, RuleUse::Root);
+    // Region completion and diagnostic replay are outside the root call.
+    context.reads = None;
     context.collect_expected = true;
     let root = result.ok()?;
     let end = context.node_end(root);
@@ -956,6 +985,10 @@ fn enter_rule<'p, 'g>(
             context.skip_trivia(position)
         };
         if !first.allows(&context.source.as_bytes()[start..]) {
+            // No callee frame will be created to propagate this probe.
+            if let Some(reads) = &mut context.reads {
+                reads.through(start + 1);
+            }
             return Err(ParseFailure::rejected(start));
         }
     }
@@ -967,11 +1000,15 @@ fn enter_rule<'p, 'g>(
         return Err(context.expected_at_source(position, ExpectedFragment::Rule(name), in_trivia));
     }
     let key = MemoKey { id, in_trivia };
-    if let Some(&cached) = context
-        .memo
-        .rules
-        .get(position, &key, &mut context.metrics.memo_probes)
+    if let Some((slot, &cached)) =
+        context
+            .memo
+            .rules
+            .get(position, &key, &mut context.metrics.memo_probes)
     {
+        if let Some(reads) = &mut context.reads {
+            reads.through(reads.memo.rules[slot]);
+        }
         let result = match cached {
             RuleMatch::Active => {
                 return Err(context.expected_at_source(
@@ -989,6 +1026,11 @@ fn enter_rule<'p, 'g>(
     }
     context.metrics.memo_misses = context.metrics.memo_misses.saturating_add(1);
     let slot = context.memo.rules.insert(position, key, RuleMatch::Active);
+    if let Some(reads) = &mut context.reads {
+        debug_assert_eq!(slot, reads.memo.rules.len());
+        reads.begin(position);
+        reads.memo.rules.push(position);
+    }
     // Only raw controls diagnostics. A token independently controls syntax.
     let raw = matches!(rule.trivia, TriviaMode::Raw);
     context.lookahead_depth += usize::from(raw);
@@ -1004,6 +1046,11 @@ fn enter_rule<'p, 'g>(
     } else {
         context.skip_trivia(position)
     };
+    if let Some(reads) = &mut context.reads
+        && first != First::ANY
+    {
+        reads.through(start + 1);
+    }
     let frame = RuleFrame {
         growing: target.program().1.growth.is_some(),
         target,
@@ -1088,6 +1135,11 @@ impl<'p, 'g> RuleFrame<'p, 'g> {
         let raw = self.target.rule.trivia == TriviaMode::Raw;
         context.arena.in_token = self.outer_token;
         context.lookahead_depth -= usize::from(raw);
+        if let Some(reads) = &mut context.reads {
+            let end = result.as_ref().ok().map(|&id| context.arena.nodes[id].end);
+            reads.memo.rules[self.slot] =
+                reads.finish(self.target.id, end, context.trivia_depth != 0);
+        }
         context.memo.rules.entries[self.slot].value = match &result {
             Ok(node) => RuleMatch::Matched(*node),
             Err(_) if !context.collect_expected => RuleMatch::Rejected,
@@ -1414,6 +1466,9 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                             program.run_class(self.pc, self.author, context.root_lookup)
                     {
                         let next = scan_class(context.source, self.pos, class);
+                        if let Some(reads) = &mut context.reads {
+                            reads.through(next + 1);
+                        }
                         if next != self.pos || matches!(on_failure, Guard::Optional(_)) {
                             self.pos = next;
                             self.pc += 2; // Skip the operand and Repeat.
@@ -1565,6 +1620,14 @@ fn match_terminal<'g>(
             } else {
                 rest.starts_with(value) && literal_boundary_ok(context.source, end, value)
             };
+            if let Some(reads) = &mut context.reads {
+                reads.literal(
+                    start,
+                    value,
+                    matches!(terminal, Terminal::Caseless(_)),
+                    matched,
+                );
+            }
             if !matched {
                 return Err(context.expected_at_source(
                     start,
@@ -1579,13 +1642,14 @@ fn match_terminal<'g>(
         }
         Terminal::Class(value) => {
             let start = position;
-            let matched_ch = context.source[start..]
-                .chars()
-                .next()
-                .filter(|ch| match ascii {
-                    Some(mask) if ch.is_ascii() => mask & (1 << (*ch as u8)) != 0,
-                    _ => character_class_contains(value, *ch),
-                });
+            let first = context.source[start..].chars().next();
+            if let Some(reads) = &mut context.reads {
+                reads.through(start + first.map_or(1, char::len_utf8));
+            }
+            let matched_ch = first.filter(|ch| match ascii {
+                Some(mask) if ch.is_ascii() => mask & (1 << (*ch as u8)) != 0,
+                _ => character_class_contains(value, *ch),
+            });
             let Some(ch) = matched_ch else {
                 return Err(context.expected_at_source(
                     start,
@@ -1601,13 +1665,18 @@ fn match_terminal<'g>(
         }
         Terminal::Until(value) => {
             let start = position;
-            let relative_end = context.source[start..]
+            let delimiter = context.source[start..]
                 .match_indices(value)
                 .find_map(|(index, _)| {
                     let end = start + index + value.len();
                     literal_boundary_ok(context.source, end, value).then_some(start + index)
-                })
-                .unwrap_or(context.source.len());
+                });
+            if let Some(reads) = &mut context.reads {
+                reads.through(delimiter.map_or(context.source.len() + 1, |pos| {
+                    pos + value.len() + usize::from(checks_boundary(value))
+                }));
+            }
+            let relative_end = delimiter.unwrap_or(context.source.len());
             context.arena.push_leaf(
                 SyntaxKind::OpaqueRegion { delimiter: value },
                 start,
@@ -1659,18 +1728,24 @@ fn enter_application<'p, 'g>(
         caller_frame: caller.bindings.map(|index| context.bindings[index].id),
         in_trivia: context.in_trivia(),
     };
-    if let Some(result) =
+    if let Some((slot, result)) =
         context
             .memo
             .applications
             .get(position, &key, &mut context.metrics.memo_probes)
     {
         context.metrics.memo_hits = context.metrics.memo_hits.saturating_add(1);
+        if let Some(reads) = &mut context.reads {
+            reads.through(reads.memo.applications[slot]);
+        }
         let applied = result.as_ref().map_err(Clone::clone)?;
         context.arena.push_stored_links(applied.children.clone());
         return Ok(ControlFlow::Break(applied.end));
     }
     context.metrics.memo_misses = context.metrics.memo_misses.saturating_add(1);
+    if let Some(reads) = &mut context.reads {
+        reads.begin(position);
+    }
     let children_from = context.arena.pending.len();
     let start = if raw {
         position
@@ -1764,6 +1839,14 @@ fn finish_application<'g>(
         }),
         Err(failure) => Err(failure.clone()),
     };
+    if let Some(reads) = &mut context.reads {
+        let end = reads.finish(resolved.id, result.as_ref().ok().copied(), key.in_trivia);
+        debug_assert_eq!(
+            context.memo.applications.entries.len(),
+            reads.memo.applications.len()
+        );
+        reads.memo.applications.push(end);
+    }
     context.memo.applications.insert(position, key, memoized);
     result
 }
@@ -1875,12 +1958,15 @@ fn default_trivia_piece(source: &str) -> Option<(usize, &'static str)> {
     (len > 0).then_some((len, "whitespace"))
 }
 
-fn literal_boundary_ok(source: &str, end: usize, literal: &str) -> bool {
-    if !literal
-        .bytes()
+fn checks_boundary(literal: &str) -> bool {
+    literal
+        .as_bytes()
         .last()
-        .is_some_and(|byte| byte.is_ascii_alphabetic())
-    {
+        .is_some_and(u8::is_ascii_alphabetic)
+}
+
+fn literal_boundary_ok(source: &str, end: usize, literal: &str) -> bool {
+    if !checks_boundary(literal) {
         return true;
     }
     source
