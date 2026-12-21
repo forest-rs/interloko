@@ -27,7 +27,7 @@ pub enum SyntaxRole {
     Region,
     /// Skipped source retained by a lossless parse.
     Trivia,
-    /// Unparsed source or an explicit fallback in an indexed syntax tree.
+    /// Missing syntax, skipped source or an explicit recovery fallback.
     RecoveryError,
 }
 
@@ -75,7 +75,13 @@ pub enum SyntaxKind<'g> {
         /// The grammar's trivia rule, or `None` for the default policy.
         rule: Option<&'g str>,
     },
-    /// A skipped region, unparsed suffix or grammar-selected fallback.
+    /// A required rule missing at this byte offset. The leaf has no text.
+    /// Unlike a successful empty rule it never participates in action dispatch.
+    Missing {
+        /// Required repeated item or the target of an empty `@recover` fallback.
+        rule: &'g str,
+    },
+    /// A skipped region, unparsed suffix or consuming grammar-selected fallback.
     /// [`crate::SyntaxNode::span`] and [`crate::SyntaxNode::text`]
     /// describe the exact source covered by this leaf.
     RecoveryError,
@@ -92,7 +98,7 @@ impl<'g> SyntaxKind<'g> {
             Self::OpaqueRegion { .. } => SyntaxRole::OpaqueRegion,
             Self::Region => SyntaxRole::Region,
             Self::Trivia { .. } => SyntaxRole::Trivia,
-            Self::RecoveryError => SyntaxRole::RecoveryError,
+            Self::Missing { .. } | Self::RecoveryError => SyntaxRole::RecoveryError,
         }
     }
 
@@ -153,6 +159,7 @@ impl fmt::Display for SyntaxKindLabel<'_> {
             SyntaxKind::OpaqueRegion { delimiter } => write!(formatter, "until:{delimiter}"),
             SyntaxKind::Region => formatter.write_str("region"),
             SyntaxKind::Trivia { .. } => formatter.write_str("trivia"),
+            SyntaxKind::Missing { rule } => write!(formatter, "missing:{rule}"),
             SyntaxKind::RecoveryError => formatter.write_str("recovery-error"),
         }
     }

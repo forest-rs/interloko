@@ -3025,18 +3025,30 @@ fn validation_does_not_resolve_an_inherited_reference_against_a_child() {
 fn recovery_requires_the_first_item_for_plus_even_at_eof() {
     let grammar =
         Grammar::compile("rule many = item*\nrule some = item+\nrule item = [a-z]\n").unwrap();
-    for source in ["", "  // empty"] {
-        let report = grammar.parser().parse_repetition("some", source, 17);
+    for source in ["", "  // empty", "// λ\n"] {
+        let report = grammar
+            .parser()
+            .parse_repetition_with("some", source, 17, || panic!("no skipped input"));
         let end = 17 + source.len();
         assert_eq!(report.errors.len(), 1);
         assert_eq!(report.errors[0].span, Span::new(end, end));
-        assert!(
+        let mut items = report
+            .matched()
+            .unwrap()
+            .children()
+            .filter(|n| n.element().kind.role() != SyntaxRole::Trivia);
+        let missing = items.next().unwrap();
+        assert_eq!(missing.element().kind, SyntaxKind::Missing { rule: "item" });
+        assert_eq!(missing.span(), Span::new(end, end));
+        assert!(missing.text().is_empty());
+        assert!(items.next().is_none());
+        assert_eq!(
             report
                 .root()
-                .find_rule("some")
-                .unwrap()
-                .children()
-                .all(|n| n.element().kind.role() == SyntaxRole::Trivia)
+                .leaves()
+                .map(|n| n.text())
+                .collect::<alloc::string::String>(),
+            source
         );
         assert!(
             grammar

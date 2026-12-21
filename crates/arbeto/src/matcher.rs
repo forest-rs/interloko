@@ -648,7 +648,8 @@ struct ApplyMemoKey {
 
 struct Repetition<'g> {
     root: NodeId,
-    item: &'g str,
+    // Only consuming error runs can be retried with an editing layer.
+    retry_item: Option<&'g str>,
     errors: Vec<ParseError<'g>>,
 }
 
@@ -677,7 +678,7 @@ fn match_repetition<'g>(
         RuleExpression::OneOrMore(inner) => (inner, true),
         _ => return None,
     };
-    let RuleExpression::Rule(item) = inner.as_ref() else {
+    let &RuleExpression::Rule(item) = inner.as_ref() else {
         return None;
     };
     // Resolve the body in its author's scope, while the entry grammar
@@ -690,6 +691,7 @@ fn match_repetition<'g>(
     let mut errors = Vec::new();
     let mut position = if raw { 0 } else { context.skip_trivia(0) };
     let mut skipped = None;
+    let mut retry_item = None;
     loop {
         if !raw && !item_raw {
             position = context.skip_trivia(position);
@@ -733,8 +735,14 @@ fn match_repetition<'g>(
             };
             errors.push(error);
             if position == source.len() {
+                // Only the required first item can fail here. Mark the
+                // insertion once and stop without advancing past EOF.
+                context
+                    .arena
+                    .push_leaf(SyntaxKind::Missing { rule: item }, position, position);
                 break;
             }
+            retry_item = Some(item);
             skipped = Some(position);
         }
         position = next_char_boundary(source, position);
@@ -754,7 +762,11 @@ fn match_repetition<'g>(
             ..ExpressionMatch::at(source.len())
         },
     );
-    Some(Repetition { root, item, errors })
+    Some(Repetition {
+        root,
+        retry_item,
+        errors,
+    })
 }
 
 fn next_char_boundary(source: &str, position: usize) -> usize {

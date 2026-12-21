@@ -574,6 +574,13 @@ assert_eq!(region.leaves().map(|n| n.text()).collect::<String>(), source);
 starts partway through a file. [`SyntaxNode::path_to_offset`] finds
 the chain of enclosing nodes at a byte position without allocating.
 
+To find all recovery leaves, test `node.element().kind.role()` against
+[`SyntaxRole::RecoveryError`]. A required first item missing at EOF or
+a zero-width `@recover` fallback emits [`SyntaxKind::Missing`] with the
+expected rule name. [`SyntaxKind::RecoveryError`] still marks skipped
+input and failed regions. A missing leaf has an empty span and text, so
+concatenating leaf text reproduces the original input.
+
 ### Retaining syntax after parsing
 
 To migrate from `RuleNode::to_owned_tree` and `OwnedRuleNode`, call

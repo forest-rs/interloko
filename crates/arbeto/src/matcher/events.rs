@@ -53,7 +53,7 @@ pub(super) fn visit<'g, 's>(
     if let Some(error) = error {
         return Err(error);
     }
-    emit_region(context, root, None, |_| false, emit);
+    emit_region(context, root, None, |_| None, emit);
     Ok(context.finish_metrics())
 }
 
@@ -64,7 +64,7 @@ pub(super) fn emit_region<'g, 's>(
     context: &mut ParseContext<'_, 'g, 's>,
     root: Option<NodeId>,
     error: Option<&ParseError<'g>>,
-    mut recover: impl FnMut(SyntaxElement<'g, 's>) -> bool,
+    mut recover: impl FnMut(SyntaxElement<'g, 's>) -> Option<SyntaxKind<'g>>,
     mut emit: impl FnMut(SyntaxEvent<'g, 's>),
 ) {
     let source = context.source;
@@ -107,7 +107,7 @@ impl<'g, 's> ParseContext<'_, 'g, 's> {
     fn visit_tree(
         &mut self,
         root: NodeId,
-        recover: &mut impl FnMut(SyntaxElement<'g, 's>) -> bool,
+        recover: &mut impl FnMut(SyntaxElement<'g, 's>) -> Option<SyntaxKind<'g>>,
         emit: &mut impl FnMut(SyntaxEvent<'g, 's>),
     ) -> usize {
         let mut link = ChildLink {
@@ -131,8 +131,8 @@ impl<'g, 's> ParseContext<'_, 'g, 's> {
                 binding_name: link.binding,
             };
             self.trivia_between(cursor, span.start, |t| emit(SyntaxEvent::Token(t)));
-            let damaged = element.kind.name().is_some() && recover(element);
-            if !damaged && matches!(element.kind, SyntaxKind::Rule { .. }) {
+            let recovery = element.kind.name().and_then(|_| recover(element));
+            if recovery.is_none() && matches!(element.kind, SyntaxKind::Rule { .. }) {
                 emit(SyntaxEvent::Start(element));
                 cursor = span.start;
                 self.arena.ancestors.push(Ancestor {
@@ -140,13 +140,9 @@ impl<'g, 's> ParseContext<'_, 'g, 's> {
                     end: span.end,
                 });
             } else {
-                let token = if damaged {
-                    SyntaxElement {
-                        kind: SyntaxKind::RecoveryError,
-                        ..element
-                    }
-                } else {
-                    element
+                let token = SyntaxElement {
+                    kind: recovery.unwrap_or(element.kind),
+                    ..element
                 };
                 emit(SyntaxEvent::Token(token));
                 cursor = span.end;

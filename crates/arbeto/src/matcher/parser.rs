@@ -107,7 +107,8 @@ impl<'a, 'g> Parser<'a, 'g> {
     /// Parse a top-level `item*` or `item+`, resuming at the next consuming
     /// item after a failure. The named root spans the whole input. Each
     /// skipped run becomes a single error leaf and produces one diagnostic
-    /// where matching stopped. A required first item is checked even at EOF.
+    /// where matching stopped. A missing first item at EOF produces one
+    /// zero-width [`crate::SyntaxKind::Missing`] leaf.
     ///
     /// Other root shapes, including tokens, unapplied parameterized rules
     /// and whole-text exclusions, use [`Self::inspect`].
@@ -152,7 +153,9 @@ impl<'a, 'g> Parser<'a, 'g> {
 
     /// Parse with a grammar that explicitly marks fallback rules with
     /// `@recover=target`. Each winning fallback becomes one error leaf with
-    /// its exact spelling and origin. Nested failures in that leaf are hidden.
+    /// its exact spelling and origin. An empty fallback produces a zero-width
+    /// [`crate::SyntaxKind::Missing`] naming `target`. Nested failures in an
+    /// error leaf are hidden.
     ///
     /// Diagnostics for the target rule precede any final region error.
     /// Unmarked rules behave as in [`Self::inspect`]. Use a separate

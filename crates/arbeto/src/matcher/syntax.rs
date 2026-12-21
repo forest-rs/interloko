@@ -319,17 +319,16 @@ pub(super) fn parse<'g, 's>(
     let mut builder = Builder::new(context, root);
     let mut errors = Vec::new();
     let recover = |element: SyntaxElement<'g, 's>| {
-        let (Some(grammar), Some(origin)) = (editing, element.origin) else {
-            return false;
-        };
-        let Some(target) = grammar
-            .declaration(origin.declaration)
-            .and_then(|rule| rule.annotation_value("recover"))
-        else {
-            return false;
-        };
-        errors.push(grammar.diagnose(target, element.text, 0, element.span.start));
-        true
+        let grammar = editing?;
+        let rule = grammar
+            .declaration(element.origin?.declaration)?
+            .annotation_value("recover")?;
+        errors.push(grammar.diagnose(rule, element.text, 0, element.span.start));
+        Some(if element.text.is_empty() {
+            SyntaxKind::Missing { rule }
+        } else {
+            SyntaxKind::RecoveryError
+        })
     };
     events::emit_region(context, root, error.as_ref(), recover, |event| {
         builder.push(event)
@@ -349,17 +348,14 @@ pub(super) fn repetition<'g, 's>(
     };
     let root = Some(matched.root);
     let mut builder = Builder::new(context, root);
-    let overlay = if matched.errors.is_empty() {
-        None
-    } else {
-        layer().and_then(|source| {
-            let mut editing = base.clone();
-            editing.push_layer(source).ok()?;
-            Some(editing)
-        })
-    };
-    let Some(editing) = overlay else {
-        events::emit_region(context, root, None, |_| false, |event| builder.push(event));
+    let overlay = matched.retry_item.and_then(|item| {
+        let source = layer()?;
+        let mut editing = base.clone();
+        editing.push_layer(source).ok()?;
+        Some((editing, item))
+    });
+    let Some((editing, item)) = overlay else {
+        events::emit_region(context, root, None, |_| None, |event| builder.push(event));
         return builder.finish(context, matched.errors);
     };
     let mut parser = editing.parser();
@@ -370,14 +366,13 @@ pub(super) fn repetition<'g, 's>(
         context,
         root,
         None,
-        |_| false,
+        |_| None,
         |event| {
             if let SyntaxEvent::Token(skipped) = event
                 && skipped.kind == SyntaxKind::RecoveryError
             {
                 let original = failures.next().expect("one diagnostic per skipped run");
-                let repair =
-                    parser.parse_recovering(matched.item, skipped.text, skipped.span.start);
+                let repair = parser.parse_recovering(item, skipped.text, skipped.span.start);
                 work.include_work(repair.metrics);
                 if builder.append_repair(base, repair, &mut errors) {
                     return;
@@ -387,8 +382,7 @@ pub(super) fn repetition<'g, 's>(
             builder.push(event);
         },
     );
-    // A required first item at EOF has no skipped bytes.
-    errors.extend(failures);
+    debug_assert!(failures.next().is_none());
     context.metrics.include_work(work);
     builder.finish(context, errors)
 }
@@ -463,7 +457,7 @@ impl<'g> Builder<'g> {
             || repair
                 .root()
                 .children()
-                .any(|child| child.element().kind == SyntaxKind::RecoveryError)
+                .any(|child| child.element().kind.role() == crate::SyntaxRole::RecoveryError)
         {
             return false;
         }
@@ -656,6 +650,50 @@ mod origins {
         assert_eq!(
             parser.parse_repetition("item", "1 ?", 5),
             parser.inspect("item", "1 ?", 5)
+        );
+    }
+
+    #[test]
+    fn empty_fallback_preserves_binding_and_never_masks_the_next_token() {
+        let g = Grammar::compile(
+            "rule pair = `(` [x] close:(right | missing) `;`
+             rule right = `)`
+             rule missing @recover=right = &`;`",
+        )
+        .unwrap();
+        let mut parser = g.parser();
+        let input = "(x;";
+        let tree = parser.parse_recovering("pair", input, 13);
+        assert_eq!(tree.errors.len(), 1);
+        assert_eq!(tree.errors[0].span, crate::Span::new(15, 15));
+        for offset in [13, 77] {
+            let region = tree.root_at(offset).unwrap();
+            let hole = region
+                .find_rule("pair")
+                .unwrap()
+                .child_by_binding("close")
+                .unwrap();
+            assert_eq!(hole.element().kind, SyntaxKind::Missing { rule: "right" });
+            assert!(hole.element().origin.is_some());
+            assert_eq!(hole.span(), crate::Span::new(offset + 2, offset + 2));
+            assert!(hole.action(&g).is_none());
+            assert_eq!(
+                region.path_to_offset(offset + 2).last().unwrap().text(),
+                ";"
+            );
+            assert_eq!(
+                region
+                    .leaves()
+                    .map(|n| n.text())
+                    .collect::<alloc::string::String>(),
+                input
+            );
+        }
+        assert!(
+            parser
+                .parse_recovering("pair", "(x);", 13)
+                .errors
+                .is_empty()
         );
     }
 
