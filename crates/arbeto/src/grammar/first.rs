@@ -78,17 +78,24 @@ impl Grammar<'_> {
         cache[index] = Some(First::ANY);
         let (rule, owner) = self.resolve_slot(self.slots[index]);
         let first = First::of(&rule.expression, &mut |name| {
-            // Local or edited calls may have a different binding. Inside
-            // a raw rule, a callee can skip trivia before its first byte.
-            if rule.trivia == TriviaMode::Raw
-                || !rule.params.is_empty()
+            // Local or edited calls may have a different binding.
+            if !rule.params.is_empty()
                 || !owner.origins(rule.name).is_empty()
                 || owner.rule(name).is_none_or(|target| target.local)
             {
                 return First::ANY;
             }
-            self.rule_id(name)
-                .map_or(First::ANY, |slot| self.first(slot.0, cache, depth + 1))
+            // A raw caller can predict through a raw callee. A skipping
+            // callee could see a different byte after leading trivia.
+            let Some(id) = self.rule_id(name) else {
+                return First::ANY;
+            };
+            if rule.trivia == TriviaMode::Raw
+                && self.resolve_slot(self.slots[id.0]).0.trivia != TriviaMode::Raw
+            {
+                return First::ANY;
+            }
+            self.first(id.0, cache, depth + 1)
         });
         cache[index] = Some(first);
         first
