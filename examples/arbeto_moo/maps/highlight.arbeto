@@ -1,0 +1,5 @@
+// Both names are identifiers. Their bindings distinguish the two loop variables.
+loop#pair:value @variable.value
+loop#pair:key @variable.key
+
+entry:arrow @operator.map

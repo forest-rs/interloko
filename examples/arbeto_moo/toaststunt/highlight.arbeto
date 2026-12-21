@@ -1,0 +1,3 @@
+first @constant.index
+bit-op @operator.infix
+shift-op @operator.infix

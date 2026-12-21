@@ -1,6 +1,6 @@
 grammar maps extends lambdamoo
 rule atom += map
 rule map = `[` (entry (`,` entry)*)? `]`
-rule entry = expr `->` expr
-rule loop += kw-for name `,` name kw-in condition block kw-endfor #pair
+rule entry = expr arrow:`->` expr
+rule loop += kw-for value:name `,` key:name kw-in condition block kw-endfor #pair
 end

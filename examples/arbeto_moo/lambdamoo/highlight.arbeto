@@ -1,0 +1,38 @@
+// Only the comment alternative of trivia gets a scope.
+trivia#comment @comment
+identifier @identifier
+number @number
+string @string
+object @constant.object
+error @constant.error
+last @constant.index
+pass @function.builtin
+
+// The grammar distinguishes x - y from -y and x in y from for x in (...).
+equals @operator.assignment
+logical-op @operator.infix
+compare-op @operator.infix
+add-op @operator.infix
+mul-op @operator.infix
+exponent @operator.infix
+prefix @operator.prefix
+
+kw-if @keyword.control
+kw-else @keyword.control
+kw-elseif @keyword.control
+kw-endif @keyword.control
+kw-for @keyword.control
+kw-in @keyword.control
+kw-endfor @keyword.control
+kw-while @keyword.control
+kw-endwhile @keyword.control
+kw-fork @keyword.control
+kw-endfork @keyword.control
+kw-return @keyword.control
+kw-continue @keyword.control
+kw-break @keyword.control
+kw-try @keyword.control
+kw-except @keyword.control
+kw-any @keyword.control
+kw-finally @keyword.control
+kw-endtry @keyword.control

@@ -1,0 +1,3 @@
+kw-let @keyword.declaration
+kw-const @keyword.declaration
+kw-global @keyword.declaration

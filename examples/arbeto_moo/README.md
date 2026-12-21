@@ -127,6 +127,50 @@ The test checks field ranges through EOF, counted lists and all 1,727 program re
 It also checks node ordering, parent counts, span containment and the
 original source slice for every AST node.
 
+## Highlight a verb
+
+```sh
+printf 'return a[^] ^ -b;' | cargo run -q -p arbeto_moo -- --toaststunt --highlight -
+```
+
+```text
+0..6 keyword.control "return"
+7..8 identifier "a"
+9..10 constant.index "^"
+12..13 operator.infix "^"
+14..15 operator.prefix "-"
+15..16 identifier "b"
+```
+
+Each line gives the half-open UTF-8 byte range, scope and exact spelling
+with escapes. The two carets have different scopes because the grammar
+matched different tokens. Highlighting uses the event visitor and keeps a
+stack of enclosing rules to identify bound tokens. Highlight selectors
+apply to leaves, including comments and bound punctuation. Selecting an
+enclosing branch does not color its descendants.
+
+[Selectors](src/rules.rs) compile against the composed grammar before
+reading syntax. Each tool supplies its own vocabulary. Its files apply in
+grammar inheritance order. A later assignment replaces the role for just
+the selected branches or bindings.
+
+| Selector | Meaning |
+| --- | --- |
+| `prefix` | All effective alternatives, including the ToastStunt extension |
+| `trivia#comment` | Only the comment alternative |
+| `loop#pair:key` | The direct child bound to `key` in the paired loop |
+| `entry:arrow` | A bound literal, even without a rule of its own |
+| `lambdamoo.prefix` | The alternatives visible in the named ancestor |
+
+A binding takes precedence over the child's own role. A selector uses
+the winning declaration and branch even across `super` calls. Removing
+an explicitly selected branch makes its selector an error. Unlabeled
+`inline` wrappers that disappear are unavailable. A `collapse` wrapper
+can be selected only where it survives. These files never force the parser
+to retain a node. Compare the [base](lambdamoo/highlight.arbeto),
+[maps](maps/highlight.arbeto), [mooR](moor/highlight.arbeto) and
+[ToastStunt](toaststunt/highlight.arbeto) scopes.
+
 ## Dialect layers
 
 Select a verb dialect explicitly. Each example builds the same indexed AST.

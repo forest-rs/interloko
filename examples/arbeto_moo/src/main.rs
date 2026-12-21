@@ -2,6 +2,8 @@
 //! the input, while the entire AST is addressed by IDs in two flat tables.
 
 mod ast;
+mod highlight;
+mod rules;
 #[cfg(test)]
 mod tests;
 mod textdump;
@@ -12,9 +14,10 @@ use std::{env, fs, process::ExitCode};
 
 use arbeto::{Grammar, Parse, Parser, line_column_at_byte_offset, parse_grammar_source};
 use ast::{Ast, Kind, NodeId};
+use rules::Rules;
 
 const SAMPLE: &str = include_str!("../sample.moo");
-const USAGE: &str = "usage: arbeto_moo [--moor|--toaststunt] [--ast|--recover|--round-trip|--textdump|--catalog|--value] [file|-]";
+const USAGE: &str = "usage: arbeto_moo [--moor|--toaststunt] [--ast|--highlight|--recover|--round-trip|--textdump|--catalog|--value] [file|-]";
 
 #[cfg(test)]
 fn grammar() -> Grammar<'static> {
@@ -163,6 +166,32 @@ fn recover<'s>(mut g: Grammar<'static>, source: &'s str) -> Parse<'static, 's> {
     g.parser().parse_recovering("block", source, 0)
 }
 
+fn invalid_verb(grammar: &Grammar<'_>, source: &str, offset: usize) -> String {
+    // A verb is a repetition. A rejected statement can look like trailing
+    // input at its first byte. Replay failures to find the offending token.
+    let offset = offset.max(grammar.diagnose("verb", source, 0, 0).span.start);
+    let (line, column) = line_column_at_byte_offset(source, offset);
+    format!("{line}:{column}: invalid verb")
+}
+
+fn highlight_rules(grammar: &Grammar<'_>) -> Result<Rules<'static>, String> {
+    Rules::compile(
+        grammar,
+        "highlight",
+        &[
+            ("lambdamoo", include_str!("../lambdamoo/highlight.arbeto")),
+            ("maps", include_str!("../maps/highlight.arbeto")),
+            ("moor", include_str!("../moor/highlight.arbeto")),
+            ("toaststunt", include_str!("../toaststunt/highlight.arbeto")),
+        ],
+        |scope| {
+            scope.split('.').all(|part| {
+                !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            })
+        },
+    )
+}
+
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1).peekable();
     let tag = args.next_if(|a| matches!(a.as_str(), "--moor" | "--toaststunt"));
@@ -204,6 +233,11 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let grammar = dialect(tag.as_deref());
+    if mode.as_deref() == Some("--highlight") {
+        let rules = highlight_rules(&grammar)?;
+        print!("{}", highlight::highlight(&grammar, &rules, &source)?);
+        return Ok(());
+    }
     if mode.as_deref() == Some("--recover") {
         let report = recover(grammar, &source);
         let root = report.root();
