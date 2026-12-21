@@ -1,6 +1,6 @@
 //! Emit only the winning derivation. The consumer owns the output format.
 
-use super::{ChildLink, MemoKey, NodeId, ParseContext, RuleMatch, match_region};
+use super::{ChildLink, Hit, MemoKey, NodeId, ParseContext, RuleMatch, match_region};
 use crate::{AlternativeId, ParseError, ParseMetrics, Span, SyntaxKind, TriviaPolicy};
 
 /// Where to resume after emitting a child. A long left-associative chain
@@ -211,7 +211,7 @@ impl<'g, 's> ParseContext<'_, '_, 'g, 's> {
                         id: target.id,
                         in_trivia: true,
                     };
-                    let Some((_, &RuleMatch::Matched(id))) =
+                    let Some((_, &RuleMatch::Matched(Hit::Node(id)))) =
                         self.memo
                             .rules
                             .get(pos, &key, &mut self.metrics.memo_probes)
