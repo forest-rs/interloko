@@ -50,6 +50,7 @@ pub(super) fn visit<'g, 's>(
     root_rule: &'g str,
     emit: impl FnMut(SyntaxEvent<'g, 's>),
 ) -> Result<ParseMetrics, ParseError<'g>> {
+    context.enable_retirement();
     let (root, error) = match_region(context, root_rule);
     if let Some(error) = error {
         return Err(error);
@@ -225,6 +226,39 @@ impl<'g, 's> ParseContext<'_, '_, 'g, 's> {
         }
     }
 
+    fn trivia_node(&mut self, pos: usize, name: &'g str) -> NodeId {
+        // The output walk is monotonic. Discard trivia from abandoned
+        // alternatives or inside opaque tokens as we pass it.
+        if pos < self.memo.base {
+            loop {
+                let id = self.arena.trivia.pop_front().expect("retired trivia");
+                if self.arena.nodes[id].start >= pos {
+                    debug_assert_eq!(self.arena.nodes[id].start, pos);
+                    break id;
+                }
+            }
+        } else {
+            // The skip loop already memoized each positive step in
+            // trivia mode. Read the winning label without re-parsing.
+            let target = self
+                .root_lookup
+                .resolve_rule(name)
+                .expect("matched trivia rule");
+            let key = MemoKey {
+                id: target.id,
+                in_trivia: true,
+            };
+            let Some((_, &RuleMatch::Matched(Hit::Node(id)))) =
+                self.memo
+                    .rules
+                    .get(pos - self.memo.base, &key, &mut self.metrics.memo_probes)
+            else {
+                unreachable!("matched trivia")
+            };
+            id
+        }
+    }
+
     pub(super) fn trivia_between(
         &mut self,
         start: usize,
@@ -241,23 +275,7 @@ impl<'g, 's> ParseContext<'_, '_, 'g, 's> {
                     (pos + len, None, Some(label), None)
                 }
                 TriviaPolicy::Rule(name) => {
-                    // The skip loop already memoized each positive step in
-                    // trivia mode. Read the winning label without re-parsing.
-                    let target = self
-                        .root_lookup
-                        .resolve_rule(name)
-                        .expect("matched trivia rule");
-                    let key = MemoKey {
-                        id: target.id,
-                        in_trivia: true,
-                    };
-                    let Some((_, &RuleMatch::Matched(Hit::Node(id)))) = self.memo.rules.get(
-                        pos - self.memo.base,
-                        &key,
-                        &mut self.metrics.memo_probes,
-                    ) else {
-                        unreachable!("matched trivia")
-                    };
+                    let id = self.trivia_node(pos, name);
                     let node = &self.arena.nodes[id];
                     let Decision::Token(id, label) = node.decision else {
                         unreachable!("custom trivia matches as a token");

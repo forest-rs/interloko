@@ -9,6 +9,7 @@ mod growth;
 mod parser;
 mod reads;
 mod reduce;
+mod retire;
 mod syntax;
 pub use events::{SyntaxElement, SyntaxEvent};
 pub use parser::{Parser, RecoveryReport};
@@ -18,6 +19,7 @@ use syntax::reuse::Edit;
 pub(crate) use syntax::reuse::{Index as SubtreeIndex, Scratch as SubtreeWork};
 pub use syntax::{Parse, SyntaxNode, SyntaxTree};
 
+use alloc::collections::VecDeque;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::num::NonZeroU32;
@@ -124,6 +126,8 @@ struct MatchArena<'g> {
     /// Ancestors of the current element during lossless output. Reused
     /// across regions, including after a visitor unwinds.
     ancestors: Vec<events::Ancestor>,
+    // Named trivia already matched in a retired part of the input.
+    trivia: VecDeque<NodeId>,
 }
 
 impl<'g> MatchArena<'g> {
@@ -134,6 +138,7 @@ impl<'g> MatchArena<'g> {
             links: Vec::new(),
             pending: Vec::new(),
             ancestors: Vec::new(),
+            trivia: VecDeque::new(),
         }
     }
 
@@ -142,6 +147,7 @@ impl<'g> MatchArena<'g> {
         self.links.clear();
         self.pending.clear();
         self.ancestors.clear();
+        self.trivia.clear();
         self.in_token = false;
     }
 
@@ -284,6 +290,10 @@ struct MemoTables<'g> {
 }
 
 impl MemoTables<'_> {
+    fn len(&self) -> usize {
+        self.rules.len() + self.applications.len()
+    }
+
     // One high-water mark per entry slot. On any retry or backwards
     // call, memoize this rule for the rest of the parse. Even a loop
     // repeatedly probing one suffix can bypass its table only once.
@@ -309,14 +319,11 @@ impl MemoTables<'_> {
             && self.trivia.len() <= consumed
     }
 
-    fn retire_before(&mut self, end: usize, root_slot: usize) {
+    fn retire_before(&mut self, end: usize) {
         debug_assert!(self.can_retire_before(end));
         debug_assert!(self.failures.is_empty());
         self.base = end;
-        // Only the root is still open. It completes by slot, so it needs
-        // no lookup chain. Earlier slots can only be leading trivia.
-        self.rules.entries.truncate(root_slot + 1);
-        self.rules.heads.clear();
+        self.rules.clear();
         self.applications.clear();
         self.trivia.clear();
     }
@@ -696,11 +703,7 @@ impl<'a, 'p, 'g, 's, O: Output<'g, 's>> ParseContext<'a, 'p, 'g, 's, O> {
 
     fn finish_metrics(&self) -> ParseMetrics {
         ParseMetrics {
-            memo_entries: self
-                .memo
-                .rules
-                .len()
-                .saturating_add(self.memo.applications.len()),
+            memo_entries: self.memo.len(),
             nodes_recorded: self
                 .metrics
                 .nodes_recorded
@@ -968,6 +971,7 @@ fn match_prefix<'g>(
         .is_some_and(|rule| matches!(rule.trivia, TriviaMode::Raw));
     context.collect_expected = false;
     let mut result = interpret_rule(context, lookup, root_rule, 0, RuleUse::Root);
+    context.output.retire_at = usize::MAX;
     // Region completion and diagnostic replay are outside the root call.
     context.reads = None;
     // Breaking a same-position recursion cycle can depend on the active
@@ -1147,9 +1151,18 @@ trait Output<'g, 's>: Sized {
     ) -> RuleResult<'g>;
 }
 
-#[derive(Default)]
 struct Tree<'g> {
+    retire_at: usize,
     batch: Option<alloc::boxed::Box<syntax::Batch<'g>>>,
+}
+
+impl Default for Tree<'_> {
+    fn default() -> Self {
+        Self {
+            retire_at: usize::MAX,
+            batch: None,
+        }
+    }
 }
 
 impl<'g, 's> Output<'g, 's> for Tree<'g> {
@@ -1163,6 +1176,9 @@ impl<'g, 's> Output<'g, 's> for Tree<'g> {
             && ctx.checkpoints.len() == 1
         {
             syntax::Batch::commit(ctx, root, end);
+        } else if ctx.memo.len() >= ctx.output.retire_at {
+            // The successful iteration moves its own checkpoint to end.
+            ctx.retire(end, ctx.checkpoints.len() - 1);
         }
     }
 
@@ -1456,7 +1472,14 @@ impl<'p, 'g> RuleFrame<'p, 'g> {
                 edit.record(node, position, examined, reused);
             }
         }
-        if self.slot == UNMEMOIZED {
+        if context.memo.len() >= context.output.retire_at
+            && let Ok(hit) = &result
+            && hit.end(context.arena) > self.start
+        {
+            context.retire(hit.end(context.arena), context.checkpoints.len());
+        }
+        // An enclosing rule can outlive its original memo slot.
+        if self.slot == UNMEMOIZED || self.start < context.memo.base {
             return result;
         }
         context.memo.rules.entries[self.slot].value = match &result {
@@ -2322,7 +2345,7 @@ fn finish_application<'g, 's, O: Output<'g, 's>>(
             Err(failure)
         }
     };
-    if !O::TREE {
+    if !O::TREE || position < context.memo.base {
         return result;
     }
     let memoized = match &result {
@@ -2515,6 +2538,7 @@ mod tests {
             assert!(storage.calls.is_empty());
             assert!(storage.bindings.is_empty());
             assert!(storage.choices.is_empty());
+            assert!(storage.arena.trivia.is_empty());
             assert!(storage.memo.frontier.is_empty());
             assert!(storage.memo.rules.entries.is_empty());
             assert!(storage.memo.applications.entries.is_empty());
