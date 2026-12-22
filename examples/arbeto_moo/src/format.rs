@@ -36,10 +36,12 @@ pub(super) fn format(
     let parsed = parser
         .parse("verb", source, 0)
         .map_err(|e| invalid_verb(grammar, source, e.span.start))?;
-    arbeto::format::render(&mut parser, "verb", &parsed, width, |root| {
+    match arbeto::format::render(&mut parser, "verb", &parsed, width, |root| {
         document(rules, root)
-    })
-    .map_err(|e| e.to_string())
+    }) {
+        Err(arbeto::format::Error::LayoutLimit { .. }) => Ok(source.to_owned()),
+        result => result.map_err(|e| e.to_string()),
+    }
 }
 
 // A flat parent needs the flat spelling of each nested call. A broken

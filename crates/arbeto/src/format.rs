@@ -33,7 +33,7 @@ mod edits;
 pub mod layout;
 
 use crate::{Parse, Parser, Span, SyntaxElement, SyntaxKind, SyntaxNode};
-use alloc::{borrow::ToOwned, string::String};
+use alloc::string::String;
 pub use edits::{Affinity, FormatEdits};
 
 /// Why a proposed formatting operation was rejected.
@@ -42,8 +42,15 @@ pub use edits::{Affinity, FormatEdits};
 pub enum Error {
     /// Formatting requires an intact syntax region.
     InvalidRegion,
+    /// Layout exceeded its work or nesting limit on either pass.
+    LayoutLimit {
+        /// Original source range that could not be checked.
+        span: Span,
+    },
     /// Formatting produced invalid syntax.
     InvalidOutput,
+    /// The formatted region would exceed the absolute byte coordinate range.
+    OffsetOverflow,
     /// Formatting changed the statement boundary.
     BoundaryChanged,
     /// Formatting changed the syntax.
@@ -62,7 +69,15 @@ impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::InvalidRegion => "formatting requires an intact syntax region",
+            Self::LayoutLimit { span } => {
+                return write!(
+                    f,
+                    "layout limit reached at bytes {}..{}",
+                    span.start, span.end
+                );
+            }
             Self::InvalidOutput => "formatting produced invalid syntax",
+            Self::OffsetOverflow => "formatted source offset overflow",
             Self::BoundaryChanged => "formatting changed the statement boundary",
             Self::SyntaxChanged => "formatting changed the syntax",
             Self::Unstable => "formatting did not stabilize",
@@ -76,7 +91,8 @@ impl core::fmt::Display for Error {
 impl core::error::Error for Error {}
 
 /// Render a complete parse. Reject edits that change syntax or fail to stabilize.
-/// Preserve the input when the first layout exceeds its work budget.
+/// [`Error::LayoutLimit`] identifies an unchecked region. A best-effort
+/// formatter can keep that region verbatim. A check should report it.
 pub fn render<'g>(
     parser: &mut Parser<'_, 'g>,
     rule: &'g str,
@@ -104,12 +120,17 @@ fn checked<'g>(
 ) -> Result<String, Error> {
     let source = before.text();
     let (docs, root) = build(before);
-    let Some(candidate) = docs.render(root, width) else {
-        // Preserve the whole item if the layout budget is exhausted.
-        return Ok(source.to_owned());
+    let limit = Error::LayoutLimit {
+        span: before.span(),
     };
+    let candidate = docs.render(root, width).ok_or(limit)?;
     drop(docs);
     if candidate != source {
+        before
+            .span()
+            .start
+            .checked_add(candidate.len())
+            .ok_or(Error::OffsetOverflow)?;
         let reparsed = parser
             .parse(rule, &candidate, before.span().start)
             .map_err(|_| Error::InvalidOutput)?;
@@ -127,7 +148,7 @@ fn checked<'g>(
             return Err(Error::SyntaxChanged);
         }
         let (docs, root) = build(after);
-        if docs.render(root, width).as_deref() != Some(&candidate) {
+        if docs.render(root, width).ok_or(limit)? != candidate {
             return Err(Error::Unstable);
         }
         changed(after);

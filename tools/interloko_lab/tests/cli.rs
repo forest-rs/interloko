@@ -2008,3 +2008,16 @@ fn highlight_honors_the_header_and_offers_color_or_byte_ranges() {
             .contains("\x1b[1;35mmatch\x1b[0m")
     );
 }
+
+#[test]
+fn check_never_reports_unchecked_source_as_clean() {
+    let source = format!("define function main() f({}a) end;", "a,".repeat(5_000));
+    let check = source_command(&["format", "--check"], &source);
+    assert_eq!(check.status.code(), Some(1));
+    assert!(check.stdout.is_empty());
+    let message = String::from_utf8(check.stderr).unwrap();
+    assert!(
+        message.contains("layout limit reached at bytes 0.."),
+        "{message}"
+    );
+}
