@@ -1,0 +1,24 @@
+// Distinguish named declarations, references and sends.
+type-definition-name @type.declaration
+value-definition-name @value.declaration
+type-name @type
+let-name @variable.declaration
+parameter-name @parameter
+keyword-parameter-name @parameter
+slot-name @property.declaration
+member-name @property
+call-name @function.call
+name-expression @variable
+name @identifier
+
+number-literal @number
+string-text @string
+symbol-literal @symbol
+keyword-symbol @symbol
+bool-literal @boolean
+character-literal @character
+argument-keyword @argument.label
+add-op @operator
+mul-op @operator
+logical-op @operator
+comparison-op @operator

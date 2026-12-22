@@ -8,6 +8,7 @@ description = "Milestone-0 Interloko compiler frontend prototype."
 
 [features]
 default = []
+tooling = ["arbeto/format"]
 std = ["dep:serde", "dep:toml"]
 
 [dependencies]

@@ -20,7 +20,7 @@ use super::{
 };
 
 const RECORDS_GRAMMAR_RESOURCE: &str = "grammars/records.arbeto";
-const RECORDS_GRAMMAR_SOURCE: &str = include_str!("../../grammars/records.arbeto");
+pub(super) const RECORDS_GRAMMAR_SOURCE: &str = include_str!("../../grammars/records.arbeto");
 
 pub(super) fn parse_region(body: &str, source_offset: usize) -> StagedRegionEmission {
     let grammar = parse_source_authored_grammar(RECORDS_GRAMMAR_SOURCE);

@@ -13,6 +13,8 @@ mod calculator;
 mod dialects;
 mod grammar;
 mod records;
+#[cfg(feature = "tooling")]
+pub mod tooling;
 
 use alloc::format;
 use alloc::string::{String, ToString};
