@@ -1,6 +1,8 @@
 //! Reduce fixed input formats without compiling a grammar at runtime.
 #![no_std]
 
+pub mod stl;
+
 /// One ASCII STL facet. The reducer must validate the numeric lexemes.
 pub mod facet {
     include!(concat!(env!("OUT_DIR"), "/facet.rs"));
@@ -26,7 +28,7 @@ pub mod facet {
 pub fn coordinates(
     text: &str,
     offset: usize,
-) -> Result<[f32; 12], arbeto::ReduceError<&'static str>> {
+) -> Result<[f32; 12], arbeto::ReduceError<stl::CoordinateError>> {
     let mut out = Coordinates::default();
     facet::reduce(text, offset, &mut out)?;
     Ok(out.values)
@@ -39,7 +41,7 @@ struct Coordinates {
 }
 
 impl arbeto::Reducer<'_, '_> for Coordinates {
-    type Error = &'static str;
+    type Error = stl::CoordinateError;
 
     fn mark(&self) -> usize {
         self.len
@@ -49,11 +51,20 @@ impl arbeto::Reducer<'_, '_> for Coordinates {
         self.len = mark;
     }
 
+    // Let generated callers discard callbacks for non-numeric rules.
+    #[inline]
     fn finish(&mut self, item: arbeto::Reduction<'_, '_>, _: usize) -> Result<(), Self::Error> {
         if item.rule == "number" {
-            let value = item.text.parse::<f32>().map_err(|_| "invalid coordinate")?;
+            let issue = |reason| stl::CoordinateError {
+                index: self.len,
+                reason,
+            };
+            let value = item
+                .text
+                .parse::<f32>()
+                .map_err(|_| issue("invalid coordinate"))?;
             if !value.is_finite() {
-                return Err("non-finite coordinate");
+                return Err(issue("non-finite coordinate"));
             }
             self.values[self.len] = value;
             self.len += 1;
@@ -177,7 +188,10 @@ mod tests {
                 super::coordinates(&edited, 20),
                 Err(ReduceError::Output {
                     span: Span::new(start, start + value.len()),
-                    error
+                    error: super::stl::CoordinateError {
+                        index: 2,
+                        reason: error
+                    }
                 })
             );
         }
