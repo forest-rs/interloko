@@ -2580,6 +2580,16 @@ fn reduction_budget(len: usize) -> usize {
 }
 
 fn skip_default_trivia(source: &str, mut position: usize) -> usize {
+    // Reducers only need the end, so avoid building a trivia piece and
+    // probing again after every ASCII separator. Keep the same handling
+    // of comments and Unicode whitespace as lossless parsing.
+    let bytes = source.as_bytes();
+    while matches!(bytes.get(position), Some(b' ' | b'\t'..=b'\r')) {
+        position += 1;
+    }
+    if !matches!(bytes.get(position), Some(b'/' | 0x80..)) {
+        return position;
+    }
     while let Some((len, _)) = default_trivia_piece(&source[position..]) {
         position += len;
     }
@@ -2650,6 +2660,25 @@ mod tests {
         assert_eq!((&text[space..space + comment], label), ("// λ", "comment"));
         assert_eq!(&text[skip_default_trivia(text, 0)..], "/word");
         assert_eq!(default_trivia_piece("λ"), None);
+    }
+
+    #[test]
+    fn skipping_trivia_agrees_with_reading_each_piece() {
+        let parts = [
+            "", " ", "\t\n\r", "\x0b\x0c", "/", "//λ\r\n", "\u{a0}", "β", "a",
+        ];
+        for a in parts {
+            for b in parts {
+                for c in parts {
+                    let text = alloc::format!("!{a}{b}{c}");
+                    let mut end = 1;
+                    while let Some((len, _)) = default_trivia_piece(&text[end..]) {
+                        end += len;
+                    }
+                    assert_eq!(skip_default_trivia(&text, 1), end, "{text:?}");
+                }
+            }
+        }
     }
 
     #[test]
