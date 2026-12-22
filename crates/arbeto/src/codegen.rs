@@ -357,8 +357,8 @@ impl Body {
     fn class(&mut self, class: &crate::class::Class, run: bool, required: bool) {
         let view = class.view();
         self.line(format_args!(
-            "s.class({}u128, &{:?}, {}, {run}, {required})?;",
-            view.ascii, view.unicode, view.negated
+            "s.class::<{}, {}>(&{:?}, {run}, {required})?;",
+            view.ascii, view.negated, view.unicode
         ));
     }
 }

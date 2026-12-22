@@ -113,23 +113,39 @@ impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
     }
 
     #[inline]
-    pub fn class(
+    pub fn class<const ASCII: u128, const NEGATED: bool>(
         &mut self,
-        ascii: u128,
         unicode: &[(char, char)],
-        negated: bool,
         run: bool,
         required: bool,
     ) -> Step<R::Error> {
         self.charge(1)?;
         let class = ClassRef {
-            ascii,
+            ascii: ASCII,
             unicode,
-            negated,
+            negated: NEGATED,
         };
         let len = if run {
             let window = scan_window(self.source, self.pos, self.remaining, 1);
-            class.prefix_len(&window[self.pos..])
+            let rest = &window[self.pos..];
+            if unicode.is_empty() {
+                // Every byte of a non-ASCII scalar gets the same answer, so
+                // even a negated class can never split a UTF-8 character.
+                let table = &const {
+                    let mut table = [NEGATED; 256];
+                    let mut i = 0;
+                    while i < 128 {
+                        table[i] = ASCII & (1 << i) != 0;
+                        i += 1;
+                    }
+                    table
+                };
+                rest.bytes()
+                    .take_while(|&byte| table[byte as usize])
+                    .count()
+            } else {
+                class.prefix_len(rest)
+            }
         } else {
             self.source[self.pos..]
                 .chars()
@@ -240,5 +256,37 @@ impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
         self.out
             .finish(matched, mark.output)
             .map_err(|error| ReduceError::Output { span, error })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_runs_match_the_interpreted_class_at_every_utf8_boundary() {
+        fn check<const MASK: u128, const NEGATED: bool>(text: &str) {
+            let class = ClassRef {
+                ascii: MASK,
+                unicode: &[],
+                negated: NEGATED,
+            };
+            for (start, _) in text.char_indices() {
+                let rest = &text[start..];
+                let expected = class.prefix_len(rest);
+                let mut cursor = rest;
+                let result = State::run::<true>(&mut cursor, start, &mut (), None, false, |s| {
+                    s.class::<MASK, NEGATED>(&[], true, true)
+                });
+                assert_eq!(result.is_ok(), expected > 0);
+                assert_eq!(cursor, &rest[expected..]);
+            }
+        }
+
+        const MASK: u128 = (1 << b' ') | (1 << b'z') | (1 << 127);
+        let mut text: alloc::string::String = (0..=127u8).map(char::from).collect();
+        text.push_str("ß🦀z  zλ");
+        check::<MASK, false>(&text);
+        check::<{ !MASK }, true>(&text);
     }
 }
