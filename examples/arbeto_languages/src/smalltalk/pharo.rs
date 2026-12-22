@@ -3,6 +3,7 @@
 use std::process::Command;
 
 use arbeto::{Span, SyntaxRole};
+use arbeto_example_tools::{Affinity, FormatEdits};
 
 use super::{GRAMMAR, Method};
 
@@ -56,6 +57,9 @@ fn pharo_methods_keep_file_coordinates() {
     ] {
         let file = fetch(package, class);
         let mut count = 0;
+        let mut batches = widths.map(|_| FormatEdits::new(&file));
+        let mut selectors = Vec::new();
+        let mut signatures = Vec::new();
         let spans = method_spans(&file, class);
         check_edit(&editing, &file, class, &spans);
         for Span { start, end } in spans {
@@ -168,27 +172,49 @@ fn pharo_methods_keep_file_coordinates() {
             .unwrap();
             assert_eq!(highlighted, expected_parts, "{class} >> {header}");
             assert!(actions.next().is_none());
-            for (width, changed) in &mut widths {
-                let text = arbeto_example_tools::format_checked(
-                    &mut parser,
-                    "in-file",
-                    &method.syntax,
-                    *width,
-                    |root| super::format::document(&layouts, root),
-                )
-                .unwrap_or_else(|e| panic!("{class} >> {header} at width {width}: {e}"));
-                if text != input {
-                    *changed += 1;
-                    let syntax = parser.parse("in-file", &text, start).unwrap();
-                    let after = Method::lower(&grammar, syntax).unwrap();
-                    assert_eq!(
-                        messages_in(&method),
-                        messages_in(&after),
-                        "{class} >> {header}"
-                    );
-                }
+            selectors.extend(expected_parts.into_iter().map(|(span, _)| span));
+            signatures.push(messages_in(&method));
+            for ((width, changed), edits) in widths.iter_mut().zip(&mut batches) {
+                let before = edits.edits().len();
+                edits
+                    .format(&mut parser, "in-file", &method.syntax, *width, |root| {
+                        super::format::document(&layouts, root)
+                    })
+                    .unwrap_or_else(|e| panic!("{class} >> {header} at width {width}: {e}"));
+                *changed += usize::from(edits.edits().len() > before);
             }
             count += 1;
+        }
+        // Apply every method's edits together. Offsets of later methods
+        // include all the preceding insertions and deletions in this file.
+        for edits in batches {
+            let formatted = edits.apply();
+            let mut mapped = selectors.iter().map(|part| {
+                Span::new(
+                    edits.map_cursor(part.start, Affinity::After).unwrap(),
+                    edits.map_cursor(part.end, Affinity::Before).unwrap(),
+                )
+            });
+            let spans = method_spans(&formatted, class);
+            assert_eq!(spans.len(), signatures.len(), "{class}");
+            for (span, signature) in spans.into_iter().zip(&signatures) {
+                let text = &formatted[span.start..span.end];
+                let tree = parser.parse("in-file", text, span.start).unwrap();
+                let method = Method::lower(&grammar, tree).unwrap();
+                assert_eq!(
+                    &messages_in(&method),
+                    signature,
+                    "{class} at {}",
+                    span.start
+                );
+                let mut parts = Vec::new();
+                method.visit_messages(|msg| parts.extend_from_slice(&msg.selector));
+                parts.sort_by_key(|s| s.start);
+                for part in parts {
+                    assert_eq!(mapped.next(), Some(part), "{class}");
+                }
+            }
+            assert!(mapped.next().is_none());
         }
         assert_eq!(count, expected, "{class}");
         println!("{class}: {count} methods");

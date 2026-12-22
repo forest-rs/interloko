@@ -108,7 +108,9 @@ in place. The test checks selectors against the headers, checks borrowed
 and owned spans against the original files, and compares the AST's
 messages and arguments with the matched actions. It checks all 6,275 highlighted
 selector parts against the AST in file coordinates. It also formats at widths
-40 and 80 and compares selectors and argument counts after each change.
+40 and 80. The test applies all [whitespace edits](../arbeto_tools/src/edits.rs)
+for each class file together, then reparses it and compares selectors,
+argument counts and the mapped byte range of each selector part.
 It does not run Pharo.
 
 ```sh

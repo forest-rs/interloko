@@ -1,12 +1,14 @@
 //! Shared machinery for the Arbeto command-line examples.
 //! The language supplies the grammar, role files and legal layouts.
 
+mod edits;
 pub mod layout;
 mod rules;
 
 use arbeto::{
     Grammar, Parse, ParseError, Parser, Span, SyntaxElement, SyntaxEvent, SyntaxKind, SyntaxNode,
 };
+pub use edits::{Affinity, FormatEdits};
 pub use rules::Rules;
 use std::fmt::Write;
 
@@ -76,6 +78,20 @@ pub fn format_checked<'g>(
     width: usize,
     build: impl for<'a, 's> Fn(SyntaxNode<'a, 'g, 's>) -> (layout::Docs<'s>, layout::Doc),
 ) -> Result<String, String> {
+    checked(parser, rule, parsed, width, build, |_| {})
+}
+
+fn checked<'g>(
+    parser: &mut Parser<'_, 'g>,
+    rule: &'g str,
+    parsed: &Parse<'g, '_>,
+    width: usize,
+    build: impl for<'a, 's> Fn(SyntaxNode<'a, 'g, 's>) -> (layout::Docs<'s>, layout::Doc),
+    changed: impl FnOnce(&Parse<'g, '_>),
+) -> Result<String, String> {
+    if !parsed.errors.is_empty() {
+        return Err("formatting requires an intact syntax region".into());
+    }
     let source = parsed.root().text();
     let (docs, root) = build(parsed.root());
     let Some(candidate) = docs.render(root, width) else {
@@ -94,6 +110,7 @@ pub fn format_checked<'g>(
         if docs.render(root, width).as_deref() != Some(&candidate) {
             return Err("formatting did not stabilize".into());
         }
+        changed(&reparsed);
     }
     Ok(candidate)
 }
