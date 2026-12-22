@@ -209,6 +209,47 @@ mod tests {
     }
 
     #[test]
+    fn formatting_cannot_wrap_a_valid_input_span() {
+        let grammar = grammar();
+        let mut parser = grammar.parser();
+        let parsed = parser.parse("item", "ab", usize::MAX - 2).unwrap();
+        assert_eq!(parsed.root().span().end, usize::MAX);
+        let result = crate::format::render(&mut parser, "item", &parsed, 80, |_| output("a b"));
+        assert_eq!(result, Err(Error::OffsetOverflow));
+    }
+
+    #[test]
+    fn a_layout_limit_on_either_pass_leaves_the_batch_unchanged() {
+        let grammar = grammar();
+        let mut parser = grammar.parser();
+        let source = "   ab";
+        let parsed = parser.parse("item", "ab", 3).unwrap();
+        let mut edits = FormatEdits::new(source);
+        for limit_on in ["ab", "a b"] {
+            let error = edits
+                .format(&mut parser, "item", &parsed, 80, |root| {
+                    if root.text() == limit_on {
+                        let (mut docs, mut doc) = output("ab");
+                        for _ in 0..1024 {
+                            doc = docs.nest(1, doc);
+                        }
+                        (docs, doc)
+                    } else {
+                        output("a b")
+                    }
+                })
+                .unwrap_err();
+            assert_eq!(
+                error,
+                Error::LayoutLimit {
+                    span: Span::new(3, 5)
+                }
+            );
+            assert_eq!(edits.apply(), source);
+        }
+    }
+
+    #[test]
     fn cursors_keep_their_side_of_insertions_and_replacements() {
         let grammar = grammar();
         let mut parser = grammar.parser();

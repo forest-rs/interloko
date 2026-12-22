@@ -78,9 +78,10 @@ impl<'a, 's> StatementIndex<'a, 's> {
         };
         let mut edits = FormatEdits::new(self.source);
         for &item in nodes {
-            edits
-                .format_node(parser, item, width, |root| document(rules, root, self.crlf))
-                .map_err(|e| e.to_string())?;
+            match edits.format_node(parser, item, width, |root| document(rules, root, self.crlf)) {
+                Ok(()) | Err(arbeto::format::Error::LayoutLimit { .. }) => {}
+                Err(error) => return Err(error.to_string()),
+            }
         }
         Ok(edits)
     }
