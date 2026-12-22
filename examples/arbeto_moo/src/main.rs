@@ -2,7 +2,9 @@
 //! the input, while the entire AST is addressed by IDs in two flat tables.
 
 mod ast;
+mod format;
 mod highlight;
+mod layout;
 mod rules;
 #[cfg(test)]
 mod tests;
@@ -17,7 +19,7 @@ use ast::{Ast, Kind, NodeId};
 use rules::Rules;
 
 const SAMPLE: &str = include_str!("../sample.moo");
-const USAGE: &str = "usage: arbeto_moo [--moor|--toaststunt] [--ast|--highlight|--recover|--round-trip|--textdump|--catalog|--value] [file|-]";
+const USAGE: &str = "usage: arbeto_moo [--moor|--toaststunt] [--ast|--format [--width N]|--highlight|--recover|--round-trip|--textdump|--catalog|--value] [file|-]";
 
 #[cfg(test)]
 fn grammar() -> Grammar<'static> {
@@ -196,6 +198,14 @@ fn run() -> Result<(), String> {
     let mut args = env::args().skip(1).peekable();
     let tag = args.next_if(|a| matches!(a.as_str(), "--moor" | "--toaststunt"));
     let mode = args.next_if(|arg| arg.starts_with("--"));
+    let width = if mode.as_deref() == Some("--format") && args.next_if_eq("--width").is_some() {
+        args.next()
+            .and_then(|n| n.parse().ok())
+            .filter(|&n| n > 0)
+            .ok_or("expected a positive width")?
+    } else {
+        80
+    };
     let path = args.next();
     if args.next().is_some()
         || (tag.is_some()
@@ -233,6 +243,11 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let grammar = dialect(tag.as_deref());
+    if mode.as_deref() == Some("--format") {
+        let rules = format::rules(&grammar)?;
+        print!("{}", format::format(&grammar, &rules, &source, width)?);
+        return Ok(());
+    }
     if mode.as_deref() == Some("--highlight") {
         let rules = highlight_rules(&grammar)?;
         print!("{}", highlight::highlight(&grammar, &rules, &source)?);

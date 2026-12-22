@@ -1,0 +1,10 @@
+// Unary minus and the in keyword of a for loop have their own syntax.
+equals @infix
+compare-op @infix
+logical-op @infix
+add-op @infix
+mul-op @infix
+exponent @infix
+
+parens @delimited
+list @delimited
