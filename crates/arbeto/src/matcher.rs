@@ -827,15 +827,18 @@ struct Repetition<'g> {
     errors: Vec<ParseError<'g>>,
 }
 
-// Keep the winning items in the same arena as ordinary rule matches.
-fn match_repetition<'g>(
-    context: &mut ParseContext<'_, '_, 'g, '_>,
-    root_rule: &'g str,
-    recovery: &mut RecoveryReport<'g>,
-) -> Option<Repetition<'g>> {
-    let entry = context.root_lookup;
-    let source = context.source;
-    let source_offset = context.source_offset;
+// Resolve a top-level repetition once, using the same dispatch rules
+// for strict diagnostics, recovery and dialect overrides.
+struct RepeatedItem<'a, 'g> {
+    target: ResolvedRule<'a, 'g>,
+    lookup: &'a Grammar<'g>,
+    item: &'g str,
+    required: bool,
+    raw: bool,
+    alternative_name: Option<&'g str>,
+}
+
+fn repeated_item<'a, 'g>(entry: &'a Grammar<'g>, root_rule: &str) -> Option<RepeatedItem<'a, 'g>> {
     let target = entry.resolve_rule(root_rule)?;
     let rule = target.rule;
     let lookup = target.owner;
@@ -860,6 +863,33 @@ fn match_repetition<'g>(
     // supplies the trivia policy for the whole parse.
     let raw = matches!(rule.trivia, TriviaMode::Raw);
     let lookup = lookup.dispatch(entry, item);
+    Some(RepeatedItem {
+        target,
+        lookup,
+        item,
+        required,
+        raw,
+        alternative_name,
+    })
+}
+
+// Keep the winning items in the same arena as ordinary rule matches.
+fn match_repetition<'g>(
+    context: &mut ParseContext<'_, '_, 'g, '_>,
+    root_rule: &'g str,
+    recovery: &mut RecoveryReport<'g>,
+) -> Option<Repetition<'g>> {
+    let entry = context.root_lookup;
+    let source = context.source;
+    let source_offset = context.source_offset;
+    let RepeatedItem {
+        target,
+        lookup,
+        item,
+        required,
+        raw,
+        alternative_name,
+    } = repeated_item(entry, root_rule)?;
     let item_raw = lookup
         .rule(item)
         .is_some_and(|rule| matches!(rule.trivia, TriviaMode::Raw));
@@ -998,10 +1028,18 @@ fn match_prefix<'g>(
     Some((root, trailing))
 }
 
+// The failure may be deep inside an incomplete item. All bytes from
+// the start of the unmatched suffix still belong to the error leaf.
+#[derive(Debug)]
+struct RegionFailure<'g> {
+    suffix: usize,
+    error: ParseError<'g>,
+}
+
 fn match_region<'g>(
     context: &mut ParseContext<'_, '_, 'g, '_>,
     root_rule: &'g str,
-) -> (Option<NodeId>, Option<ParseError<'g>>) {
+) -> (Option<NodeId>, Option<RegionFailure<'g>>) {
     let Some((root, trailing)) = match_prefix(context, root_rule) else {
         context.edit = None;
         // Replay only a failed root. Count both passes but retain only
@@ -1011,13 +1049,36 @@ fn match_region<'g>(
         let error = interpret_rule(context, context.root_lookup, root_rule, 0, RuleUse::Root)
             .expect_err("diagnostics preserve matching")
             .into_error(context.source_offset);
-        return (None, Some(error));
+        return (
+            None,
+            Some(RegionFailure {
+                suffix: context.source_offset,
+                error,
+            }),
+        );
     };
     // The prefix already includes any permitted trailing trivia.
     let error = (trailing != context.source.len()).then(|| {
-        context
+        let suffix = context.source_offset + trailing;
+        // Probe just the next item. A successful prefix has already committed,
+        // so a failed alternative in a previous item cannot hide this error.
+        if let Some(next) = repeated_item(context.root_lookup, root_rule) {
+            let error = interpret_rule_error_with(
+                context.root_lookup,
+                next.lookup,
+                next.item,
+                context.source,
+                trailing,
+                context.source_offset,
+            );
+            if error.span.start > suffix {
+                return RegionFailure { suffix, error };
+            }
+        }
+        let error = context
             .expected_at_source(trailing, ExpectedFragment::EndOfRegion, true)
-            .into_error(context.source_offset)
+            .into_error(context.source_offset);
+        RegionFailure { suffix, error }
     });
     (Some(root), error)
 }

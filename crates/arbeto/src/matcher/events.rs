@@ -53,7 +53,7 @@ pub(super) fn visit<'g, 's>(
     context.enable_retirement();
     let (root, error) = match_region(context, root_rule);
     if let Some(error) = error {
-        return Err(error);
+        return Err(error.error);
     }
     emit_region(context, root, None, |_| None, emit);
     Ok(context.finish_metrics())
@@ -80,7 +80,7 @@ impl<'g, 's, F: FnMut(SyntaxEvent<'g, 's>)> Sink<'g, 's> for F {
 pub(super) fn emit_region<'g, 's>(
     context: &mut ParseContext<'_, '_, 'g, 's>,
     root: Option<NodeId>,
-    error: Option<&ParseError<'g>>,
+    error: Option<&super::RegionFailure<'g>>,
     mut recover: impl FnMut(SyntaxElement<'g, 's>) -> Option<SyntaxKind<'g>>,
     mut emit: impl Sink<'g, 's>,
 ) {
@@ -120,7 +120,7 @@ pub(super) fn end_region<'g, 's>(
     context: &mut ParseContext<'_, '_, 'g, 's>,
     matched: bool,
     cursor: usize,
-    error: Option<&ParseError<'g>>,
+    error: Option<&super::RegionFailure<'g>>,
     mut emit: impl Sink<'g, 's>,
 ) {
     let source = context.source;
@@ -130,7 +130,7 @@ pub(super) fn end_region<'g, 's>(
     // before the first mismatch belongs to the error leaf in that case.
     let suffix = match (matched, error) {
         (false, _) => start,
-        (_, Some(error)) => error.span.start,
+        (_, Some(error)) => error.suffix,
         _ => end,
     };
     context.trivia_between(cursor, suffix, |t| emit.event(SyntaxEvent::Token(t)));

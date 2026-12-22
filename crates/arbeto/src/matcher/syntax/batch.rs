@@ -147,7 +147,7 @@ impl<'g> Batch<'g> {
         mut self,
         ctx: &mut ParseContext<'_, '_, 'g, 's>,
         root: NodeId,
-        error: Option<ParseError<'g>>,
+        error: Option<crate::matcher::RegionFailure<'g>>,
     ) -> Parse<'g, 's> {
         let end = ctx.node_end(root);
         for i in ctx.arena.nodes[root].children.clone() {
@@ -159,7 +159,7 @@ impl<'g> Batch<'g> {
         events::end_region(ctx, true, self.cursor, error.as_ref(), |e| {
             self.builder.push(e)
         });
-        self.errors.extend(error);
+        self.errors.extend(error.map(|failure| failure.error));
         self.builder.finish(
             ctx,
             self.errors,
