@@ -2557,12 +2557,26 @@ fn skip_default_trivia(source: &str, mut position: usize) -> usize {
     position
 }
 
+#[inline]
 fn default_trivia_piece(source: &str) -> Option<(usize, &'static str)> {
-    if source.starts_with("//") {
-        let line = source.split_once('\n').map_or(source, |(line, _)| line);
-        return Some((line.trim_end_matches('\r').len(), "comment"));
+    // Most probes are already at the next token. Scan ASCII whitespace
+    // directly, including vertical tab, then let str handle Unicode.
+    let bytes = source.as_bytes();
+    let mut len = 0;
+    loop {
+        match bytes.get(len) {
+            Some(b' ' | b'\t'..=b'\r') => len += 1,
+            Some(0x80..) => {
+                len = source.len() - source[len..].trim_start().len();
+                break;
+            }
+            Some(b'/') if len == 0 && bytes.get(1) == Some(&b'/') => {
+                let line = source.split_once('\n').map_or(source, |(line, _)| line);
+                return Some((line.trim_end_matches('\r').len(), "comment"));
+            }
+            _ => break,
+        }
     }
-    let len = source.len() - source.trim_start().len();
     (len > 0).then_some((len, "whitespace"))
 }
 
@@ -2586,6 +2600,17 @@ fn literal_boundary_ok(source: &str, end: usize, literal: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_trivia_preserves_piece_boundaries() {
+        let text = " \t\x0b\u{a0} // λ\r\n/word";
+        let (space, label) = default_trivia_piece(text).unwrap();
+        assert_eq!((&text[..space], label), (" \t\x0b\u{a0} ", "whitespace"));
+        let (comment, label) = default_trivia_piece(&text[space..]).unwrap();
+        assert_eq!((&text[space..space + comment], label), ("// λ", "comment"));
+        assert_eq!(&text[skip_default_trivia(text, 0)..], "/word");
+        assert_eq!(default_trivia_piece("λ"), None);
+    }
 
     #[test]
     fn only_capacity_survives_between_regions() {
