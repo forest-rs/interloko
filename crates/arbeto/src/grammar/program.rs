@@ -107,6 +107,12 @@ pub(crate) enum Op<'g> {
     Choice,
     /// Save input and pending children for an operand.
     Try(Guard),
+    /// Fuse the checkpoint with the following call. Predict in the
+    /// runtime scope so inherited choices see the current overrides.
+    TryCall {
+        call: Call,
+        retry: usize,
+    },
     /// Try a single terminal or rule call followed by Repeat.
     Run(Guard),
     /// Accept a successful optional operand.
@@ -369,7 +375,11 @@ impl<'g> Program<'g> {
             exits.push(self.code.len());
             self.code.push(Op::Fail);
             if retry {
-                self.code[start] = Op::Try(Guard::Retry(self.code.len()));
+                let retry = self.code.len();
+                self.code[start] = match self.code[start + 1] {
+                    Op::Call(call) => Op::TryCall { call, retry },
+                    _ => Op::Try(Guard::Retry(retry)),
+                };
             }
         }
         let end = self.code.len();
@@ -773,6 +783,55 @@ mod tests {
         let root = parsed_tree.matched().unwrap();
         assert!(root.children().next().unwrap().is_rule("digit"));
         assert!(g.parser().parse("expr", "1+2", 0).is_ok());
+    }
+
+    #[test]
+    fn choice_predictions_follow_overrides_and_preserve_diagnostics_and_reads() {
+        let grammar = Grammar::compose(
+            source(
+                "grammar base
+                rule root raw = first `!` | second | other
+                rule first = [a]
+                rule second raw = [b]
+                rule other = [c]
+                end",
+            ),
+            [source(
+                "grammar dialect extends base
+                rule first := [d]
+                rule trivia raw = [_]+
+                end",
+            )],
+        )
+        .unwrap();
+        let mut ordinary = grammar.clone();
+        let mut guards = 0;
+        for op in &mut ordinary.parent.as_mut().unwrap().program.code {
+            if let Op::TryCall { retry, .. } = *op {
+                *op = Op::Try(Guard::Retry(retry));
+                guards += 1;
+            }
+        }
+        assert_eq!(guards, 2);
+        for src in ["_d!", "b", "_b", "_c", "_a!", "d?", "λ", ""] {
+            let check = |g: &Grammar<'static>| {
+                let mut p = g.parser();
+                let mut reads = Vec::new();
+                let tree = p.inspect_with_reads("root", src, 17, |r| reads.push(r));
+                let report = p.explain("root", src, 17);
+                let mut values = Vec::new();
+                let reduced = p
+                    .reduce(
+                        "root",
+                        src,
+                        17,
+                        &mut crate::CollectInto::new(&mut values, Some),
+                    )
+                    .map(|_| ());
+                (tree, reads, report, reduced, values)
+            };
+            assert_eq!(check(&grammar), check(&ordinary), "{src:?}");
+        }
     }
 
     #[test]

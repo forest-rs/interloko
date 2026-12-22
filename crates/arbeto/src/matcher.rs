@@ -1863,17 +1863,32 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                     ExpectedFragment::Rule(name),
                     self.raw,
                 )),
-                Op::Call(call) => {
+                Op::Call(call) | Op::TryCall { call, .. } => {
                     let (scope, index) = call
                         .target(context.root_lookup, self.author)
                         .expect("bound call");
                     let prediction = match context.predict(scope, index, self.pos) {
                         Ok(start) => start,
                         Err(start) => {
+                            if let Op::TryCall { retry, .. } = op {
+                                // Prediction already recorded the read. No
+                                // child ran, so there is nothing to rewind.
+                                context.output.reject(start);
+                                self.pc = retry;
+                                continue;
+                            }
                             self.resume(context, Err(ParseFailure::rejected(start)))?;
                             continue;
                         }
                     };
+                    if let Op::TryCall { retry, .. } = op {
+                        self.pc += 1; // We are executing the following Call.
+                        context.checkpoints.push(Checkpoint {
+                            position: self.pos,
+                            output: context.mark(),
+                            on_failure: Guard::Retry(retry),
+                        });
+                    }
                     let target = scope.resolve_call(index).expect("bound rule");
                     // Keep diagnostic replay, custom trivia and the indexed
                     // edit rule on the ordinary memoized path.
