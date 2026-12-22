@@ -195,7 +195,7 @@ impl<'g> Batch<'g> {
         error: Option<crate::matcher::RegionFailure<'g>>,
     ) -> Parse<'g, 's> {
         let end = ctx.node_end(root);
-        for i in ctx.arena.nodes[root].children.clone() {
+        for i in ctx.arena.children(root) {
             self.emit(ctx, ctx.arena.links[i]);
         }
         self.through(ctx, end);

@@ -4,6 +4,7 @@
 //! expression evaluation, direct left-recursion seed-and-grow matching,
 //! top-level repetition recovery, and the public parser entry points.
 
+mod arena;
 mod events;
 mod explain;
 mod growth;
@@ -12,6 +13,7 @@ mod reads;
 mod reduce;
 mod retire;
 mod syntax;
+use arena::Record;
 pub use events::{SyntaxElement, SyntaxEvent};
 pub use explain::{ParseExplanation, RuleContext};
 pub use parser::{Parser, RecoveryReport};
@@ -33,7 +35,7 @@ use crate::error::{ExpectedFragment, ParseError};
 use crate::expr::RuleExpression;
 use crate::grammar::program::{
     Application, Body, Call, CutTarget, Guard, Op, Program, Scan, ScanMode, Scope, Terminal,
-    match_input,
+    TerminalId, match_input,
 };
 use crate::grammar::{
     AlternativeId, DeclarationId, First, Grammar, ResolvedRule, RuleShape, TriviaMode, TriviaPolicy,
@@ -78,25 +80,16 @@ struct ApplyMatch {
 /// Index of a node in [`MatchArena::nodes`].
 type NodeId = usize;
 
-/// One candidate match. Only nodes in the winning derivation are emitted.
-struct MatchNode<'g> {
-    decision: Decision<'g>,
-    /// Region-relative matched byte range.
-    start: usize,
-    end: usize,
-    /// This node's children as a run of [`MatchArena::links`].
-    children: Range<usize>,
-}
-
 /// Keep only the winning branch ID and its label for named matches.
 /// The declaration already holds the name. Recover it when emitting
 /// syntax, after abandoned alternatives are out of the picture.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Decision<'g> {
     Rule(AlternativeId, Option<&'g str>),
     Token(AlternativeId, Option<&'g str>),
     /// A memoizable group whose children are spliced into the parent.
     Inline,
+    Terminal(TerminalId),
     Leaf(SyntaxKind<'g>),
 }
 
@@ -117,7 +110,9 @@ struct ChildLink<'g> {
 /// immutable once recorded; nodes from abandoned alternatives stay
 /// unreferenced until parser storage is cleared.
 struct MatchArena<'g> {
-    nodes: Vec<MatchNode<'g>>,
+    nodes: Vec<Record>,
+    /// Full metadata for labeled alternatives, repairs and large child ranges.
+    extra: Vec<(Decision<'g>, Range<usize>)>,
     /// Nested matches under a token contribute only their end position.
     in_token: bool,
     /// Children of finished nodes and memoized parametric applications.
@@ -137,6 +132,7 @@ impl<'g> MatchArena<'g> {
     const fn new() -> Self {
         Self {
             nodes: Vec::new(),
+            extra: Vec::new(),
             in_token: false,
             links: Vec::new(),
             pending: Vec::new(),
@@ -147,6 +143,7 @@ impl<'g> MatchArena<'g> {
 
     fn clear(&mut self) {
         self.nodes.clear();
+        self.extra.clear();
         self.links.clear();
         self.pending.clear();
         self.ancestors.clear();
@@ -155,12 +152,14 @@ impl<'g> MatchArena<'g> {
     }
 
     /// Records a childless node and pushes it as a pending child.
-    fn push_leaf(&mut self, kind: SyntaxKind<'g>, start: usize, end: usize) {
-        if self.in_token {
-            return;
+    fn push_leaf(&mut self, decision: Decision<'g>, start: usize, end: usize) {
+        if !self.in_token {
+            let node = self.record(decision, start, end, 0..0);
+            self.pending.push(ChildLink {
+                node,
+                binding: None,
+            });
         }
-        let node = self.record(Decision::Leaf(kind), start, end, 0..0);
-        self.push_child(node);
     }
 
     fn push_child(&mut self, node: NodeId) {
@@ -174,9 +173,9 @@ impl<'g> MatchArena<'g> {
     }
 
     fn push_bound_child(&mut self, node: NodeId, binding: Option<&'g str>) {
-        if matches!(self.nodes[node].decision, Decision::Inline) {
+        if self.inline(node) {
             let from = self.pending.len();
-            self.push_stored_links(self.nodes[node].children.clone());
+            self.push_stored_links(self.children(node));
             if let Some(name) = binding {
                 self.bind_children(from, name);
             }
@@ -236,23 +235,6 @@ impl<'g> MatchArena<'g> {
         let start = self.links.len();
         self.links.extend_from_slice(&self.pending[from..]);
         start..self.links.len()
-    }
-
-    fn record(
-        &mut self,
-        decision: Decision<'g>,
-        start: usize,
-        end: usize,
-        children: Range<usize>,
-    ) -> NodeId {
-        let id = self.nodes.len();
-        self.nodes.push(MatchNode {
-            decision,
-            start,
-            end,
-            children,
-        });
-        id
     }
 }
 
@@ -933,7 +915,7 @@ fn match_repetition<'g>(
         {
             if let Some(start) = skipped.take() {
                 context.arena.push_leaf(
-                    SyntaxKind::RecoveryError,
+                    Decision::Leaf(SyntaxKind::RecoveryError),
                     start,
                     context.arena.nodes[node].start,
                 );
@@ -961,9 +943,11 @@ fn match_repetition<'g>(
             if position == source.len() {
                 // Only the required first item can fail here. Mark the
                 // insertion once and stop without advancing past EOF.
-                context
-                    .arena
-                    .push_leaf(SyntaxKind::Missing { rule: item }, position, position);
+                context.arena.push_leaf(
+                    Decision::Leaf(SyntaxKind::Missing { rule: item }),
+                    position,
+                    position,
+                );
                 break;
             }
             needs_first = false;
@@ -973,9 +957,11 @@ fn match_repetition<'g>(
         position = next_char_boundary(source, position);
     }
     if let Some(start) = skipped {
-        context
-            .arena
-            .push_leaf(SyntaxKind::RecoveryError, start, source.len());
+        context.arena.push_leaf(
+            Decision::Leaf(SyntaxKind::RecoveryError),
+            start,
+            source.len(),
+        );
     }
     let root = context.arena.finish(
         &target,
@@ -1565,7 +1551,7 @@ impl<'p, 'g> RuleFrame<'p, 'g> {
                 && context.trivia_depth == 0
                 && reads.inside_call()
                 && let Ok(Hit::Node(node)) = result
-                && !matches!(context.arena.nodes[node].decision, Decision::Inline)
+                && !context.arena.inline(node)
                 && context.arena.nodes[node].end > self.start
                 && context.arena.nodes[node].start == self.start
             {
@@ -1850,8 +1836,7 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
             self.pc += 1;
             let next = match op {
                 Op::Match(i) => {
-                    let (terminal, class) = program.terminal(i);
-                    match_terminal(context, terminal, class, self.pos, self.raw).map(|m| m.end)
+                    match_terminal(context, program, i, self.pos, self.raw).map(|m| m.end)
                 }
                 Op::Branch(distance) => {
                     self.author = self.env.owner.author(distance);
@@ -2198,8 +2183,8 @@ impl<'p, 'g, 's, O: Output<'g, 's>> ParseContext<'_, 'p, 'g, 's, O> {
             if !self.output.charge(pos, 1) {
                 return Err(ParseFailure::rejected(pos));
             }
-            let (terminal, class) = program.terminal(part.terminal);
             if let ScanMode::Run { required } = part.mode {
+                let (_, class) = program.terminal(part.terminal);
                 let end = self.scan_class(pos, class.expect("class run"))?;
                 if required && pos == end {
                     return Err(ParseFailure::rejected(pos));
@@ -2207,7 +2192,7 @@ impl<'p, 'g, 's, O: Output<'g, 's>> ParseContext<'_, 'p, 'g, 's, O> {
                 pos = end;
                 continue;
             }
-            match match_terminal(self, terminal, class, pos, scan.raw) {
+            match match_terminal(self, program, part.terminal, pos, scan.raw) {
                 Ok(matched) => pos = matched.end,
                 Err(error) if part.mode == ScanMode::Optional && !self.output.stopped() => {
                     self.output.reject(error.position())
@@ -2221,11 +2206,12 @@ impl<'p, 'g, 's, O: Output<'g, 's>> ParseContext<'_, 'p, 'g, 's, O> {
 
 fn match_terminal<'g, 's, O: Output<'g, 's>>(
     context: &mut ParseContext<'_, '_, 'g, 's, O>,
-    terminal: Terminal<'g>,
-    class: Option<&Class>,
+    program: &Program<'g>,
+    index: usize,
     position: usize,
     raw: bool,
 ) -> Result<ExpressionMatch<'g>, ParseFailure<'g>> {
+    let (terminal, class) = program.terminal(index);
     match terminal {
         Terminal::Literal(value) | Terminal::Caseless(value) => {
             let start = if raw {
@@ -2262,7 +2248,7 @@ fn match_terminal<'g, 's, O: Output<'g, 's>>(
             if O::TREE {
                 context
                     .arena
-                    .push_leaf(SyntaxKind::Literal { value }, start, end);
+                    .push_leaf(Decision::Terminal(program.terminal_id(index)), start, end);
             }
             Ok(ExpressionMatch::at(end))
         }
@@ -2285,7 +2271,7 @@ fn match_terminal<'g, 's, O: Output<'g, 's>>(
             if O::TREE {
                 context
                     .arena
-                    .push_leaf(SyntaxKind::CharacterClass { value }, start, end);
+                    .push_leaf(Decision::Terminal(program.terminal_id(index)), start, end);
             }
             Ok(ExpressionMatch::at(end))
         }
@@ -2308,7 +2294,7 @@ fn match_terminal<'g, 's, O: Output<'g, 's>>(
             }
             if O::TREE {
                 context.arena.push_leaf(
-                    SyntaxKind::OpaqueRegion { delimiter: value },
+                    Decision::Terminal(program.terminal_id(index)),
                     start,
                     relative_end,
                 );

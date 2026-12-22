@@ -18,6 +18,8 @@ pub(crate) struct Program<'g> {
     applications: Vec<Application>,
     parameters: Vec<(usize, Scope)>,
     code: Vec<Op<'g>>,
+    // Like declaration IDs, terminal IDs are disjoint across layers.
+    first_terminal: usize,
     terminals: Vec<(Terminal<'g>, Option<Class>)>,
 }
 
@@ -152,6 +154,10 @@ pub(crate) enum Call {
     Super(RuleId),
 }
 
+/// Dense across the grammar stack, including terminals from inherited bodies.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct TerminalId(usize);
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum Terminal<'g> {
     Literal(&'g str),
@@ -197,7 +203,12 @@ impl Scope {
 
 impl<'g> Program<'g> {
     pub(crate) fn compile(grammar: &'_ Grammar<'g>) -> Self {
-        let mut program = Self::default();
+        let mut program = Self {
+            first_terminal: grammar.parent().map_or(0, |parent| {
+                parent.program.first_terminal + parent.program.terminals.len()
+            }),
+            ..Self::default()
+        };
         let mut pool = Pool {
             layer: grammar.layer_id(),
             terminals: BTreeMap::new(),
@@ -323,6 +334,10 @@ impl<'g> Program<'g> {
 
     pub(crate) fn op(&self, index: usize) -> Op<'g> {
         self.code[index]
+    }
+
+    pub(crate) fn terminal_id(&self, index: usize) -> TerminalId {
+        TerminalId(self.first_terminal + index)
     }
 
     pub(crate) fn terminal(&self, index: usize) -> (Terminal<'g>, Option<&Class>) {
@@ -595,6 +610,22 @@ fn scan_parts<'a, 'g>(
     };
     parts.push((terminal, mode));
     true
+}
+
+impl<'g> Grammar<'g> {
+    pub(crate) fn terminal_kind(&self, TerminalId(id): TerminalId) -> crate::SyntaxKind<'g> {
+        let mut owner = self;
+        while id < owner.program.first_terminal {
+            owner = owner.parent().expect("terminal owner");
+        }
+        match owner.program.terminals[id - owner.program.first_terminal].0 {
+            Terminal::Literal(value) | Terminal::Caseless(value) => {
+                crate::SyntaxKind::Literal { value }
+            }
+            Terminal::Class(value) => crate::SyntaxKind::CharacterClass { value },
+            Terminal::Until(delimiter) => crate::SyntaxKind::OpaqueRegion { delimiter },
+        }
+    }
 }
 
 impl Call {
