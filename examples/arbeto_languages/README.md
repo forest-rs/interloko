@@ -74,6 +74,30 @@ A rename must keep the selector kind and number of arguments. It applies to
 the declaration and all matching sends in this method, regardless of the
 receiver's class. It does not follow dynamic dispatch or reflective uses.
 
+### Format a method
+
+```sh
+printf 'write: s s nextPutAll: a;space;nextPut: $!' |
+  cargo run -q -p arbeto_languages -- smalltalk --format --width 22 -
+```
+
+```smalltalk
+write: s s
+    nextPutAll: a;
+    space;
+    nextPut: $!
+```
+
+The [format selectors](smalltalk/format.arbeto) identify sends, cascade
+arms and literals. The [Smalltalk formatter](src/smalltalk/format.rs)
+spaces binary sends and keyword arguments and offers breaks before keyword
+parts and cascade arms. It keeps existing line breaks, comments and literals.
+Width defaults to 80 Unicode scalar values per line, counting a tab as one.
+Long literals and preserved lines can exceed the target.
+
+The shared layout engine checks that edits preserve syntax and stabilize
+on a second pass. If the search exceeds its budget the method stays intact.
+
 ### Check the Pharo corpus
 
 The [opt-in test](src/smalltalk/pharo.rs) uses `curl` to read six class
@@ -83,7 +107,9 @@ It adds a grammar layer for the method brackets and parses 806 methods
 in place. The test checks selectors against the headers, checks borrowed
 and owned spans against the original files, and compares the AST's
 messages and arguments with the matched actions. It checks all 6,275 highlighted
-selector parts against the AST in file coordinates. It does not run Pharo.
+selector parts against the AST in file coordinates. It also formats at widths
+40 and 80 and compares selectors and argument counts after each change.
+It does not run Pharo.
 
 ```sh
 cargo test -p arbeto_languages pharo_methods -- --ignored --nocapture

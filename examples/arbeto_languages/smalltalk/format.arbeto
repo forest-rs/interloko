@@ -1,0 +1,9 @@
+// A send's selector can take different spacing from a method declaration.
+binary-send @binary
+binary-send:selector @operator
+keyword-send @send
+keyword-send:part @keyword
+messages @arm
+
+// Includes symbols and characters whose spelling can contain punctuation.
+literal @verbatim
