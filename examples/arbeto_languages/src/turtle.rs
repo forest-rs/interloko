@@ -15,18 +15,68 @@ fn grammar() -> arbeto::Grammar<'static> {
     )
 }
 
-/// Format syntactically complete Turtle without resolving names or expanding triples.
-pub fn format(source: &str, width: usize) -> Result<String, String> {
+/// Format complete statements intersecting a byte selection, or a strict
+/// document when no range is given. The selection may be a single caret.
+pub fn format_edits(
+    source: &str,
+    width: usize,
+    range: Option<Span>,
+) -> Result<arbeto_example_tools::FormatEdits<'_>, String> {
+    if let Some(span) = range
+        && source.get(span.start..span.end).is_none()
+    {
+        return Err("expected a UTF-8 byte range within the document".into());
+    }
     let grammar = grammar();
     let rules = format::rules(&grammar)?;
-    let parsed = super::recognize(&grammar, "document", source)?;
-    arbeto_example_tools::format_checked(
-        &mut grammar.parser(),
-        "document",
-        &parsed,
-        width,
-        |root| format::document(&rules, root),
-    )
+    let mut parser = grammar.parser();
+    let tree = if range.is_some() {
+        recover(source)
+    } else {
+        super::recognize(&grammar, "document", source)?
+    };
+    let mut edits = arbeto_example_tools::FormatEdits::new(source);
+    let crlf = source.contains("\r\n");
+    let mut enabled = true;
+    // Leading comments belong to the region. Between statements they
+    // belong to the document. Ignore markers inside terms and lists.
+    let leading = tree
+        .root()
+        .children()
+        .take_while(|n| !n.is_rule("document"));
+    let items = tree.matched().into_iter().flat_map(|n| n.children());
+    for item in leading.chain(items) {
+        if item.element().alternative_name == Some("comment") {
+            match item.text().trim_end() {
+                "# fmt: off" => enabled = false,
+                "# fmt: on" => enabled = true,
+                _ => {}
+            }
+        }
+        if !enabled || !item.is_rule("triple-statement") {
+            continue;
+        }
+        let span = item.span();
+        if let Some(selection) = range {
+            let selected = if selection.is_empty() {
+                span.contains_offset(selection.start)
+            } else {
+                selection.start < span.end && span.start < selection.end
+            };
+            if !selected {
+                continue;
+            }
+        }
+        // Recovery locates intact siblings. Only the strict production can
+        // authorize an edit, and its budget applies to this statement alone.
+        let parsed = parser
+            .parse("triple-statement", item.text(), span.start)
+            .map_err(|error| super::diagnostic(source, &error, None))?;
+        edits.format(&mut parser, "triple-statement", &parsed, width, |root| {
+            format::document(&rules, root, crlf)
+        })?;
+    }
+    Ok(edits)
 }
 
 /// Show RDF terms and directives before expanding the graph.

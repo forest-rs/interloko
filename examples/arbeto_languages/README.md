@@ -158,6 +158,36 @@ RDF terms and existing line breaks. It keeps the whitespace on both sides
 of a `#` comment, including the newline that ends it. Formatting checks
 syntax without resolving prefixes or expanding triples.
 
+### Format a selection
+
+```sh
+printf '<a><b>, .\n<s><p>1,2.\n<x><y>3.\n' |
+  cargo run -q -p arbeto_languages -- turtle --format --range 13..13 -
+```
+
+```turtle
+<a><b>, .
+<s> <p> 1, 2 .
+<x><y>3.
+```
+
+`--range` takes a half-open UTF-8 byte range. A caret selects the statement
+containing that byte. A wider range selects every statement it touches.
+The example scans the document with recovery, then formats each selected,
+intact statement independently. The damaged first statement above stays
+untouched. Omit `--range` to require a complete document.
+
+Top-level `# fmt: off` and `# fmt: on` comments suspend and resume formatting.
+Each statement has its own layout budget and starts at column zero for width
+measurement. Directives and gaps between statements stay intact.
+
+Add `--edits` to print original byte ranges and escaped replacements in
+source order. For example, `13..13 " "` inserts a space before `<p>`.
+Apply edits in reverse order to mutate a buffer in place. The
+[edit API](../arbeto_tools/src/edits.rs) can also map a cursor through
+the changes. At an insertion, `Before` keeps it with the preceding token
+and `After` keeps it with the following token.
+
 ### Restrict a dialect
 
 To see a host change the language while keeping the same base grammar,

@@ -27,12 +27,16 @@ pub(super) fn rules(grammar: &Grammar<'_>) -> Result<Rules<'static>, String> {
     )
 }
 
-pub(super) fn document<'s>(rules: &Rules<'_>, root: SyntaxNode<'_, '_, 's>) -> (Docs<'s>, Doc) {
+pub(super) fn document<'s>(
+    rules: &Rules<'_>,
+    root: SyntaxNode<'_, '_, 's>,
+    crlf: bool,
+) -> (Docs<'s>, Doc) {
     let mut docs = Docs::default();
     let space = docs.text(" ");
     let tight = docs.text("");
     let mut line = docs.line();
-    if root.text().contains("\r\n") {
+    if crlf {
         let cr = docs.text("\r");
         line = docs.concat([cr, line]);
     }
@@ -172,15 +176,20 @@ impl<'s> Builder<'_, 's> {
     }
 }
 
+#[cfg(test)]
+fn format(source: &str, width: usize) -> Result<String, String> {
+    Ok(super::format_edits(source, width, None)?.apply())
+}
+
 #[test]
 fn nested_groups_wrap_together() {
     let input = "<s><p><a>,<b>,<c>;<q>[<r>1,2,3;<t>4].";
     assert_eq!(
-        super::format(input, 22).unwrap(),
+        format(input, 22).unwrap(),
         "<s> <p> <a>,\n    <b>,\n    <c> ;\n    <q> [\n        <r> 1, 2, 3 ;\n        <t> 4\n    ] ."
     );
     assert_eq!(
-        super::format(input, 80).unwrap(),
+        format(input, 80).unwrap(),
         "<s> <p> <a>, <b>, <c> ; <q> [ <r> 1, 2, 3 ; <t> 4 ] ."
     );
 }
@@ -188,7 +197,7 @@ fn nested_groups_wrap_together() {
 #[test]
 fn line_comments_preserve_their_neighbors_and_line_endings() {
     let input = "# header\r\n<s><p><one>, # keep π\r\n    <two>;<q>(<three> <four>). # end";
-    let output = super::format(input, 16).unwrap();
+    let output = format(input, 16).unwrap();
     assert!(output.contains("<one>, # keep π\r\n    <two>"));
     assert!(output.contains("(\r\n"));
     assert!(!output.replace("\r\n", "").contains('\n'));
@@ -201,16 +210,15 @@ fn preserve_rdf_terms_and_expanded_triples() {
     let input = r#"PREFIX ex: <https://example.org/>
 ex:s ex:p "a,b;#"@eo,"""one
 two"""^^ex:t;ex:q 3.14,<a#b>."#;
-    let output = super::format(input, 25).unwrap();
+    let output = format(input, 25).unwrap();
     assert_ne!(output, input);
     assert_eq!(super::parse(input).unwrap(), super::parse(&output).unwrap());
-    assert!(super::format("<a><b>,.", 80).is_err());
+    assert!(format("<a><b>,.", 80).is_err());
 }
 
 #[test]
 fn comments_between_list_items_survive_wrapping() {
     let grammar = super::grammar();
-    let rules = rules(&grammar).unwrap();
     let mut parser = grammar.parser();
     let tokens = [
         "<s>", "<p>", "[", "<q>", "(", "1", "2", ")", ",", "3", ";", "<r>", "4", "]", ".",
@@ -223,15 +231,63 @@ fn comments_between_list_items_survive_wrapping() {
         );
         let parsed = parser.parse("document", &input, 0).unwrap();
         for width in [12, 20, 40, 80] {
-            let result = arbeto_example_tools::format_checked(
-                &mut parser,
-                "document",
-                &parsed,
-                width,
-                |root| document(&rules, root),
-            )
-            .unwrap_or_else(|e| panic!("{input} at {width}: {e}"));
+            let result =
+                format(&input, width).unwrap_or_else(|e| panic!("{input} at {width}: {e}"));
+            let after = parser.parse("document", &result, 0).unwrap();
+            assert!(arbeto_example_tools::same_syntax(&parsed, &after));
             assert!(result.contains(" # π\n  "));
         }
     }
+}
+
+#[test]
+fn a_caret_selects_one_statement_in_a_damaged_file() {
+    let input = "# π\n<s><p>'x.y', .\n<s><p>1,2.\n<s><p>1,2.";
+    let caret = input.find("1,2").unwrap();
+    let edits = super::format_edits(input, 80, Some(Span::new(caret, caret))).unwrap();
+    let output = edits.apply();
+    assert_eq!(output, "# π\n<s><p>'x.y', .\n<s> <p> 1, 2 .\n<s><p>1,2.");
+    assert!(arbeto_example_tools::same_syntax(
+        &super::recover(input),
+        &super::recover(&output)
+    ));
+    assert!(format(input, 80).is_err());
+    assert!(super::format_edits(input, 80, Some(Span::new(3, 3))).is_err());
+    assert_eq!(
+        super::format_edits(input, 80, Some(Span::new(6, 6)))
+            .unwrap()
+            .edits()
+            .len(),
+        0
+    );
+}
+
+#[test]
+fn suppression_is_top_level_and_independent_of_selection() {
+    let input = "# fmt: off\n<s><p>1.\n# fmt: on\n<s><p>2.\n<s><p>3.";
+    let start = input.find("<s>").unwrap();
+    let end = input.rfind("<s>").unwrap();
+    let edits = super::format_edits(input, 80, Some(Span::new(start, end))).unwrap();
+    assert_eq!(
+        edits.apply(),
+        "# fmt: off\n<s><p>1.\n# fmt: on\n<s> <p> 2 .\n<s><p>3."
+    );
+    assert!(
+        edits
+            .edits()
+            .all(|(span, _)| span.start > start && span.end < end)
+    );
+    let input = "<a><b>1, # fmt: off\n  2.\n<s><p>3.";
+    assert!(format(input, 80).unwrap().ends_with("<s> <p> 3 ."));
+}
+
+#[test]
+fn one_statement_exhausting_its_budget_cannot_starve_the_next() {
+    let long = format!(
+        "<a><b>\"{}\".",
+        "x".repeat(arbeto_example_tools::layout::DEFAULT_BUDGET)
+    );
+    let source = format!("{long}\r\n<s><p><one>,<two>.");
+    let out = format(&source, 14).unwrap();
+    assert_eq!(out, format!("{long}\r\n<s> <p> <one>,\r\n    <two> ."));
 }
