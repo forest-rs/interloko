@@ -1,6 +1,8 @@
 //! Retain a region in preorder. Child widths partition the parent's text,
 //! and subtree lengths let a cursor skip descendants in constant time.
 
+mod batch;
+pub(super) use batch::{BATCH_SIZE, Batch};
 pub(crate) mod reuse;
 
 use alloc::string::String;
@@ -348,7 +350,13 @@ pub(super) fn parse<'g, 's>(
     editing: Option<usize>,
 ) -> Parse<'g, 's> {
     let mut recovery = RecoveryReport::new(editing.unwrap_or(usize::MAX));
+    context.output.batch = Batch::prepare(context, rule, editing);
     let (root, error) = match_region(context, rule);
+    if let Some(batch) = context.output.batch.take()
+        && batch.started()
+    {
+        return batch.finish(context, root.expect("repetition committed"), error);
+    }
     let (builder, errors) = render(context, root, error, editing.map(|_| &mut recovery));
     builder.finish(context, errors, recovery)
 }
@@ -364,25 +372,7 @@ fn render<'g, 's>(
     let grammar = context.root_lookup;
     let mut builder = Builder::new(context, root);
     let mut errors = Vec::new();
-    let recover = |element: SyntaxElement<'g, 's>| {
-        let recovery = editing.as_deref_mut()?;
-        let rule = grammar
-            .declaration(element.origin?.declaration)?
-            .annotation_value("recover")?;
-        errors.push(if recovery.replay() {
-            grammar.diagnose(rule, element.text, 0, element.span.start)
-        } else {
-            ParseError {
-                span: element.span,
-                expected: alloc::vec![crate::ExpectedFragment::Rule(rule)],
-            }
-        });
-        Some(if element.text.is_empty() {
-            SyntaxKind::Missing { rule }
-        } else {
-            SyntaxKind::RecoveryError
-        })
-    };
+    let recover = |element| recovery_token(grammar, &mut editing, &mut errors, element);
     if let Some(edit) = context.edit.take() {
         events::emit_region(
             context,
@@ -398,6 +388,31 @@ fn render<'g, 's>(
     }
     errors.extend(error);
     (builder, errors)
+}
+
+fn recovery_token<'g>(
+    grammar: &Grammar<'g>,
+    editing: &mut Option<&mut RecoveryReport<'g>>,
+    errors: &mut Vec<ParseError<'g>>,
+    element: SyntaxElement<'g, '_>,
+) -> Option<SyntaxKind<'g>> {
+    let recovery = editing.as_deref_mut()?;
+    let rule = grammar
+        .declaration(element.origin?.declaration)?
+        .annotation_value("recover")?;
+    errors.push(if recovery.replay() {
+        grammar.diagnose(rule, element.text, 0, element.span.start)
+    } else {
+        ParseError {
+            span: element.span,
+            expected: alloc::vec![crate::ExpectedFragment::Rule(rule)],
+        }
+    });
+    Some(if element.text.is_empty() {
+        SyntaxKind::Missing { rule }
+    } else {
+        SyntaxKind::RecoveryError
+    })
 }
 
 pub(super) fn repetition<'g, 's>(

@@ -230,6 +230,8 @@ impl<'a, 'g> Parser<'a, 'g> {
     ///
     /// Emitting the winning tree uses an explicit stack in parser storage.
     /// Nested rule calls and left-recursive growth also use parser storage.
+    /// When the root is a repetition, the parser can recycle match storage
+    /// as it builds the tree. Lookahead can delay recycling.
     ///
     /// To migrate a reader from `parse_lossless`, use `tree.root()`
     /// for the region, `cursor.children()` for its children and

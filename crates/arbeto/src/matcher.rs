@@ -272,6 +272,8 @@ struct ParseStorage<'p, 'g> {
 }
 
 struct MemoTables<'g> {
+    /// First live input position. Match spans stay region-relative.
+    base: usize,
     rules: PositionMemo<MemoKey, RuleMatch>,
     applications: PositionMemo<ApplyMemoKey, Result<ApplyMatch, ParseFailure<'g>>>,
     // Only diagnostic passes retain detailed failures.
@@ -281,7 +283,29 @@ struct MemoTables<'g> {
 }
 
 impl MemoTables<'_> {
+    // Lookahead can have cached matches at or beyond the next iteration.
+    // Keep them, along with the syntax they reference, until we pass them.
+    fn can_retire_before(&self, end: usize) -> bool {
+        let consumed = end - self.base;
+        self.rules.heads.len() <= consumed
+            && self.applications.heads.len() <= consumed
+            && self.trivia.len() <= consumed
+    }
+
+    fn retire_before(&mut self, end: usize, root_slot: usize) {
+        debug_assert!(self.can_retire_before(end));
+        debug_assert!(self.failures.is_empty());
+        self.base = end;
+        // Only the root is still open. It completes by slot, so it needs
+        // no lookup chain. Earlier slots can only be leading trivia.
+        self.rules.entries.truncate(root_slot + 1);
+        self.rules.heads.clear();
+        self.applications.clear();
+        self.trivia.clear();
+    }
+
     fn clear(&mut self) {
+        self.base = 0;
         self.rules.clear();
         self.applications.clear();
         self.failures.clear();
@@ -299,6 +323,7 @@ impl<'p, 'g> ParseStorage<'p, 'g> {
             checkpoints: Vec::new(),
             choices: Vec::new(),
             memo: MemoTables {
+                base: 0,
                 rules: PositionMemo::new(),
                 applications: PositionMemo::new(),
                 failures: Vec::new(),
@@ -313,7 +338,7 @@ impl<'p, 'g> ParseStorage<'p, 'g> {
         source_offset: usize,
         root_lookup: &'p Grammar<'g>,
     ) -> ParseContext<'a, 'p, 'g, 's> {
-        self.start_with(source, source_offset, root_lookup, Tree)
+        self.start_with(source, source_offset, root_lookup, Tree::default())
     }
 
     fn start_with<'a, 's, O>(
@@ -348,7 +373,7 @@ impl<'p, 'g> ParseStorage<'p, 'g> {
     }
 }
 
-struct ParseContext<'a, 'p, 'g, 's, O = Tree> {
+struct ParseContext<'a, 'p, 'g, 's, O = Tree<'g>> {
     output: O,
     growth: &'a mut Vec<growth::GroupFrame<'p, 'g>>,
     calls: &'a mut Vec<Suspended<'p, 'g>>,
@@ -518,8 +543,9 @@ impl<'a, 'p, 'g, 's, O: Output<'g, 's>> ParseContext<'a, 'p, 'g, 's, O> {
         {
             return position;
         }
+        let index = position - self.memo.base;
         if O::TREE
-            && let Some(&cached) = self.memo.trivia.get(position)
+            && let Some(&cached) = self.memo.trivia.get(index)
             && cached != usize::MAX
         {
             if let Some(reads) = &mut self.reads {
@@ -562,15 +588,15 @@ impl<'a, 'p, 'g, 's, O: Output<'g, 's>> ParseContext<'a, 'p, 'g, 's, O> {
         if !O::TREE {
             return current;
         }
-        if position >= self.memo.trivia.len() {
-            self.memo.trivia.resize(position + 1, usize::MAX);
+        if index >= self.memo.trivia.len() {
+            self.memo.trivia.resize(index + 1, usize::MAX);
         }
         if let Some(reads) = &mut self.reads {
             // The loop probes for another piece even at the end of input.
             reads.through(current + 1);
             reads.finish_trivia(position);
         }
-        self.memo.trivia[position] = current;
+        self.memo.trivia[index] = current;
         current
     }
 
@@ -665,7 +691,7 @@ impl<'a, 'p, 'g, 's, O: Output<'g, 's>> ParseContext<'a, 'p, 'g, 's, O> {
     }
 }
 
-/// Per-parse packrat memo table indexed by region-relative position.
+/// Packrat memo table indexed relative to the first live input position.
 ///
 /// Every position owns a chain of entries threaded through `entries`
 /// (most recent first), so a lookup compares only the entries recorded at
@@ -1071,6 +1097,12 @@ trait Output<'g, 's>: Sized {
         usize::MAX
     }
     fn reject(&mut self, _position: usize) {}
+    fn commit_repeat(
+        _ctx: &mut ParseContext<'_, '_, 'g, 's, Self>,
+        _root: &RuleFrame<'_, 'g>,
+        _end: usize,
+    ) {
+    }
     fn reduce_rule(
         &mut self,
         _target: &ResolvedRule<'_, 'g>,
@@ -1096,9 +1128,25 @@ trait Output<'g, 's>: Sized {
     ) -> RuleResult<'g>;
 }
 
-struct Tree;
+#[derive(Default)]
+struct Tree<'g> {
+    batch: Option<alloc::boxed::Box<syntax::Batch<'g>>>,
+}
 
-impl<'g, 's> Output<'g, 's> for Tree {
+impl<'g, 's> Output<'g, 's> for Tree<'g> {
+    fn commit_repeat(ctx: &mut ParseContext<'_, '_, 'g, 's>, root: &RuleFrame<'_, 'g>, end: usize) {
+        // The root repetition itself must be the sole rollback point.
+        // Custom trivia has its own runner, sometimes with no suspended calls.
+        if ctx.output.batch.is_some()
+            && ctx.arena.nodes.len() >= syntax::BATCH_SIZE
+            && ctx.calls.is_empty()
+            && !ctx.in_trivia()
+            && ctx.checkpoints.len() == 1
+        {
+            syntax::Batch::commit(ctx, root, end);
+        }
+    }
+
     const TREE: bool = true;
     fn mark(&self, arena: &MatchArena<'g>) -> usize {
         arena.pending.len()
@@ -1177,7 +1225,7 @@ fn enter_rule<'p, 'g>(
         context
             .memo
             .rules
-            .get(position, &key, &mut context.metrics.memo_probes)
+            .get(position - context.memo.base, &key, &mut context.metrics.memo_probes)
         // Backtracking may expose a helper that was first tried under
         // a token. Re-evaluate it once to obtain its full syntax.
         && (context.arena.in_token || !matches!(cached, RuleMatch::Matched(Hit::End(_))))
@@ -1207,7 +1255,10 @@ fn enter_rule<'p, 'g>(
         return result.map(ControlFlow::Break);
     }
     context.metrics.memo_misses = context.metrics.memo_misses.saturating_add(1);
-    let slot = context.memo.rules.insert(position, key, RuleMatch::Active);
+    let slot = context
+        .memo
+        .rules
+        .insert(position - context.memo.base, key, RuleMatch::Active);
     if let Some(reads) = &mut context.reads {
         debug_assert_eq!(slot, reads.memo.rules.len());
         reads.begin(position);
@@ -1482,7 +1533,7 @@ fn execute_body<'p, 'g, 's, O: Output<'g, 's>>(
         ControlFlow::Continue(body) => body,
     };
     'run: loop {
-        let mut result = active.run(context);
+        let mut result = active.run(context, &root);
         // Cancellation bypasses every PEG continuation, including negative
         // predicates. The region's owner restores the initial output mark.
         loop {
@@ -1673,6 +1724,7 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
     fn run<'s, O: Output<'g, 's>>(
         &mut self,
         context: &mut ParseContext<'_, 'p, 'g, 's, O>,
+        root: &RuleFrame<'p, 'g>,
     ) -> BodyResult<'g> {
         while self.pc < self.end {
             if !context.output.charge(self.pos, 1) {
@@ -1878,6 +1930,8 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                         }
                         context.checkpoints.pop();
                     } else {
+                        O::commit_repeat(context, root, self.pos);
+                        let mark = context.checkpoints.last_mut().unwrap();
                         mark.position = self.pos;
                         mark.output = context.output.mark(context.arena);
                         mark.on_failure = Guard::Optional(self.pc);
@@ -2106,11 +2160,11 @@ fn enter_application<'p, 'g, 's, O: Output<'g, 's>>(
         in_trivia: context.in_trivia(),
     };
     if O::TREE
-        && let Some((slot, result)) =
-            context
-                .memo
-                .applications
-                .get(position, &key, &mut context.metrics.memo_probes)
+        && let Some((slot, result)) = context.memo.applications.get(
+            position - context.memo.base,
+            &key,
+            &mut context.metrics.memo_probes,
+        )
     {
         context.metrics.memo_hits = context.metrics.memo_hits.saturating_add(1);
         if let Some(reads) = &mut context.reads {
@@ -2238,7 +2292,10 @@ fn finish_application<'g, 's, O: Output<'g, 's>>(
         );
         reads.memo.applications.push(end);
     }
-    context.memo.applications.insert(position, key, memoized);
+    context
+        .memo
+        .applications
+        .insert(position - context.memo.base, key, memoized);
     result
 }
 
