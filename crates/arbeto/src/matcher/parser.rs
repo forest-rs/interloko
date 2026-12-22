@@ -223,7 +223,9 @@ impl<'a, 'g> Parser<'a, 'g> {
     /// Parse the entire region into a tree you can navigate more than once.
     ///
     /// Offsets are absolute byte positions. For partial syntax and diagnostics
-    /// on failure, use [`inspect`](Self::inspect).
+    /// on failure, use [`inspect`](Self::inspect). If a top-level `item*` or
+    /// `item+` stops inside a malformed item, the error points to the
+    /// deeper failure. The unmatched syntax still covers the entire suffix.
     pub fn parse<'s>(
         &mut self,
         root_rule: &'g str,

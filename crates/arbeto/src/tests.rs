@@ -5341,3 +5341,49 @@ fn a_diagnostic_suffix_cannot_wrap_its_absolute_start() {
     let grammar = Grammar::compile("rule name = [a-z]+").unwrap();
     let _ = grammar.diagnose("name", "?", 1, usize::MAX);
 }
+
+#[test]
+fn an_incomplete_record_keeps_its_whole_suffix_and_reports_the_inner_error() {
+    let grammar = Grammar::compile(
+        "
+        rule file = entry+
+        rule entry = name `:` num `;`
+        rule name token = [a-z]+
+        rule num token = [0-9]+
+    ",
+    )
+    .unwrap();
+    let mut parser = grammar.parser();
+    for count in [1, 5000] {
+        let prefix = "a:1; ".repeat(count);
+        for (suffix, width) in [("b:💥;", 4), ("b:1", 0)] {
+            let input = alloc::format!("{prefix}{suffix}");
+            let start = 107 + prefix.len();
+            let bad = start + if width == 0 { 3 } else { 2 };
+            let error = parser.parse("file", &input, 107).unwrap_err();
+            assert_eq!(error.span, Span::new(bad, bad + width));
+            let tree = parser.inspect("file", &input, 107);
+            assert_eq!(tree.errors, vec![error.clone()]);
+            let skipped = tree.root().children().last().unwrap();
+            assert_eq!(skipped.text(), suffix);
+            assert_eq!(skipped.span().start, start);
+            assert_eq!(
+                tree.root()
+                    .leaves()
+                    .map(|n| n.text())
+                    .collect::<alloc::string::String>(),
+                input
+            );
+            assert_eq!(
+                parser
+                    .visit("file", &input, 107, |_| panic!("partial event"))
+                    .unwrap_err(),
+                error
+            );
+            assert_eq!(
+                parser.parse_repetition("file", &input, 107).errors,
+                vec![error]
+            );
+        }
+    }
+}

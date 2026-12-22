@@ -371,7 +371,7 @@ pub(super) fn parse<'g, 's>(
 fn render<'g, 's>(
     context: &mut ParseContext<'_, '_, 'g, 's>,
     root: Option<super::NodeId>,
-    error: Option<ParseError<'g>>,
+    error: Option<super::RegionFailure<'g>>,
     mut editing: Option<&mut RecoveryReport<'g>>,
 ) -> (Builder<'g>, Vec<ParseError<'g>>) {
     let grammar = context.root_lookup;
@@ -391,7 +391,7 @@ fn render<'g, 's>(
             builder.push(event)
         });
     }
-    errors.extend(error);
+    errors.extend(error.map(|failure| failure.error));
     (builder, errors)
 }
 
