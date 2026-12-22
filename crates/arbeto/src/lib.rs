@@ -7,7 +7,7 @@
 //! - [Composition, overrides and alternative history](Grammar)
 //! - [Choosing an output and managing parser storage](Parser)
 //! - [Walking trees and retaining syntax](SyntaxNode)
-//! - [Diagnostics and recovery](Parse)
+//! - [Diagnostics and recovery](Parse) and [editor coordinates](LineIndex)
 //! - [Editing a document](Document) and [appending chunks](AppendSession)
 //! - [Selectors] and [highlighting](highlight)
 
@@ -21,6 +21,7 @@ mod expr;
 pub mod format;
 mod grammar;
 pub mod highlight;
+mod line_index;
 mod matcher;
 mod selectors;
 mod source;
@@ -42,6 +43,7 @@ pub use grammar::{
     NamedAlternative, OverriddenRule, Repetition, RuleAnnotation, RuleCall, RuleDefinitionKind,
     RuleId, RuleShape, SourceAuthoredRule, TRIVIA_RULE_NAME, TriviaMode, TriviaPolicy,
 };
+pub use line_index::{LineIndex, Position, PositionEncoding};
 pub use matcher::{
     CollectInto, Parse, Parser, RecoveryReport, ReduceError, Reducer, Reduction, RuleRead,
     SyntaxElement, SyntaxEvent, SyntaxNode, SyntaxTree,
@@ -145,6 +147,8 @@ impl Span {
 }
 
 /// Returns the 1-based line and byte column of `offset` inside `source`.
+///
+/// For repeated lookups and zero-based editor coordinates, use [`LineIndex`].
 ///
 /// Lines are split by `'\n'` (CRLF is treated as a trailing carriage return
 /// on the previous line). Columns count bytes from the start of the line; for
