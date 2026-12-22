@@ -62,6 +62,11 @@ fn main() {
         });
         let tree = editing.parser().parse_recovering("document", &source, 0);
         assert!(tree.errors.is_empty());
+        let metrics = tree.metrics;
+        println!(
+            "memo: {} hits, {} misses, {} retained entries",
+            metrics.memo_hits, metrics.memo_misses, metrics.memo_entries
+        );
         measure_batch("index only", || {
             black_box(format::StatementIndex::new(&tree));
         });

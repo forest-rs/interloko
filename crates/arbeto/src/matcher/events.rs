@@ -83,25 +83,52 @@ pub(super) fn emit_region<'g, 's>(
     mut recover: impl FnMut(SyntaxElement<'g, 's>) -> Option<SyntaxKind<'g>>,
     mut emit: impl Sink<'g, 's>,
 ) {
+    emit.event(begin_region(context));
+    let start = context.source_offset;
+    let cursor = if let Some(node) = root {
+        context.visit_tree(
+            ChildLink {
+                node,
+                binding: None,
+            },
+            start,
+            &mut recover,
+            &mut emit,
+        )
+    } else {
+        start
+    };
+    end_region(context, root.is_some(), cursor, error, emit);
+}
+
+pub(super) fn begin_region<'g, 's>(context: &ParseContext<'_, '_, 'g, 's>) -> SyntaxEvent<'g, 's> {
     let source = context.source;
     let start = context.source_offset;
     let end = start + source.len();
-    emit.event(SyntaxEvent::Start(SyntaxElement {
+    SyntaxEvent::Start(SyntaxElement {
         kind: SyntaxKind::Region,
         span: Span::new(start, end),
         text: source,
         alternative_name: None,
         origin: None,
         binding_name: None,
-    }));
-    let mut cursor = start;
-    if let Some(node) = root {
-        cursor = context.visit_tree(node, &mut recover, &mut emit);
-    }
+    })
+}
+
+pub(super) fn end_region<'g, 's>(
+    context: &mut ParseContext<'_, '_, 'g, 's>,
+    matched: bool,
+    cursor: usize,
+    error: Option<&ParseError<'g>>,
+    mut emit: impl Sink<'g, 's>,
+) {
+    let source = context.source;
+    let start = context.source_offset;
+    let end = start + source.len();
     // A failed root owns no prefix. In particular, leading whitespace
     // before the first mismatch belongs to the error leaf in that case.
-    let suffix = match (root, error) {
-        (None, _) => start,
+    let suffix = match (matched, error) {
+        (false, _) => start,
         (_, Some(error)) => error.span.start,
         _ => end,
     };
@@ -120,17 +147,13 @@ pub(super) fn emit_region<'g, 's>(
 }
 
 impl<'g, 's> ParseContext<'_, '_, 'g, 's> {
-    fn visit_tree(
+    pub(super) fn visit_tree(
         &mut self,
-        root: NodeId,
+        mut link: ChildLink<'g>,
+        mut cursor: usize,
         recover: &mut impl FnMut(SyntaxElement<'g, 's>) -> Option<SyntaxKind<'g>>,
         emit: &mut impl Sink<'g, 's>,
     ) -> usize {
-        let mut link = ChildLink {
-            node: root,
-            binding: None,
-        };
-        let mut cursor = self.source_offset;
         loop {
             let node = &self.arena.nodes[link.node];
             let children = node.children.clone();
@@ -202,7 +225,7 @@ impl<'g, 's> ParseContext<'_, '_, 'g, 's> {
         }
     }
 
-    fn trivia_between(
+    pub(super) fn trivia_between(
         &mut self,
         start: usize,
         end: usize,
@@ -228,11 +251,11 @@ impl<'g, 's> ParseContext<'_, '_, 'g, 's> {
                         id: target.id,
                         in_trivia: true,
                     };
-                    let Some((_, &RuleMatch::Matched(Hit::Node(id)))) =
-                        self.memo
-                            .rules
-                            .get(pos, &key, &mut self.metrics.memo_probes)
-                    else {
+                    let Some((_, &RuleMatch::Matched(Hit::Node(id)))) = self.memo.rules.get(
+                        pos - self.memo.base,
+                        &key,
+                        &mut self.metrics.memo_probes,
+                    ) else {
                         unreachable!("matched trivia")
                     };
                     let node = &self.arena.nodes[id];
