@@ -10,8 +10,8 @@ pub fn grammar() -> Grammar<'static> {
                 word `!` #bang
                 | word `?` #question
                 | word `;` #semicolon
-            rule word token = letter [a-zα-ω]*
-            rule letter = [a-zα-ω]
+            rule word token = letter letter*
+            rule letter raw = [a-zα-ω]
         end
     ",
     );

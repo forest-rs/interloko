@@ -276,8 +276,22 @@ impl Rule<'_, '_> {
                 }
             }
             Op::Run(guard) => {
-                let Op::Match(i) = program.op(*pc + 1) else {
-                    return false;
+                // A token hides its children, so a raw helper matching
+                // one character can share the same scanner as a class.
+                let (program, i) = match program.op(*pc + 1) {
+                    Op::Match(i) => (program, i),
+                    Op::Call(_) if self.target.rule.shape == RuleShape::Token => {
+                        let child = &rules[&self.calls[&(*pc + 1)].id];
+                        let (program, def) = child.target.program();
+                        if child.skip || def.body.len() != 1 {
+                            return false;
+                        }
+                        let Op::Match(i) = program.op(def.body.start) else {
+                            return false;
+                        };
+                        (program, i)
+                    }
+                    _ => return false,
                 };
                 let Some(class) = program.terminal(i).1 else {
                     return false;
@@ -300,7 +314,7 @@ impl Rule<'_, '_> {
         let header = alloc::format!(
             r#"
 #[inline]
-#[allow(unused_mut, unused_assignments, unused_labels, unused_variables)]
+#[allow(dead_code, unused_mut, unused_assignments, unused_labels, unused_variables)]
 fn rule_{id}<'s, R: Reducer<'static, 's>>(s: &mut State<'_, 's, R>, emit: bool) -> Step<R::Error> {{
     s.charge(1)?;
     let mark = s.mark();
