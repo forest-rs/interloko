@@ -364,6 +364,9 @@ impl<'p, 'g> ParseStorage<'p, 'g> {
         source_offset: usize,
         root_lookup: &'p Grammar<'g>,
     ) -> ParseContext<'a, 'p, 'g, 's> {
+        source_offset
+            .checked_add(source.len())
+            .expect("source offset overflow");
         self.start_with(source, source_offset, root_lookup, Tree::default())
     }
 
@@ -1033,6 +1036,10 @@ impl<'g> Grammar<'g> {
     /// ([`ExpectedFragment::Rule`]), alongside its first fragments; failures
     /// inside a lookahead are not counted. Positions beyond the region refer
     /// to its end. A position within a UTF-8 scalar refers to its first byte.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `source_offset + source.len()` exceeds [`usize::MAX`].
     #[must_use]
     pub fn diagnose(
         &self,
@@ -1060,7 +1067,9 @@ fn interpret_rule_error_with<'g>(
     // relative to that suffix so successive errors don't allocate a fresh
     // table for every preceding byte. Only the reported span is absolute.
     let start = source.floor_char_boundary(position);
-    let source_offset = source_offset + start;
+    let source_offset = source_offset
+        .checked_add(start)
+        .expect("source offset overflow");
     let mut storage = ParseStorage::new();
     let mut context = storage.start(&source[start..], source_offset, entry);
     context.farthest = Some(None);

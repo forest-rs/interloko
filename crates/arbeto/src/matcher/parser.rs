@@ -85,6 +85,11 @@ impl RecoveryReport<'_> {
 /// Results can borrow grammar data and source text. They remain valid across
 /// subsequent calls, even when parsing different inputs or root rules.
 ///
+/// Pass the absolute byte offset of the first byte of each region. Its end
+/// (`source_offset + source.len()`) must fit in [`usize`]. Tree and visitor
+/// methods panic before matching on overflow. [`Self::reduce`] returns
+/// [`crate::ReduceError::OffsetOverflow`] instead.
+///
 /// ```
 /// use arbeto::{Grammar, Span};
 ///

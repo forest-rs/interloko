@@ -5325,3 +5325,19 @@ fn nested_grammar_input_is_bounded_before_building_recursive_values() {
         );
     }
 }
+
+#[test]
+#[should_panic(expected = "source offset overflow")]
+fn overflowing_source_is_rejected_before_visiting() {
+    let grammar = Grammar::compile("rule name = [a-z]+").unwrap();
+    let _ = grammar
+        .parser()
+        .visit("name", "a", usize::MAX, |_| panic!("unexpected event"));
+}
+
+#[test]
+#[should_panic(expected = "source offset overflow")]
+fn a_diagnostic_suffix_cannot_wrap_its_absolute_start() {
+    let grammar = Grammar::compile("rule name = [a-z]+").unwrap();
+    let _ = grammar.diagnose("name", "?", 1, usize::MAX);
+}
