@@ -979,9 +979,8 @@ fn inherited_arity_diagnostic_points_to_child_rule() {
         .iter()
         .find(|d| d.code() == GrammarSourceDiagnosticCode::ParametricRuleArityMismatch)
         .expect("inherited arity diagnostic");
-    // Span points at the offending rule in the child.
-    let digits = child.rule("digits").expect("digits rule");
-    assert_eq!(mismatch.span(), digits.source_span);
+    let offset = "grammar child\nrule digits = ".len();
+    assert_eq!(mismatch.span(), Span::new(offset, offset + "list-of".len()));
 }
 
 #[test]
@@ -1308,12 +1307,8 @@ fn parametric_rule_arity_mismatch_reports_diagnostic() {
         .iter()
         .find(|d| d.code() == GrammarSourceDiagnosticCode::ParametricRuleArityMismatch)
         .expect("arity-mismatch diagnostic");
-    // The diagnostic points at the offending rule's source span.
-    let digits = rules
-        .iter()
-        .find(|rule| rule.name == "digits")
-        .expect("digits rule");
-    assert_eq!(arity_diag.span(), digits.source_span);
+    let span = arity_diag.span();
+    assert_eq!(&grammar[span.start..span.end], "list-of");
 }
 
 #[test]
@@ -3086,7 +3081,11 @@ fn validation_checks_nested_references_after_composition() {
         ]
     );
     for (error, rule) in errors.iter().zip(&rules) {
-        assert_eq!(error.span(), rule.source_span);
+        assert!(rule.source_span.contains_span(error.span()));
+        assert_eq!(
+            Some(error.span()),
+            rule.fragment_span(error.reference().unwrap())
+        );
     }
     assert!(checked_child(rules, &base).is_err());
 }
@@ -3378,7 +3377,8 @@ fn malformed_parameter_lists_and_missing_operands_have_source_diagnostics() {
             rules, diagnostics, ..
         } = parse_grammar_source(&source);
         assert_eq!(diagnostics.len(), 1, "{line}");
-        assert_eq!(diagnostics[0].span(), Span::new(0, line.len()));
+        let span = diagnostics[0].span();
+        assert!(Span::new(0, line.len()).contains_span(span), "{line}");
         assert_eq!(rules.len(), 1, "{line}");
         assert_eq!(rules[0].name, "valid");
     }

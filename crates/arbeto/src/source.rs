@@ -4,6 +4,9 @@
 //! [`parse_grammar_source`], [`parse_rule_expression`],
 //! [`parse_grammar_action`], and [`parse_grammar_action_with_bindings`].
 
+mod locations;
+use locations::fragment_span;
+
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -246,8 +249,11 @@ pub fn parse_grammar_source(source: &str) -> ParsedGrammarSource<'_> {
         } else {
             parse_rule_expression(expression)
         };
-        if let Some(code) = expression_error(&parsed) {
-            diagnostics.push(GrammarSourceDiagnostic::new(trimmed_span, code));
+        if let Some((code, fragment)) = expression_error(&parsed) {
+            let span = fragment
+                .and_then(|text| fragment_span(trimmed, trimmed_start, text))
+                .unwrap_or(trimmed_span);
+            diagnostics.push(GrammarSourceDiagnostic::new(span, code));
             continue;
         }
         let action = match &parsed {
@@ -264,6 +270,7 @@ pub fn parse_grammar_source(source: &str) -> ParsedGrammarSource<'_> {
             excluded_text: Vec::new(),
             annotations: modifiers.annotations,
             source_span: trimmed_span,
+            source: Some(trimmed),
             trivia: modifiers.trivia,
             shape: modifiers.shape,
             local: modifiers.local,
@@ -306,7 +313,9 @@ pub fn parse_grammar_source(source: &str) -> ParsedGrammarSource<'_> {
 
 // The standalone expression parser is infallible. Check its fallback
 // references and transform symbols before accepting a source declaration.
-fn expression_error(expression: &RuleExpression<'_>) -> Option<GrammarSourceDiagnosticCode> {
+fn expression_error<'g>(
+    expression: &RuleExpression<'g>,
+) -> Option<(GrammarSourceDiagnosticCode, Option<&'g str>)> {
     use GrammarSourceDiagnosticCode as Code;
     let mut error = None;
     let branches = expression.alternatives();
@@ -316,29 +325,29 @@ fn expression_error(expression: &RuleExpression<'_>) -> Option<GrammarSourceDiag
                 .iter()
                 .any(|prior| prior.alternative_name() == Some(name))
         {
-            return Some(Code::DuplicateAlternative);
+            return Some((Code::DuplicateAlternative, Some(name)));
         }
     }
     expression.visit(&mut |expr| match expr {
         RuleExpression::Alternative { name, .. }
             if !valid_name(name) || !branches.iter().any(|branch| core::ptr::eq(branch, expr)) =>
         {
-            error.get_or_insert(Code::InvalidAlternative);
+            error.get_or_insert((Code::InvalidAlternative, Some(*name)));
         }
         RuleExpression::Rule(name) if !valid_name(name) => {
-            error.get_or_insert(Code::InvalidExpression);
+            error.get_or_insert((Code::InvalidExpression, Some(*name)));
         }
         RuleExpression::CharacterClass(body) if !crate::class::valid_class(body) => {
-            error.get_or_insert(Code::InvalidExpression);
+            error.get_or_insert((Code::InvalidExpression, Some(*body)));
         }
         RuleExpression::Sequence(items) if items.is_empty() => {
-            error.get_or_insert(Code::InvalidExpression);
+            error.get_or_insert((Code::InvalidExpression, None));
         }
         RuleExpression::Transform {
             output: TransformOutput::Symbol(symbol),
             ..
         } if symbol.is_empty() || symbol.contains(['(', ')']) => {
-            error.get_or_insert(Code::InvalidAction);
+            error.get_or_insert((Code::InvalidAction, Some(*symbol)));
         }
         _ => {}
     });

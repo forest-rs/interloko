@@ -13,6 +13,9 @@ pub struct RuleCall<'g> {
     pub branch: AlternativeId,
     /// Referenced rule name without `super.` or arguments.
     pub name: &'g str,
+    /// Byte range of the referenced name in the branch author's grammar
+    /// source, when parsed from text. Excludes `super.` and arguments.
+    pub span: Option<crate::Span>,
     /// Declaration selected by the matcher, or `None` for an unresolved name.
     /// Resolution alone does not guarantee correct argument count.
     pub target: Option<DeclarationId>,
@@ -184,13 +187,12 @@ impl<'g> Grammar<'g> {
             }
             let start = calls.len();
             for (branch, expression, author) in grammar.branches(id) {
-                let params = &author
+                let source = author
                     .declaration(branch.declaration)
-                    .expect("branch author")
-                    .params;
+                    .expect("branch author");
                 expression.visit(&mut |expr| {
                     let Some(Reference::Call { name, target }) =
-                        self.reference(author, params, expr)
+                        self.reference(author, &source.params, expr)
                     else {
                         return;
                     };
@@ -206,6 +208,7 @@ impl<'g> Grammar<'g> {
                     calls.push(RuleCall {
                         branch,
                         name,
+                        span: source.fragment_span(name),
                         target,
                     });
                 });
