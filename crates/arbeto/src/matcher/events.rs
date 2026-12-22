@@ -131,7 +131,7 @@ pub(super) fn visit<'a, 'g, 's>(
     else {
         unreachable!("replay reached the same batch boundary")
     };
-    for i in context.arena.nodes[root].children.clone() {
+    for i in context.arena.children(root) {
         at = context.visit_tree(context.arena.links[i], at, &mut |_| None, &mut emit);
     }
     context.trivia_between(at, end, |t| emit(SyntaxEvent::Token(t)));
@@ -238,25 +238,26 @@ impl<'g, 's> ParseContext<'_, '_, 'g, 's> {
     ) -> usize {
         loop {
             let node = &self.arena.nodes[link.node];
-            let children = node.children.clone();
+            let decision = self.arena.decision(link.node);
             let span = Span::new(
                 self.source_offset + node.start,
                 self.source_offset + node.end,
             );
-            let (kind, origin, alternative_name) = match node.decision {
+            let (kind, origin, alternative_name) = match decision {
                 Decision::Rule(id, label) | Decision::Token(id, label) => {
                     let name = self
                         .root_lookup
                         .declaration(id.declaration)
                         .expect("matched declaration")
                         .name;
-                    let kind = if matches!(node.decision, Decision::Rule(..)) {
+                    let kind = if matches!(decision, Decision::Rule(..)) {
                         SyntaxKind::Rule { name }
                     } else {
                         SyntaxKind::Token { name }
                     };
                     (kind, Some(id), label)
                 }
+                Decision::Terminal(id) => (self.root_lookup.terminal_kind(id), None, None),
                 Decision::Leaf(kind) => (kind, None, None),
                 Decision::Inline => unreachable!("inline children are spliced into their parent"),
             };
@@ -276,7 +277,7 @@ impl<'g, 's> ParseContext<'_, '_, 'g, 's> {
                 emit.event(SyntaxEvent::Start(element));
                 cursor = span.start;
                 self.arena.ancestors.push(Ancestor {
-                    remaining: children,
+                    remaining: self.arena.children(link.node),
                     end: span.end,
                 });
             } else {
@@ -358,7 +359,7 @@ impl<'g, 's> ParseContext<'_, '_, 'g, 's> {
                 TriviaPolicy::Rule(name) => {
                     let id = self.trivia_node(pos, name);
                     let node = &self.arena.nodes[id];
-                    let Decision::Token(id, label) = node.decision else {
+                    let Decision::Token(id, label) = self.arena.decision(id) else {
                         unreachable!("custom trivia matches as a token");
                     };
                     (node.end, Some(name), label, Some(id))
