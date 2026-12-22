@@ -6,6 +6,7 @@ use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use core::{num::NonZeroU32, ops::Range};
 
 use super::{Grammar, Origin, RuleExpression, RuleId, RuleShape, TriviaMode};
+use crate::class::Class;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Program<'g> {
@@ -16,7 +17,7 @@ pub(crate) struct Program<'g> {
     applications: Vec<Application>,
     parameters: Vec<(usize, Scope)>,
     code: Vec<Op<'g>>,
-    terminals: Vec<(Terminal<'g>, Option<u128>)>,
+    terminals: Vec<(Terminal<'g>, Option<Class>)>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -299,8 +300,9 @@ impl<'g> Program<'g> {
         self.code[index]
     }
 
-    pub(crate) fn terminal(&self, index: usize) -> (Terminal<'g>, Option<u128>) {
-        self.terminals[index]
+    pub(crate) fn terminal(&self, index: usize) -> (Terminal<'g>, Option<&Class>) {
+        let (terminal, class) = &self.terminals[index];
+        (*terminal, class.as_ref())
     }
 
     fn lower_choice<'a>(
@@ -486,11 +488,11 @@ impl<'g> Program<'g> {
 
     fn emit_terminal(&mut self, pool: &mut Pool<'_, 'g>, terminal: Terminal<'g>) {
         let index = pool.terminals.entry(terminal).or_insert_with(|| {
-            let ascii = match terminal {
-                Terminal::Class(class) => Some(crate::class::ascii_mask(class)),
+            let compiled = match terminal {
+                Terminal::Class(class) => Some(Class::new(class)),
                 _ => None,
             };
-            self.terminals.push((terminal, ascii));
+            self.terminals.push((terminal, compiled));
             self.terminals.len() - 1
         });
         self.code.push(Op::Match(*index));

@@ -1,5 +1,6 @@
 //! Shared character-class scanner for grammar validation and matching.
 
+use alloc::{boxed::Box, vec::Vec};
 use core::str::Chars;
 
 enum Atom {
@@ -37,55 +38,163 @@ pub(crate) fn valid_class(class: &str) -> bool {
     true
 }
 
-pub(crate) fn ascii_mask(class: &str) -> u128 {
-    let mut bits = 0;
-    for b in 0..=127u8 {
-        if character_class_contains(class, char::from(b)) {
-            bits |= 1 << b;
-        }
-    }
-    bits
+/// ASCII membership is one bit test. Only ranges reaching beyond ASCII
+/// need storage, even for negated classes like `[^"]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Class {
+    ascii: u128,
+    unicode: Box<[(char, char)]>,
+    negated: bool,
 }
 
-pub(crate) fn character_class_contains(class: &str, ch: char) -> bool {
-    let (negated, body) = match class.strip_prefix('^') {
-        Some(rest) => (true, rest),
-        None => (false, class),
-    };
-    let mut chars = body.chars();
+impl Class {
+    pub(crate) fn new(class: &str) -> Self {
+        let mut unicode = Vec::new();
+        let ascii = compile(class, |start, end| unicode.push((start, end)));
+        Self {
+            ascii,
+            unicode: unicode.into_boxed_slice(),
+            negated: class.starts_with('^'),
+        }
+    }
+
+    /// When every non-ASCII scalar has the same answer we can test
+    /// bytes directly. All bytes of a UTF-8 scalar then pass or stop
+    /// together, so the returned position is still a character boundary.
+    pub(crate) fn prefix_len(&self, source: &str) -> usize {
+        if self.unicode.is_empty() {
+            return source
+                .bytes()
+                .take_while(|&b| {
+                    if b.is_ascii() {
+                        self.ascii & (1 << b) != 0
+                    } else {
+                        self.negated
+                    }
+                })
+                .count();
+        }
+        source
+            .char_indices()
+            .find(|&(_, ch)| !self.contains(ch))
+            .map_or(source.len(), |(i, _)| i)
+    }
+
+    #[inline]
+    pub(crate) fn contains(&self, ch: char) -> bool {
+        if ch.is_ascii() {
+            self.ascii & (1 << ch as u8) != 0
+        } else {
+            self.negated != self.unicode.iter().any(|&(lo, hi)| lo <= ch && ch <= hi)
+        }
+    }
+}
+
+pub(crate) fn ascii_mask(class: &str) -> u128 {
+    compile(class, |_, _| {})
+}
+
+const fn mask(lo: u8, hi: u8) -> u128 {
+    (u128::MAX << lo) & (u128::MAX >> (127 - hi))
+}
+
+// Prediction and matching must agree. Build the mask without allocating
+// when only the possible leading bytes are needed.
+fn compile(class: &str, mut unicode: impl FnMut(char, char)) -> u128 {
+    const DIGITS: u128 = mask(b'0', b'9');
+    const WORD: u128 = DIGITS | mask(b'A', b'Z') | mask(b'a', b'z') | (1 << b'_');
+    const SPACE: u128 = (1 << b' ') | mask(9, 10) | mask(12, 13);
+    let mut bits = 0;
+    let mut chars = class.strip_prefix('^').unwrap_or(class).chars();
     while let Some(item) = atom(&mut chars) {
-        let matched = match item {
-            Atom::Escaped(escape) => escape_matches(escape, ch),
+        let (start, end) = match item {
+            Atom::Escaped(c @ ('d' | 'D' | 'w' | 'W' | 's' | 'S')) => {
+                let set = match c {
+                    'd' | 'D' => DIGITS,
+                    'w' | 'W' => WORD,
+                    _ => SPACE,
+                };
+                if c.is_ascii_uppercase() {
+                    bits |= !set;
+                    unicode('\u{80}', char::MAX);
+                } else {
+                    bits |= set;
+                }
+                continue;
+            }
+            Atom::Escaped(c) => {
+                let ch = match c {
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    _ => c,
+                };
+                (ch, ch)
+            }
             Atom::Scalar(start) => {
                 let mut lookahead = chars.clone();
                 if lookahead.next() == Some('-')
                     && let Some(Atom::Scalar(end)) = atom(&mut lookahead)
                 {
                     chars = lookahead;
-                    (start..=end).contains(&ch)
+                    (start, end)
                 } else {
-                    start == ch
+                    (start, start)
                 }
             }
         };
-        if matched {
-            return !negated;
+        if start.is_ascii() {
+            bits |= mask(start as u8, end.min('\x7f') as u8);
+        }
+        if !end.is_ascii() {
+            unicode(start, end);
         }
     }
-    negated
+    if class.starts_with('^') { !bits } else { bits }
 }
 
-fn escape_matches(escape: char, ch: char) -> bool {
-    match escape {
-        'd' => ch.is_ascii_digit(),
-        'D' => !ch.is_ascii_digit(),
-        'w' => ch == '_' || ch.is_ascii_alphanumeric(),
-        'W' => !(ch == '_' || ch.is_ascii_alphanumeric()),
-        's' => matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0c'),
-        'S' => !matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0c'),
-        'n' => ch == '\n',
-        'r' => ch == '\r',
-        't' => ch == '\t',
-        other => ch == other,
+#[cfg(test)]
+pub(crate) fn character_class_contains(class: &str, ch: char) -> bool {
+    Class::new(class).contains(ch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whitespace_shorthand_keeps_its_grammar_specific_set() {
+        let space = Class::new(r"\s");
+        let other = Class::new(r"\S");
+        for c in (0..=127u8).map(char::from).chain(['\u{a0}', '\u{2003}']) {
+            assert_eq!(space.contains(c), c.is_ascii_whitespace());
+            assert_ne!(space.contains(c), other.contains(c));
+        }
+    }
+
+    #[test]
+    fn compiled_classes_cover_ascii_boundaries_and_unicode_complements() {
+        for (text, expected) in [
+            (r"a-\u{3bb}", ('a'..='λ')),
+            (r"\u{0}-\u{10ffff}", ('\0'..=char::MAX)),
+            ("λ-ω", ('λ'..='ω')),
+        ] {
+            let class = Class::new(text);
+            let inverse = Class::new(&alloc::format!("^{text}"));
+            for c in
+                (0..=127u8)
+                    .map(char::from)
+                    .chain(['\u{80}', 'é', 'λ', 'π', 'ω', '🦀', char::MAX])
+            {
+                assert_eq!(class.contains(c), expected.contains(&c));
+                assert_ne!(class.contains(c), inverse.contains(c));
+            }
+        }
+        let text = "aλ🦀b";
+        for (class, prefix) in [("a-z", "a"), ("^b", "aλ🦀"), ("aλ", "aλ"), ("^λ", "a")] {
+            assert_eq!(Class::new(class).prefix_len(text), prefix.len());
+        }
+        assert!(Class::new(r"\W").contains('λ'));
+        assert!(!Class::new(r"^\D").contains('🦀'));
     }
 }
