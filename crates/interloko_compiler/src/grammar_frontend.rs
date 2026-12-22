@@ -4358,16 +4358,17 @@ mod tests {
                 .map(DiagnosticArgValue::render)
                 .collect::<Vec<_>>(),
             [
+                // Required definition keywords precede optional modifiers.
+                "`class`",
+                "`generic`",
+                "`method`",
+                "`function`",
+                "`constant`",
                 "`sealed`",
                 "`open`",
                 "`abstract`",
                 "`concrete`",
-                "`class`",
                 "`strict`",
-                "`generic`",
-                "`method`",
-                "`function`",
-                "`constant`"
             ]
         );
         let fact = report

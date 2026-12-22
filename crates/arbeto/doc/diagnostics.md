@@ -43,6 +43,12 @@ assert_eq!(report.matched().map(|root| root.text()), Some("ok"));
 assert_eq!(report.errors.first().map(|error| error.span), Some(Span::new(8, 12)));
 ```
 
+Use [`Parser::explain`](crate::Parser::explain) to show which rules led
+to the error. Resolve a frame's declaration with [`Grammar::declaration`](crate::Grammar::declaration)
+to open the grammar alongside the input. For editor positions, build a
+[`LineIndex`](crate::LineIndex) for each source and convert its byte spans
+with the editor's position encoding.
+
 Indexed parses also expose [`ParseMetrics`](crate::ParseMetrics).
 The counters show memo hits, misses and entries compared during lookups.
 Each lookup searches only the entries for one input position. A memo hit
