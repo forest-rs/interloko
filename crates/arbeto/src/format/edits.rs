@@ -1,12 +1,13 @@
 //! Collect whitespace replacements from the two parses already checked by the formatter.
 
-use arbeto::{Parse, Parser, Span, SyntaxNode};
+use crate::{Parse, Parser, Span, SyntaxNode};
 
-use crate::{
-    checked,
+use super::{
+    Error, checked,
     layout::{Doc, Docs},
     whitespace,
 };
+use alloc::{string::String, vec::Vec};
 
 /// Which edge of new whitespace should keep a cursor at an insertion point
 /// or inside a replaced gap?
@@ -22,7 +23,7 @@ struct Change {
     old: Span,
     // The output position after this edit includes all earlier edits.
     new_end: usize,
-    replacement: std::ops::Range<usize>,
+    replacement: core::ops::Range<usize>,
 }
 
 /// Checked formatting edits against one immutable UTF-8 file.
@@ -55,8 +56,8 @@ impl<'s> FormatEdits<'s> {
         parsed: &Parse<'g, '_>,
         width: usize,
         build: impl for<'a, 't> Fn(SyntaxNode<'a, 'g, 't>) -> (Docs<'t>, Doc),
-    ) -> Result<(), String> {
-        self.collect(parser, rule, crate::intact(parsed)?, width, build)
+    ) -> Result<(), Error> {
+        self.collect(parser, rule, super::intact(parsed)?, width, build)
     }
 
     /// Format an independently parseable, unbound rule already present in a
@@ -68,16 +69,16 @@ impl<'s> FormatEdits<'s> {
         node: SyntaxNode<'_, 'g, '_>,
         width: usize,
         build: impl for<'a, 't> Fn(SyntaxNode<'a, 'g, 't>) -> (Docs<'t>, Doc),
-    ) -> Result<(), String> {
-        let arbeto::SyntaxKind::Rule { name } = node.element().kind else {
-            return Err("expected a named statement".into());
+    ) -> Result<(), Error> {
+        let crate::SyntaxKind::Rule { name } = node.element().kind else {
+            return Err(Error::Unnamed);
         };
         if node.element().binding_name.is_some()
             || node
                 .walk()
-                .any(|n| n.element().kind.role() == arbeto::SyntaxRole::RecoveryError)
+                .any(|n| n.element().kind.role() == crate::SyntaxRole::RecoveryError)
         {
-            return Err("expected an intact, unbound statement".into());
+            return Err(Error::BoundOrDamaged);
         }
         self.collect(parser, name, node, width, build)
     }
@@ -89,10 +90,10 @@ impl<'s> FormatEdits<'s> {
         root: SyntaxNode<'_, 'g, '_>,
         width: usize,
         build: impl for<'a, 't> Fn(SyntaxNode<'a, 'g, 't>) -> (Docs<'t>, Doc),
-    ) -> Result<(), String> {
+    ) -> Result<(), Error> {
         let span = root.span();
         if span.start < self.through || self.source.get(span.start..span.end) != Some(root.text()) {
-            return Err("format regions must match the original file in source order".into());
+            return Err(Error::SourceMismatch);
         }
         checked(parser, rule, root, width, build, |after| {
             // Structural equivalence pairs repeated tokens unambiguously.
@@ -177,7 +178,7 @@ fn gaps(root: SyntaxNode<'_, '_, '_>) -> impl Iterator<Item = Span> {
     root.leaves()
         .filter(|&n| !whitespace(n) && !n.span().is_empty())
         .map(|n| n.span())
-        .chain(std::iter::once(Span::new(span.end, span.end)))
+        .chain(core::iter::once(Span::new(span.end, span.end)))
         .map(move |next| {
             let gap = Span::new(end, next.start);
             end = next.end;
@@ -188,7 +189,8 @@ fn gaps(root: SyntaxNode<'_, '_, '_>) -> impl Iterator<Item = Span> {
 #[cfg(test)]
 mod tests {
     use super::{Affinity::*, *};
-    use arbeto::Grammar;
+    use crate::Grammar;
+    use alloc::borrow::ToOwned;
 
     fn grammar() -> Grammar<'static> {
         Grammar::compile(
@@ -293,7 +295,7 @@ mod tests {
         let error = edits
             .format_node(&mut parser, node, 80, |_| output(" a b"))
             .unwrap_err();
-        assert!(error.contains("boundary"));
+        assert_eq!(error, Error::BoundaryChanged);
         assert!(
             edits
                 .format_node(&mut parser, node, 80, |_| output("b a"))

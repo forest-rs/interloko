@@ -6,7 +6,7 @@ mod format;
 mod measure;
 
 use arbeto::{Document, Grammar, Span, parse_grammar_source};
-use arbeto_example_tools::{Affinity, FormatEdits};
+use arbeto::format::{Affinity, FormatEdits};
 use arbeto::Selectors;
 use measure::measure_batch;
 use std::hint::black_box;

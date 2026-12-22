@@ -1,12 +1,12 @@
 //! Lay out Turtle lists without expanding shorthand or changing RDF terms.
 
 use arbeto::Selectors;
-use arbeto::{Grammar, Parse, Parser, Span, SyntaxKind, SyntaxNode};
-use arbeto_example_tools::{
+use arbeto::format::{
     FormatEdits,
     layout::{Doc, Docs},
     whitespace,
 };
+use arbeto::{Grammar, Parse, Parser, Span, SyntaxKind, SyntaxNode};
 
 /// One view of an immutable file revision. The tree owns the syntax.
 /// Cursors here borrow the enabled statements in source order.
@@ -78,7 +78,9 @@ impl<'a, 's> StatementIndex<'a, 's> {
         };
         let mut edits = FormatEdits::new(self.source);
         for &item in nodes {
-            edits.format_node(parser, item, width, |root| document(rules, root, self.crlf))?;
+            edits
+                .format_node(parser, item, width, |root| document(rules, root, self.crlf))
+                .map_err(|e| e.to_string())?;
         }
         Ok(edits)
     }
@@ -311,7 +313,7 @@ fn comments_between_list_items_survive_wrapping() {
             let result =
                 format(&input, width).unwrap_or_else(|e| panic!("{input} at {width}: {e}"));
             let after = parser.parse("document", &result, 0).unwrap();
-            assert!(arbeto_example_tools::same_syntax(&parsed, &after));
+            assert!(arbeto::format::same_syntax(&parsed, &after));
             assert!(result.contains(" # π\n  "));
         }
     }
@@ -324,7 +326,7 @@ fn a_caret_selects_one_statement_in_a_damaged_file() {
     let edits = super::format_edits(input, 80, Some(Span::new(caret, caret))).unwrap();
     let output = edits.apply();
     assert_eq!(output, "# π\n<s><p>'x.y', .\n<s> <p> 1, 2 .\n<s><p>1,2.");
-    assert!(arbeto_example_tools::same_syntax(
+    assert!(arbeto::format::same_syntax(
         &super::recover(input),
         &super::recover(&output)
     ));
@@ -362,7 +364,7 @@ fn suppression_is_top_level_and_independent_of_selection() {
 fn one_statement_exhausting_its_budget_cannot_starve_the_next() {
     let long = format!(
         "<a><b>\"{}\".",
-        "x".repeat(arbeto_example_tools::layout::DEFAULT_BUDGET)
+        "x".repeat(arbeto::format::layout::DEFAULT_BUDGET)
     );
     let source = format!("{long}\r\n<s><p><one>,<two>.");
     let out = format(&source, 14).unwrap();

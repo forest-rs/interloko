@@ -2,8 +2,8 @@
 
 use std::process::Command;
 
+use arbeto::format::{Affinity, FormatEdits};
 use arbeto::{Span, SyntaxRole};
-use arbeto_example_tools::{Affinity, FormatEdits};
 
 use super::{GRAMMAR, Method};
 

@@ -64,9 +64,10 @@ pub fn format(source: &str, width: usize) -> Result<String, String> {
     let parsed = parser
         .parse("method", source, 0)
         .map_err(|error| method_error(&grammar, source, error))?;
-    arbeto_example_tools::format_checked(&mut parser, "method", &parsed, width, |root| {
+    arbeto::format::render(&mut parser, "method", &parsed, width, |root| {
         format::document(&rules, root)
     })
+    .map_err(|e| e.to_string())
 }
 
 fn method<'s>(grammar: &Grammar<'static>, source: &'s str) -> Result<Method<'s>, String> {

@@ -16,8 +16,7 @@ publish = false
 name = "editor"
 path = "$root/benchmarks/arbeto_languages/editor.rs"
 [dependencies]
-arbeto = { path = "$root/crates/arbeto" }
-arbeto_example_tools = { path = "$root/examples/arbeto_tools" }
+arbeto = { path = "$root/crates/arbeto", features = ["format"] }
 stats_alloc = { version = "0.1.10", optional = true }
 EOF
 rustc -V

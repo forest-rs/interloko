@@ -7,6 +7,8 @@ mod class;
 mod document;
 mod error;
 mod expr;
+#[cfg(feature = "format")]
+pub mod format;
 mod grammar;
 pub mod highlight;
 mod matcher;

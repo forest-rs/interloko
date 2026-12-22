@@ -11,6 +11,12 @@ keywords = ["grammar", "parser", "packrat", "peg", "no-std"]
 categories = ["parsing", "no-std"]
 readme = "README.md"
 
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+format = []
+
 [dependencies]
 opinionated.workspace = true
 

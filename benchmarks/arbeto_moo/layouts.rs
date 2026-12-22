@@ -5,7 +5,7 @@ mod measure;
 
 #[path = "../../examples/arbeto_moo/src/format.rs"]
 mod format;
-use arbeto_example_tools::layout::{DEFAULT_BUDGET, Strategy};
+use arbeto::format::layout::{DEFAULT_BUDGET, Strategy};
 use measure::measure_batch;
 use std::hint::black_box;
 

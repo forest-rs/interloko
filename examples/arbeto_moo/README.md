@@ -196,7 +196,7 @@ bitwise and shift operators. Try `--toaststunt --format` with
 `return [a->b[^]^2,c->d<<1];`.
 
 [Language code](src/format.rs) offers flat and indented alternatives for
-calls and collections. The [layout engine](../arbeto_tools/src/layout.rs) considers the
+calls and collections. The [layout engine](../../crates/arbeto/src/format/layout.rs) considers the
 whole verb. It minimizes excess columns, then line breaks, then the ending
 column. Width is a preference. Long literals and existing statement breaks
 are preserved. A comment between arguments keeps that group verbatim.
