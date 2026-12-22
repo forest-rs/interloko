@@ -1,10 +1,14 @@
 //! Offer whitespace choices for a complete verb. Keep the spelling and
 //! ownership of every token, including comments, through both passes.
 
-use arbeto::{Grammar, Span, SyntaxElement, SyntaxKind, SyntaxNode};
+use arbeto::{Grammar, Span, SyntaxKind, SyntaxNode};
 
-use crate::layout::{Doc, Docs};
-use crate::{Rules, invalid_verb};
+use crate::invalid_verb;
+use arbeto_example_tools::{
+    Rules,
+    layout::{Doc, Docs},
+    whitespace,
+};
 
 const ROLES: &[&str] = &["infix", "delimited"];
 
@@ -31,44 +35,8 @@ pub(super) fn format(
     let parsed = parser
         .parse("verb", source, 0)
         .map_err(|e| invalid_verb(grammar, source, e.span.start))?;
-    let (docs, root) = document(rules, parsed.root());
-    let Some(candidate) = docs.render(root, width) else {
-        // Preserve the whole verb if the layout budget is exhausted.
-        return Ok(source.to_owned());
-    };
-    drop(docs);
-    if candidate != source {
-        let reparsed = parser
-            .parse("verb", &candidate, 0)
-            .map_err(|_| "formatting produced invalid syntax")?;
-        if !shape(parsed.root()).eq(shape(reparsed.root())) {
-            return Err("formatting changed the syntax of the verb".into());
-        }
-        let (docs, root) = document(rules, reparsed.root());
-        if docs.render(root, width).as_deref() != Some(&candidate) {
-            return Err("formatting did not stabilize".into());
-        }
-    }
-    Ok(candidate)
-}
-
-fn whitespace(n: SyntaxNode<'_, '_, '_>) -> bool {
-    matches!(n.element().kind, SyntaxKind::Trivia { .. })
-        && n.element().alternative_name == Some("whitespace")
-}
-
-// Preorder plus child counts determines the tree. Erase changed byte spans
-// and branch text, retaining labels, bindings, origins and exact leaves.
-fn shape<'a, 'g, 's>(
-    root: SyntaxNode<'a, 'g, 's>,
-) -> impl Iterator<Item = (SyntaxElement<'g, 's>, usize)> {
-    root.walk().filter(|&n| !whitespace(n)).map(|n| {
-        let mut e = n.element();
-        e.span = Span::new(0, 0);
-        if n.subtree_len() > 1 {
-            e.text = "";
-        }
-        (e, n.children().filter(|&c| !whitespace(c)).count())
+    arbeto_example_tools::format_checked(&mut parser, "verb", &parsed, width, |root| {
+        document(rules, root)
     })
 }
 
@@ -258,7 +226,7 @@ mod tests {
         let mut parser = grammar.parser();
         let membership = parser.parse("verb", "return x in y;", 0).unwrap();
         let identifier = parser.parse("verb", "return xiny;", 0).unwrap();
-        assert!(!shape(membership.root()).eq(shape(identifier.root())));
+        assert!(!arbeto_example_tools::same_syntax(&membership, &identifier));
         assert_eq!(rendered(None, "return x  in\ty;", 80), "return x in y;");
     }
 
@@ -335,7 +303,7 @@ mod tests {
         let rules = rules(&grammar).unwrap();
         let source = format!(
             "return f(a,b)+\"{}\";",
-            "x".repeat(crate::layout::DEFAULT_BUDGET)
+            "x".repeat(arbeto_example_tools::layout::DEFAULT_BUDGET)
         );
         let parse = grammar.parser().parse("verb", &source, 0).unwrap();
         let (docs, root) = document(&rules, parse.root());

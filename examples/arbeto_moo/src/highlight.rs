@@ -1,8 +1,6 @@
 //! Assign scopes to syntax tokens in source order without building a tree.
 
-use std::fmt::Write;
-
-use arbeto::{Grammar, SyntaxEvent};
+use arbeto::Grammar;
 
 use crate::{Rules, invalid_verb};
 
@@ -12,32 +10,8 @@ pub(super) fn highlight(
     rules: &Rules,
     source: &str,
 ) -> Result<String, String> {
-    let mut output = String::new();
-    // A binding belongs to the parent that matched the token. Keep that
-    // context even when the same spelling has a different scope elsewhere.
-    let mut parents = Vec::new();
-    grammar
-        .parser()
-        .visit("verb", source, 0, |event| match event {
-            SyntaxEvent::Start(parent) => parents.push(parent),
-            SyntaxEvent::Finish => {
-                parents.pop();
-            }
-            SyntaxEvent::Token(token) => {
-                let parent = *parents.last().expect("tokens belong to a region");
-                if let Some(scope) = rules.child(parent, token) {
-                    let span = token.span;
-                    writeln!(
-                        output,
-                        "{}..{} {scope} {:?}",
-                        span.start, span.end, token.text
-                    )
-                    .unwrap();
-                }
-            }
-        })
-        .map_err(|error| invalid_verb(grammar, source, error.span.start))?;
-    Ok(output)
+    arbeto_example_tools::highlight(grammar, "verb", source, rules)
+        .map_err(|error| invalid_verb(grammar, source, error.span.start))
 }
 
 #[cfg(test)]

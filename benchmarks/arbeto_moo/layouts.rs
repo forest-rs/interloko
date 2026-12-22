@@ -5,14 +5,8 @@ mod measure;
 
 #[path = "../../examples/arbeto_moo/src/format.rs"]
 mod format;
-#[path = "../../examples/arbeto_moo/src/layout.rs"]
-mod layout;
-#[path = "../../examples/arbeto_moo/src/rules.rs"]
-mod rules;
-
-use layout::{DEFAULT_BUDGET, Strategy};
+use arbeto_example_tools::layout::{DEFAULT_BUDGET, Strategy};
 use measure::measure_batch;
-use rules::Rules;
 use std::hint::black_box;
 
 fn invalid_verb(_: &arbeto::Grammar<'_>, _: &str, offset: usize) -> String {

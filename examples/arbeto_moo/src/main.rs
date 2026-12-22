@@ -4,8 +4,6 @@
 mod ast;
 mod format;
 mod highlight;
-mod layout;
-mod rules;
 #[cfg(test)]
 mod tests;
 mod textdump;
@@ -15,8 +13,8 @@ use std::io::{self, Read};
 use std::{env, fs, process::ExitCode};
 
 use arbeto::{Grammar, Parse, Parser, line_column_at_byte_offset, parse_grammar_source};
+use arbeto_example_tools::Rules;
 use ast::{Ast, Kind, NodeId};
-use rules::Rules;
 
 const SAMPLE: &str = include_str!("../sample.moo");
 const USAGE: &str = "usage: arbeto_moo [--moor|--toaststunt] [--ast|--format [--width N]|--highlight|--recover|--round-trip|--textdump|--catalog|--value] [file|-]";
@@ -177,20 +175,14 @@ fn invalid_verb(grammar: &Grammar<'_>, source: &str, offset: usize) -> String {
 }
 
 fn highlight_rules(grammar: &Grammar<'_>) -> Result<Rules<'static>, String> {
-    Rules::compile(
+    Rules::highlights(
         grammar,
-        "highlight",
         &[
             ("lambdamoo", include_str!("../lambdamoo/highlight.arbeto")),
             ("maps", include_str!("../maps/highlight.arbeto")),
             ("moor", include_str!("../moor/highlight.arbeto")),
             ("toaststunt", include_str!("../toaststunt/highlight.arbeto")),
         ],
-        |scope| {
-            scope.split('.').all(|part| {
-                !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-            })
-        },
     )
 }
 

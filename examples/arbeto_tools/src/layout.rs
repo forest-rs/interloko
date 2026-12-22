@@ -4,10 +4,12 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-pub(super) const DEFAULT_BUDGET: usize = 250_000;
+/// Default work limit per formatted item.
+pub const DEFAULT_BUDGET: usize = 250_000;
 
+/// Handle to a layout in its originating [`Docs`] arena.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(super) struct Doc(usize);
+pub struct Doc(usize);
 
 #[derive(Clone)]
 enum Node<'s> {
@@ -20,21 +22,23 @@ enum Node<'s> {
 
 /// Children always precede parents. Flat and broken layouts can share them.
 #[derive(Default)]
-pub(super) struct Docs<'s> {
+pub struct Docs<'s> {
     nodes: Vec<Node<'s>>,
     children: Vec<Doc>,
 }
 
+/// How to choose between alternative layouts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Strategy {
+pub enum Strategy {
     /// Commit to a layout before considering the following text.
     Local,
     /// Keep tradeoffs until the entire item has been considered.
     Optimal,
 }
 
+/// Output and search costs for one layout.
 #[derive(Default)]
-pub(super) struct Report {
+pub struct Report {
     /// None means the caller must preserve the item. Never return a prefix.
     pub text: Option<String>,
     /// Evaluations, candidate combinations and bytes processed.
@@ -52,10 +56,12 @@ impl<'s> Docs<'s> {
         id
     }
 
+    /// Insert text verbatim, preserving internal whitespace.
     pub fn text(&mut self, text: &'s str) -> Doc {
         self.push(Node::Text(text))
     }
 
+    /// Break the line and apply the current indentation.
     pub fn line(&mut self) -> Doc {
         self.push(Node::Line)
     }
@@ -66,6 +72,7 @@ impl<'s> Docs<'s> {
         self.push(Node::Nest(spaces, body))
     }
 
+    /// Lay out the parts in sequence without separators.
     pub fn concat(&mut self, parts: impl IntoIterator<Item = Doc>) -> Doc {
         let mut parts = parts.into_iter();
         let Some(first) = parts.next() else {
@@ -79,15 +86,18 @@ impl<'s> Docs<'s> {
         self.push(Node::Concat(first, start..self.children.len()))
     }
 
+    /// Offer two legal spellings, preferring the first in a tie.
     pub fn choice(&mut self, preferred: Doc, other: Doc) -> Doc {
         self.push(Node::Choice(preferred, other))
     }
 
+    /// Resolve the full item with the default budget, returning `None` on exhaustion.
     pub fn render(&self, root: Doc, width: usize) -> Option<String> {
         self.resolve(root, width, Strategy::Optimal, DEFAULT_BUDGET)
             .text
     }
 
+    /// Choose a layout under an explicit work limit and report the search cost.
     pub fn resolve(&self, root: Doc, width: usize, strategy: Strategy, budget: usize) -> Report {
         let mut search = Search {
             docs: self,

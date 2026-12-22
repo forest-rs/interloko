@@ -1,0 +1,14 @@
+[package]
+name = "arbeto_example_tools"
+description = "Shared syntax tools for the Arbeto examples"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+arbeto.workspace = true
+
+[lints]
+workspace = true
