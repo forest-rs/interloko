@@ -75,6 +75,14 @@ which results it can reuse. Backtracking may repeat callbacks, so keep
 effects reversible until success. A [work limit](Parser::set_reduction_limit)
 guards against excessive retries.
 
+### Highlighting
+
+Compile [`Selectors`] once for a grammar. A selector like
+`call:callee @function` distinguishes a function name from other uses
+of the same identifier rule. [`highlight::visit`] streams spans from
+a successful parse. [`highlight::visit_tree`] also works on recovered
+syntax and subtrees. Both report byte offsets in the original file.
+
 ### Parsing multiple regions
 
 When the host already knows the boundaries of independent records, use

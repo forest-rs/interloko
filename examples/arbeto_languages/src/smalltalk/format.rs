@@ -1,15 +1,15 @@
 //! Offer a break before each keyword of a send or each arm of a cascade.
 //! The method header, existing line breaks, comments and literals stay intact.
 
+use arbeto::Selectors;
 use arbeto::{Grammar, Span, SyntaxKind, SyntaxNode};
 use arbeto_example_tools::{
-    Rules,
     layout::{Doc, Docs},
     whitespace,
 };
 
-pub(super) fn rules(grammar: &Grammar<'_>) -> Result<Rules<'static>, String> {
-    Rules::compile(
+pub(super) fn rules(grammar: &Grammar<'_>) -> Result<Selectors<'static>, String> {
+    Selectors::compile(
         grammar,
         "format",
         &[("smalltalk", include_str!("../../smalltalk/format.arbeto"))],
@@ -22,7 +22,7 @@ pub(super) fn rules(grammar: &Grammar<'_>) -> Result<Rules<'static>, String> {
     )
 }
 
-pub(super) fn document<'s>(rules: &Rules<'_>, root: SyntaxNode<'_, '_, 's>) -> (Docs<'s>, Doc) {
+pub(super) fn document<'s>(rules: &Selectors<'_>, root: SyntaxNode<'_, '_, 's>) -> (Docs<'s>, Doc) {
     let mut docs = Docs::default();
     let space = docs.text(" ");
     let source = root.text();
@@ -54,7 +54,7 @@ struct Continuation {
 
 struct Builder<'a, 's> {
     docs: Docs<'s>,
-    rules: &'a Rules<'a>,
+    rules: &'a Selectors<'a>,
     source: &'s str,
     base: usize,
     newline: Doc,

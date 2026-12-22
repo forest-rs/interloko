@@ -35,8 +35,8 @@ fn method_error(
     super::diagnostic(source, &error, label)
 }
 
-fn highlight_rules(grammar: &Grammar<'_>) -> Result<arbeto_example_tools::Rules<'static>, String> {
-    arbeto_example_tools::Rules::highlights(
+fn highlight_rules(grammar: &Grammar<'_>) -> Result<arbeto::Selectors<'static>, String> {
+    arbeto::Selectors::highlights(
         grammar,
         &[("smalltalk", include_str!("../smalltalk/highlight.arbeto"))],
     )
@@ -46,14 +46,14 @@ fn highlight_rules(grammar: &Grammar<'_>) -> Result<arbeto_example_tools::Rules<
 pub fn highlight(source: &str) -> Result<String, String> {
     let grammar = super::compile(GRAMMAR, &[]);
     if let Ok(scopes) =
-        arbeto_example_tools::highlight(&grammar, "method", source, &highlight_rules(&grammar)?)
+        arbeto::highlight::render(&grammar, "method", source, &highlight_rules(&grammar)?)
     {
         return Ok(scopes);
     }
     let grammar = super::compile(GRAMMAR, &[EDITING]);
     let rules = highlight_rules(&grammar)?;
     let tree = grammar.parser().parse_recovering("method", source, 0);
-    Ok(arbeto_example_tools::highlight_tree(tree.root(), &rules))
+    Ok(arbeto::highlight::render_tree(tree.root(), &rules))
 }
 
 /// Format sends and cascades in a complete method, preserving token spellings.

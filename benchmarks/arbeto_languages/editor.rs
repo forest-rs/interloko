@@ -6,7 +6,8 @@ mod format;
 mod measure;
 
 use arbeto::{Document, Grammar, Span, parse_grammar_source};
-use arbeto_example_tools::{Affinity, FormatEdits, Rules, visit_tree_highlights};
+use arbeto_example_tools::{Affinity, FormatEdits};
+use arbeto::Selectors;
 use measure::measure_batch;
 use std::hint::black_box;
 
@@ -29,7 +30,7 @@ fn main() {
             "../../examples/arbeto_languages/turtle-recover.arbeto"
         )))
         .unwrap();
-    let scopes = Rules::highlights(
+    let scopes = Selectors::highlights(
         &grammar,
         &[
             (
@@ -108,7 +109,7 @@ fn main() {
         measure_batch("highlight retained region x1000", || {
             for _ in 0..1000 {
                 let i = doc.region_for_edit(black_box(caret)).unwrap();
-                visit_tree_highlights(doc.regions()[i].root(), &scopes, |e, scope| {
+                arbeto::highlight::visit_tree(doc.regions()[i].root(), &scopes, |e, scope| {
                     black_box((e.span, scope));
                 });
             }

@@ -4,16 +4,16 @@
 use arbeto::{Grammar, Span, SyntaxKind, SyntaxNode};
 
 use crate::invalid_verb;
+use arbeto::Selectors;
 use arbeto_example_tools::{
-    Rules,
     layout::{Doc, Docs},
     whitespace,
 };
 
 const ROLES: &[&str] = &["infix", "delimited"];
 
-pub(super) fn rules(grammar: &Grammar<'_>) -> Result<Rules<'static>, String> {
-    Rules::compile(
+pub(super) fn rules(grammar: &Grammar<'_>) -> Result<Selectors<'static>, String> {
+    Selectors::compile(
         grammar,
         "format",
         &[
@@ -27,7 +27,7 @@ pub(super) fn rules(grammar: &Grammar<'_>) -> Result<Rules<'static>, String> {
 
 pub(super) fn format(
     grammar: &Grammar<'_>,
-    rules: &Rules,
+    rules: &Selectors,
     source: &str,
     width: usize,
 ) -> Result<String, String> {
@@ -58,7 +58,7 @@ impl Item {
 }
 
 struct Builder<'a, 's> {
-    rules: &'a Rules<'a>,
+    rules: &'a Selectors<'a>,
     docs: Docs<'s>,
     source: &'s str,
     base: usize,
@@ -70,7 +70,7 @@ struct Builder<'a, 's> {
     space: Doc,
 }
 
-pub(super) fn document<'s>(rules: &Rules, root: SyntaxNode<'_, '_, 's>) -> (Docs<'s>, Doc) {
+pub(super) fn document<'s>(rules: &Selectors, root: SyntaxNode<'_, '_, 's>) -> (Docs<'s>, Doc) {
     let mut docs = Docs::default();
     let source = root.text();
     let mut line = docs.line();
@@ -252,7 +252,7 @@ mod tests {
             rule list = `(` `a` `,` `b` `)`",
         )
         .unwrap();
-        let rules = Rules::compile(
+        let rules = Selectors::compile(
             &grammar,
             "format",
             &[("demo", "verb:first @delimited")],

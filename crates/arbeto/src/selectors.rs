@@ -1,13 +1,22 @@
 //! Bind tool-specific roles to retained syntax once per grammar composition.
 //! Grammar and syntax stay read-only. The consumer defines the vocabulary.
 
-use std::collections::BTreeMap;
+use alloc::{collections::BTreeMap, format, string::String};
 
-use arbeto::{AlternativeId, Grammar, RuleExpression, RuleShape, SyntaxElement};
+use crate::{AlternativeId, Grammar, RuleExpression, RuleShape, SyntaxElement};
 
-/// Roles for one tool and one composed grammar, indexed by alternative identity.
+/// Look up tool-specific roles by grammar alternative and incoming binding.
+///
+/// Each selector line is `[grammar.]rule[#alternative][:binding] @role`.
+/// Blank lines and lines starting with `//` are ignored. A grammar prefix
+/// selects that ancestor's view of the rule, even under an override.
+/// Compile once per grammar. Alternative IDs only have meaning in the
+/// composition that produced them. Rebuild the selectors when it changes.
 #[derive(Default)]
-pub struct Rules<'r>(BTreeMap<AlternativeId, Roles<'r>>);
+pub struct Selectors<'r> {
+    branches: BTreeMap<AlternativeId, Roles<'r>>,
+    fallback: Option<fn(SyntaxElement<'_, '_>) -> Option<&'r str>>,
+}
 
 #[derive(Default)]
 struct Roles<'r> {
@@ -15,7 +24,7 @@ struct Roles<'r> {
     bindings: BTreeMap<&'r str, &'r str>,
 }
 
-impl<'r> Rules<'r> {
+impl<'r> Selectors<'r> {
     /// Compile highlighting files whose scopes are dot-separated names.
     pub fn highlights(grammar: &Grammar<'_>, files: &[(&str, &'r str)]) -> Result<Self, String> {
         Self::compile(grammar, "highlight", files, |scope| {
@@ -25,6 +34,10 @@ impl<'r> Rules<'r> {
         })
     }
 
+    /// Each pair names a grammar layer and supplies its selector file.
+    /// Layers outside the active composition are ignored. The tool name
+    /// identifies the file in errors. The predicate validates each role.
+    ///
     /// Apply files in grammar inheritance order. Later assignments replace only the addressed
     /// branch or binding. Discard the whole table if any selector is stale.
     pub fn compile(
@@ -110,9 +123,13 @@ impl<'r> Rules<'r> {
                 return Err(format!("{target} is inline, select retained syntax"));
             }
             if let Some(binding) = binding {
-                self.0.entry(id).or_default().bindings.insert(binding, role);
+                self.branches
+                    .entry(id)
+                    .or_default()
+                    .bindings
+                    .insert(binding, role);
             } else {
-                self.0.entry(id).or_default().node = Some(role);
+                self.branches.entry(id).or_default().node = Some(role);
             }
             selected = true;
         }
@@ -124,9 +141,21 @@ impl<'r> Rules<'r> {
         Ok(())
     }
 
+    /// Supply roles for otherwise unselected syntax, such as literal
+    /// keywords or default trivia that have no grammar declaration.
+    /// A matching selector or incoming binding always wins.
+    #[must_use]
+    pub fn with_fallback(mut self, fallback: fn(SyntaxElement<'_, '_>) -> Option<&'r str>) -> Self {
+        self.fallback = Some(fallback);
+        self
+    }
+
     /// Look up the role of a branch without consulting its parent.
-    pub fn get(&self, element: SyntaxElement<'_, '_>) -> Option<&str> {
-        self.0.get(&element.origin?)?.node
+    pub fn get(&self, element: SyntaxElement<'_, '_>) -> Option<&'r str> {
+        element
+            .origin
+            .and_then(|id| self.branches.get(&id)?.node)
+            .or_else(|| self.fallback?(element))
     }
 
     /// An incoming binding can specialize even an anonymous literal.
@@ -134,9 +163,9 @@ impl<'r> Rules<'r> {
         &self,
         parent: SyntaxElement<'_, '_>,
         child: SyntaxElement<'_, '_>,
-    ) -> Option<&str> {
+    ) -> Option<&'r str> {
         if let (Some(id), Some(name)) = (parent.origin, child.binding_name)
-            && let Some(role) = self.0.get(&id).and_then(|r| r.bindings.get(name))
+            && let Some(role) = self.branches.get(&id).and_then(|r| r.bindings.get(name))
         {
             return Some(role);
         }
@@ -167,7 +196,7 @@ fn binds(branch: &RuleExpression<'_>, binding: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arbeto::parse_grammar_source;
+    use crate::parse_grammar_source;
 
     #[test]
     fn a_dialect_can_specialize_one_branch_and_target_a_shadowed_token() {
@@ -184,7 +213,7 @@ mod tests {
             )],
         )
         .unwrap();
-        let rules = Rules::compile(
+        let rules = Selectors::compile(
             &g,
             "test",
             &[
@@ -213,7 +242,7 @@ mod tests {
             rule item inline = x:[a] #kept | [z]",
         )
         .unwrap();
-        let rules = Rules::compile(&g, "test", &[("base", "item:x @value")], |_| true).unwrap();
+        let rules = Selectors::compile(&g, "test", &[("base", "item:x @value")], |_| true).unwrap();
         let tree = g.parser().parse("root", "a", 0).unwrap();
         let item = tree.root().find_rule("item").unwrap();
         let child = item.child_by_binding("x").unwrap();
@@ -236,12 +265,14 @@ mod tests {
         .unwrap();
         for bad in ["item#gone", "item#kept:y", "missing", "word", "absent.item"] {
             let file = format!("// test\n{bad} @value");
-            let result = Rules::compile(&g, "test", &[("base", &file)], |_| true);
+            let result = Selectors::compile(&g, "test", &[("base", &file)], |_| true);
             assert!(
                 result.err().unwrap().starts_with("base/test.arbeto:2: "),
                 "{bad}"
             );
         }
-        assert!(Rules::compile(&g, "test", &[("base", "item @unsupported")], |_| false).is_err());
+        assert!(
+            Selectors::compile(&g, "test", &[("base", "item @unsupported")], |_| false).is_err()
+        );
     }
 }

@@ -37,10 +37,8 @@ pub fn format_edits(
     )
 }
 
-fn highlight_rules(
-    grammar: &arbeto::Grammar<'_>,
-) -> Result<arbeto_example_tools::Rules<'static>, String> {
-    arbeto_example_tools::Rules::highlights(
+fn highlight_rules(grammar: &arbeto::Grammar<'_>) -> Result<arbeto::Selectors<'static>, String> {
+    arbeto::Selectors::highlights(
         grammar,
         &[
             ("turtle", include_str!("../turtle/highlight.arbeto")),
@@ -56,14 +54,14 @@ fn highlight_rules(
 pub fn highlight(source: &str) -> Result<String, String> {
     let grammar = grammar();
     if let Ok(scopes) =
-        arbeto_example_tools::highlight(&grammar, "document", source, &highlight_rules(&grammar)?)
+        arbeto::highlight::render(&grammar, "document", source, &highlight_rules(&grammar)?)
     {
         return Ok(scopes);
     }
     let grammar = editing_grammar();
     let rules = highlight_rules(&grammar)?;
     let tree = grammar.parser().parse_recovering("document", source, 0);
-    Ok(arbeto_example_tools::highlight_tree(tree.root(), &rules))
+    Ok(arbeto::highlight::render_tree(tree.root(), &rules))
 }
 
 // Preserve the relationship between expanded triples and their shared
@@ -394,7 +392,7 @@ fn damaged_triple_does_not_end_at_a_dot_inside_a_literal() {
 
 #[test]
 fn editing_one_framed_statement_relocates_the_next_highlights() {
-    use arbeto_example_tools::{FormatEdits, highlight_tree};
+    use arbeto_example_tools::FormatEdits;
     let grammar = grammar();
     let colors = highlight_rules(&grammar).unwrap();
     let layouts = format::rules(&grammar).unwrap();
@@ -425,8 +423,8 @@ fn editing_one_framed_statement_relocates_the_next_highlights() {
         let reused = doc.regions()[1].root();
         assert_eq!(reused, fresh.root());
         assert_eq!(
-            highlight_tree(reused, &colors),
-            highlight_tree(fresh.root(), &colors)
+            arbeto::highlight::render_tree(reused, &colors),
+            arbeto::highlight::render_tree(fresh.root(), &colors)
         );
     }
     assert_eq!(doc.regions()[1].root().span(), tail);
