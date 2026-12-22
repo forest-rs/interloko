@@ -1960,6 +1960,18 @@ fn source_command(args: &[&str], source: &str) -> std::process::Output {
 }
 
 #[test]
+fn format_rejects_zero_width() {
+    // Argument validation can exit before a parent writes to stdin.
+    let output = Command::new(bin())
+        .args(["format", "--width", "0", "-"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("usage:"));
+}
+
+#[test]
 fn format_stdin_reports_only_checked_edits() {
     let source = "define function main() 40+2 end;\n";
     let formatted = source_command(&["format"], source);
@@ -1980,12 +1992,6 @@ fn format_stdin_reports_only_checked_edits() {
         String::from_utf8(edits.stdout)
             .unwrap()
             .contains("25..25 \" \"")
-    );
-    assert_eq!(
-        source_command(&["format", "--width", "0"], source)
-            .status
-            .code(),
-        Some(2)
     );
     let invalid = source_command(&["format"], "define function bad() let = 3; end;");
     assert!(!invalid.status.success());
