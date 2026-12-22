@@ -1,0 +1,150 @@
+//! Range formatting with a fresh tree, a retained tree and a mutable document.
+
+#[path = "../../examples/arbeto_languages/src/turtle/format.rs"]
+mod format;
+#[path = "../arbeto_moo/measure.rs"]
+mod measure;
+
+use arbeto::{Document, Grammar, Span, parse_grammar_source};
+use arbeto_example_tools::{Affinity, FormatEdits, Rules, visit_tree_highlights};
+use measure::measure_batch;
+use std::hint::black_box;
+
+const WIDTH: usize = 22;
+const LINE: &str = "<s><p>[<q>1,2,3;<z>\"π\"].\n";
+
+fn main() {
+    let grammar = Grammar::compose(
+        parse_grammar_source(include_str!(
+            "../../examples/arbeto_languages/turtle.arbeto"
+        )),
+        [parse_grammar_source(include_str!(
+            "../../examples/arbeto_languages/sparql.arbeto"
+        ))],
+    )
+    .unwrap();
+    let mut editing = grammar.clone();
+    editing
+        .push_layer(parse_grammar_source(include_str!(
+            "../../examples/arbeto_languages/turtle-recover.arbeto"
+        )))
+        .unwrap();
+    let scopes = Rules::highlights(
+        &grammar,
+        &[
+            (
+                "turtle",
+                include_str!("../../examples/arbeto_languages/turtle/highlight.arbeto"),
+            ),
+            (
+                "sparql-directives",
+                include_str!("../../examples/arbeto_languages/sparql/highlight.arbeto"),
+            ),
+        ],
+    )
+    .unwrap();
+    let rules = format::rules(&grammar).unwrap();
+    let mut parser = grammar.parser();
+    for count in [100, 1000, 10_000] {
+        let source = LINE.repeat(count);
+        let mid = count / 2;
+        let byte = mid * LINE.len() + 3;
+        let caret = Span::new(byte, byte);
+        println!("{count} statements, {} bytes", source.len());
+        measure_batch("fresh parse + index + format", || {
+            let tree = editing.parser().parse_recovering("document", &source, 0);
+            let index = format::StatementIndex::new(&tree);
+            black_box(
+                index
+                    .edits(&mut parser, &rules, WIDTH, Some(caret))
+                    .unwrap(),
+            );
+        });
+        let tree = editing.parser().parse_recovering("document", &source, 0);
+        assert!(tree.errors.is_empty());
+        measure_batch("index only", || {
+            black_box(format::StatementIndex::new(&tree));
+        });
+        let index = format::StatementIndex::new(&tree);
+        let mut select = || {
+            index
+                .edits(&mut parser, &rules, WIDTH, Some(black_box(caret)))
+                .unwrap()
+        };
+        let expected = select();
+        assert_eq!(expected.edits().len(), 11);
+        measure_batch("retained selection x1000", || {
+            for _ in 0..1000 {
+                black_box(select());
+            }
+        });
+        measure_batch("map cursor x10000", || {
+            for _ in 0..10000 {
+                black_box(
+                    expected
+                        .map_cursor(black_box(byte), Affinity::After)
+                        .unwrap(),
+                );
+            }
+        });
+        measure_batch("materialize file x100", || {
+            for _ in 0..100 {
+                black_box(expected.apply());
+            }
+        });
+
+        // The fixture generator supplies independent records. Real Turtle
+        // can contain newlines inside terms. Never split arbitrary input by line.
+        let spans: Vec<_> = (0..count)
+            .map(|i| Span::new(i * LINE.len(), (i + 1) * LINE.len() - 1))
+            .collect();
+        let mut doc = Document::new(grammar.parser(), "triple-statement");
+        doc.update(0, &source, &spans).unwrap();
+        measure_batch("highlight retained region x1000", || {
+            for _ in 0..1000 {
+                let i = doc.region_for_edit(black_box(caret)).unwrap();
+                visit_tree_highlights(doc.regions()[i].root(), &scopes, |e, scope| {
+                    black_box((e.span, scope));
+                });
+            }
+        });
+        let original = LINE.trim_end();
+        let mut cycle = || {
+            let i = doc.region_for_edit(caret).unwrap();
+            let region = &doc.regions()[i];
+            let root = region.root().named_children().next().unwrap();
+            let mut edits = FormatEdits::new(&source);
+            edits
+                .format_node(&mut parser, root, WIDTH, |n| {
+                    format::document(&rules, n, false)
+                })
+                .unwrap();
+            let mut text = original.to_owned();
+            let start = root.span().start;
+            for (span, content) in edits.edits().rev() {
+                text.replace_range(span.start - start..span.end - start, content);
+            }
+            let mapped = edits.map_cursor(byte, Affinity::After).unwrap();
+            let change = doc.replace_region(doc.revision(), i, &text).unwrap();
+            let undo = doc.replace_region(doc.revision(), i, original).unwrap();
+            (mapped, text, change.parsed_bytes, undo.parsed_bytes)
+        };
+        let (mapped, text, changed, undone) = cycle();
+        assert_eq!(mapped, expected.map_cursor(byte, Affinity::After).unwrap());
+        assert_eq!(changed, text.len());
+        assert_eq!(undone, original.len());
+        let mut check = source.clone();
+        check.replace_range(spans[mid].start..spans[mid].end, &text);
+        assert_eq!(check, expected.apply());
+        measure_batch("format + apply region + undo x1000", || {
+            for _ in 0..1000 {
+                black_box(cycle());
+            }
+        });
+        assert_eq!(doc.regions()[mid].root().text(), original);
+        assert_eq!(
+            doc.regions().last().unwrap().root().span(),
+            *spans.last().unwrap()
+        );
+    }
+}

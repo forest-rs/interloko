@@ -181,8 +181,10 @@ printf '<a><b>, .\n<s><p>1,2.\n<x><y>3.\n' |
 
 `--range` takes a half-open UTF-8 byte range. A caret selects the statement
 containing that byte. A wider range selects every statement it touches.
-The example scans the document with recovery, then formats each selected,
-intact statement independently. The damaged first statement above stays
+The CLI parses the document with recovery once. Its [statement index](src/turtle/format.rs)
+borrows the intact, enabled statements. Binary searches locate the selection.
+The formatter reads each original statement directly from that tree and
+strictly reparses only changed output. The damaged first statement above stays
 untouched. Omit `--range` to require a complete document.
 
 Top-level `# fmt: off` and `# fmt: on` comments suspend and resume formatting.
@@ -206,6 +208,18 @@ the restriction. The original `@prefix` directive works throughout.
 ```sh
 cargo test -p arbeto_languages restrict_and_restore_directives
 ```
+
+### Retain syntax in an editor
+
+The index belongs to one immutable revision. Keep it across selection
+changes. After a text edit, rebuild it from the new tree. If a host already
+maintains independently delimited regions with `arbeto::Document`, it can
+instead use `region_for_edit` and pass a complete, unbound rule from that
+region to `FormatEdits::format_node`. Only use that path when the edit
+preserves the region boundaries. Arbitrary Turtle can span multiple lines.
+
+The [editor benchmark](../../benchmarks/arbeto_languages) exercises both
+paths, including highlighting, cursor mapping, replacement and undo.
 
 ## Editing incomplete input
 
