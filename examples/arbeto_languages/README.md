@@ -35,6 +35,14 @@ printf 'size ^ self size' | cargo run -q -p arbeto_languages -- smalltalk --high
 printf '<x> <x> <x> .' | cargo run -q -p arbeto_languages -- turtle --highlight -
 ```
 
+On damaged input the highlighter uses the editing grammar. Skipped bytes
+get a single `error` span. Missing delimiters have no bytes to color.
+Use `--recover` to see their insertion points and other diagnostics.
+
+```sh
+cargo run -q -p arbeto_languages -- smalltalk --highlight examples/arbeto_languages/recover.st
+```
+
 ## Smalltalk
 
 [The grammar](smalltalk.arbeto) reads one browser-style method, starting

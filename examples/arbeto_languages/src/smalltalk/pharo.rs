@@ -43,6 +43,7 @@ fn pharo_methods_keep_file_coordinates() {
     let mut widths = [(40, 0), (80, 0)];
     let mut parser = grammar.parser();
     let editing = crate::compile(GRAMMAR, &[TONEL, super::EDITING]);
+    let recovered_scopes = super::highlight_rules(&editing).unwrap();
     let mut editor = editing.parser();
     let mut nodes = 0;
     let mut parts = 0;
@@ -170,6 +171,17 @@ fn pharo_methods_keep_file_coordinates() {
                 },
             )
             .unwrap();
+            let mut retained = Vec::new();
+            arbeto_example_tools::visit_tree_highlights(
+                recovered.root(),
+                &recovered_scopes,
+                |e, scope| {
+                    if matches!(scope, "method.declaration" | "method.send") {
+                        retained.push((e.span, scope == "method.declaration"));
+                    }
+                },
+            );
+            assert_eq!(retained, highlighted, "{class} >> {header}");
             assert_eq!(highlighted, expected_parts, "{class} >> {header}");
             assert!(actions.next().is_none());
             selectors.extend(expected_parts.into_iter().map(|(span, _)| span));
