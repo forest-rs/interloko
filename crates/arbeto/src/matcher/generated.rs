@@ -16,6 +16,8 @@ pub type Origin = (usize, usize, RuleShape);
 // The generated grammar is shared by the two destinations. Ordinary
 // reducers never record syntax, even speculatively.
 pub trait Output<'s> {
+    // Reducers must receive even the rules omitted from the syntax tree.
+    const SYNTAX: bool;
     type Error;
     fn mark(&self) -> usize;
     fn rollback(&mut self, from: usize);
@@ -29,6 +31,7 @@ pub trait Output<'s> {
 }
 
 impl<'s, R: Reducer<'static, 's>> Output<'s> for R {
+    const SYNTAX: bool = false;
     type Error = R::Error;
     #[inline]
     fn mark(&self) -> usize {
@@ -54,6 +57,7 @@ impl<'s, R: Reducer<'static, 's>> Output<'s> for R {
 }
 
 impl<'s> Output<'s> for Tree {
+    const SYNTAX: bool = true;
     type Error = core::convert::Infallible;
     #[inline]
     fn mark(&self) -> usize {

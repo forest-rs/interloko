@@ -5,6 +5,27 @@ use crate::json;
 use arbeto::{Grammar, ReduceError, Span};
 use std::{format, string::String, vec::Vec};
 
+mod shapes {
+    include!(concat!(env!("OUT_DIR"), "/shapes.rs"));
+}
+
+#[test]
+fn inline_rules_keep_children_and_reducer_callbacks_without_reserving_nodes() {
+    let grammar = crate::languages::shapes();
+    for source in ["((next))", "(new)", " ( ! ) ", "?", "+"] {
+        let tree = shapes::parse(source, 20).unwrap();
+        let expected = grammar.parser().parse("root", source, 20).unwrap();
+        assert_eq!(tree.root(), expected.root());
+        compare(&grammar, "root", source, shapes::reduce);
+    }
+
+    // The failed keyword and both direct and recursive inline helpers
+    // contributed no speculative entries. The requested root survives.
+    let tree = shapes::parse("((next))", 0).unwrap();
+    assert_eq!(tree.metrics.nodes_recorded, tree.root().subtree_len());
+    assert!(tree.matched().unwrap().is_rule("root"));
+}
+
 #[test]
 fn closing_brace_skips_an_impossible_member_call() {
     for source in ["{ }", "[{}, {}]"] {

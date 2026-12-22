@@ -16,6 +16,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let json = Grammar::compile(include_str!("json.arbeto"))?;
     fs::write(out.join("json.rs"), codegen::parser(&json, "document")?)?;
     for (name, grammar, root) in [
+        ("shapes", languages::shapes(), "root"),
         ("smalltalk", languages::smalltalk(), "method"),
         ("moo", languages::moo(), "verb"),
     ] {

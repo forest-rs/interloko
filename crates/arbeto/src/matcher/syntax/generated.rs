@@ -77,8 +77,12 @@ impl Tree {
         let width = matched.text.len();
         if shape == RuleShape::Token {
             // A token owns all interior trivia.
-            self.entries.truncate(from + 1);
-        } else if from != self.root && matched.alternative_name.is_none() {
+            self.entries.truncate(from);
+            self.leaf(SyntaxKind::Token { name }, width, matched.alternative_name);
+            self.entries[from].origin = Some(matched.origin);
+            return;
+        }
+        if from != self.root && matched.alternative_name.is_none() {
             // Empty inline nodes can disappear immediately. Every other
             // elided slot points past the run of elided slots that follows.
             // This makes a chain of collapsing rules linear in its depth.
@@ -106,11 +110,7 @@ impl Tree {
             }
         }
         self.entries[from] = Entry {
-            kind: if shape == RuleShape::Token {
-                SyntaxKind::Token { name }
-            } else {
-                SyntaxKind::Rule { name }
-            },
+            kind: SyntaxKind::Rule { name },
             width,
             origin: Some(matched.origin),
             alternative_name: matched.alternative_name,

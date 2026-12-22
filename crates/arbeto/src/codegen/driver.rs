@@ -6,11 +6,12 @@ use super::*;
 pub(super) fn emit(output: &mut String, rules: &Rules<'_, '_>, root: DeclarationId, entry: usize) {
     let mut code = Body::default();
     let id = root.0;
+    let branch = rules[&root].opening == RuleShape::Node;
     code.open(format_args!(
         "\nfn rule_{id}<'s, R: Output<'s>>(s: &mut State<'_, 's, R>, emit: bool, stack: &mut ::arbeto::__generated::Stack) -> Step<R::Error> {{"
     ));
     code.open(format_args!(
-        "s.drive(stack, {entry}, emit, |s, stack, pc| match pc {{"
+        "s.drive::<{branch}>(stack, {entry}, emit, |s, stack, pc| match pc {{"
     ));
     for rule in rules.values() {
         if let Some(base) = rule.entry {
@@ -52,7 +53,8 @@ fn emit_rule(code: &mut Body, rules: &Rules<'_, '_>, rule: &Rule<'_, '_>, base: 
         }
         if pc == def.body.end {
             code.line(format_args!(
-                "stack.finish(s, {:?}, {})",
+                "stack.finish::<_, {}>(s, {:?}, {})",
+                rule.opening == RuleShape::Inline,
                 target.rule.name,
                 rule.origin(0)
             ));
@@ -69,8 +71,9 @@ fn emit_rule(code: &mut Body, rules: &Rules<'_, '_>, rule: &Rule<'_, '_>, base: 
                 let child = &rules[&rule.calls[&(pc - 1)].id];
                 let emit = rule.visible();
                 code.line(format_args!(
-                    "stack.call::<_, {}>(s, {}, {}, {emit})",
+                    "stack.call::<_, {}, {}>(s, {}, {}, {emit})",
                     child.check_cycle,
+                    child.opening == RuleShape::Node,
                     child.entry.unwrap(),
                     addr(pc)
                 ));

@@ -33,7 +33,7 @@ pub struct Stack {
 }
 
 impl<'s, R: Output<'s>> State<'_, 's, R> {
-    pub fn drive(
+    pub fn drive<const BRANCH: bool>(
         &mut self,
         stack: &mut Stack,
         entry: usize,
@@ -46,7 +46,7 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
         stack.retries.clear();
         stack.origin = None;
         stack.label = None;
-        let mut pc = stack.call::<_, false>(self, entry, DONE, emit)?;
+        let mut pc = stack.call::<_, false, BRANCH>(self, entry, DONE, emit)?;
         while pc != DONE {
             pc = match step(self, stack, pc) {
                 Ok(next) => next,
@@ -59,7 +59,7 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
 }
 
 impl Stack {
-    pub fn call<'s, R: Output<'s>, const CHECK: bool>(
+    pub fn call<'s, R: Output<'s>, const CHECK: bool, const BRANCH: bool>(
         &mut self,
         s: &mut State<'_, 's, R>,
         entry: usize,
@@ -84,7 +84,7 @@ impl Stack {
         self.calls.push(Call {
             entry,
             resume,
-            start: s.open(emit),
+            start: s.open(emit && BRANCH),
             emit,
         });
         Ok(entry)
@@ -106,7 +106,7 @@ impl Stack {
     }
 
     #[inline]
-    pub fn finish<'s, R: Output<'s>>(
+    pub fn finish<'s, R: Output<'s>, const SPLICE: bool>(
         &mut self,
         s: &mut State<'_, 's, R>,
         name: &'static str,
@@ -115,7 +115,7 @@ impl Stack {
         let frame = self.calls.pop().unwrap();
         let origin = self.origin.take().unwrap_or(default);
         let label = self.label.take();
-        if frame.emit {
+        if frame.emit && !(SPLICE && R::SYNTAX) {
             s.finish(frame.start, name, origin, label, false)?;
         }
         Ok(frame.resume)
