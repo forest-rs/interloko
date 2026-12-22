@@ -4,6 +4,10 @@ mod ast;
 mod fixture;
 mod measure;
 
+mod verb {
+    include!(concat!(env!("OUT_DIR"), "/verb.rs"));
+}
+
 use arbeto::{Grammar, Parser};
 use measure::measure_batch;
 use moor_compiler::{CompileOptions, parse_program_frontend, parse_to_cst};
@@ -38,7 +42,7 @@ fn compare_storage(
 // kinds once, outside the timed region. No actions or captures are needed
 // by this syntax-only client.
 fn green(parser: &mut Parser<'_, 'static>, rules: &[&str], source: &str) -> rowan::GreenNode {
-    use arbeto::{SyntaxKind, SyntaxEvent};
+    use arbeto::{SyntaxEvent, SyntaxKind};
     use rowan::{GreenNodeBuilder, SyntaxKind as RowanKind};
     let named = |name| RowanKind(1 + u16::try_from(rules.binary_search(&name).unwrap()).unwrap());
     let mut b = GreenNodeBuilder::new();
@@ -98,13 +102,19 @@ fn main() {
     let mut corpus = Vec::new();
     let mut lowered = Vec::new();
     let mut parser = grammar.parser();
+    let mut generated = verb::Parser::default();
     for (address, source) in fixture::verbs(&file) {
         let tree = parser.parse("verb", source, 0).unwrap();
         let syntax = parser.inspect("verb", source, 19);
         assert!(syntax.errors.is_empty(), "{address}");
         let region = syntax.root_at(0).unwrap();
-        assert_eq!(region.leaves().map(|n| n.text()).collect::<String>(), source);
+        assert_eq!(
+            region.leaves().map(|n| n.text()).collect::<String>(),
+            source
+        );
         assert_eq!(region, tree.root());
+        let direct = generated.parse(source, 19).unwrap();
+        assert_eq!(direct.root(), syntax.root(), "{address}");
         let ast = ast::Ast::lower(region.find_rule("verb").unwrap()).unwrap();
         assert_eq!(ast.ids().last(), Some(ast.root()));
         let ours = green(&mut parser, &rules, source);
@@ -142,6 +152,12 @@ fn main() {
     compare_storage("Arbeto syntax", &grammar, &corpus, |parser, s| {
         black_box(parser.inspect("verb", s, 0));
     });
+    measure_batch("Arbeto generated syntax (reused)", || {
+        let mut parser = verb::Parser::default();
+        for &source in &corpus {
+            black_box(parser.parse(black_box(source), 0).unwrap());
+        }
+    });
     compare_storage("Arbeto events", &grammar, &corpus, |parser, s| {
         parser
             .visit("verb", s, 0, |event| {
@@ -159,5 +175,13 @@ fn main() {
         let tree = parser.parse("verb", s, 0).unwrap();
         let ast = ast::Ast::lower(tree.root().find_rule("verb").unwrap()).unwrap();
         black_box((tree, ast));
+    });
+    measure_batch("Arbeto generated indexed AST (reused)", || {
+        let mut parser = verb::Parser::default();
+        for &source in &lowered {
+            let tree = parser.parse(black_box(source), 0).unwrap();
+            let ast = ast::Ast::lower(tree.root().find_rule("verb").unwrap()).unwrap();
+            black_box((tree, ast));
+        }
     });
 }

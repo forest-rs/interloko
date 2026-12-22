@@ -30,7 +30,15 @@ path = "$root/benchmarks/arbeto_moo/$driver.rs"
 arbeto = { path = "$root/crates/arbeto" }
 stats_alloc = { version = "0.1.10", optional = true }
 EOF
-if [ "$driver" = reduce ]; then
+if [ "$driver" = main ]; then
+    moor=$(cd "${MOOR:-$root/../../custodian/moor}" && pwd)
+    git -C "$moor" rev-parse HEAD
+    cat >> "$work/Cargo.toml" <<EOF
+moor-compiler = { path = "$moor/crates/compiler" }
+rowan = "0.16"
+EOF
+fi
+if [ "$driver" = reduce ] || [ "$driver" = main ]; then
     cat >> "$work/Cargo.toml" <<EOF
 [features]
 default = ["arbeto/generated"]
@@ -51,14 +59,6 @@ EOF
 fi
 if [ "$driver" = layouts ]; then
     printf '%s\n' '[features]' 'default = ["arbeto/format"]' >> "$work/Cargo.toml"
-fi
-if [ "$driver" = main ]; then
-    moor=$(cd "${MOOR:-$root/../../custodian/moor}" && pwd)
-    git -C "$moor" rev-parse HEAD
-    cat >> "$work/Cargo.toml" <<EOF
-moor-compiler = { path = "$moor/crates/compiler" }
-rowan = "0.16"
-EOF
 fi
 cargo run -q --release --manifest-path "$work/Cargo.toml" --features stats_alloc -- "$db"
 cargo run -q --release --manifest-path "$work/Cargo.toml" --locked -- "$db"
