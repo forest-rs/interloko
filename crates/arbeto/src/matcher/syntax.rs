@@ -2,7 +2,8 @@
 //! and subtree lengths let a cursor skip descendants in constant time.
 
 mod batch;
-pub(super) use batch::{BATCH_SIZE, Batch};
+use batch::BATCH_SIZE;
+pub(super) use batch::{Batch, BatchRoot};
 pub(crate) mod reuse;
 
 use alloc::string::String;
@@ -355,6 +356,9 @@ pub(super) fn parse<'g, 's>(
 ) -> Parse<'g, 's> {
     let mut recovery = RecoveryReport::new(editing.unwrap_or(usize::MAX));
     context.output.batch = Batch::prepare(context, rule, editing);
+    if context.output.batch.is_some() {
+        context.output.flush_at = BATCH_SIZE;
+    }
     context.enable_retirement();
     let (root, error) = match_region(context, rule);
     if let Some(batch) = context.output.batch.take()

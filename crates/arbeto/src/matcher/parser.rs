@@ -113,6 +113,7 @@ pub struct Parser<'a, 'g> {
     reads: Option<Box<super::reads::Buffers>>,
     recovery_limit: usize,
     reduction_limit: Option<usize>,
+    visit_batch_size: Option<usize>,
 }
 
 impl<'g> Grammar<'g> {
@@ -127,6 +128,7 @@ impl<'g> Grammar<'g> {
             reads: None,
             recovery_limit: usize::MAX,
             reduction_limit: None,
+            visit_batch_size: None,
         }
     }
 }
@@ -160,6 +162,20 @@ impl<'a, 'g> Parser<'a, 'g> {
 
     fn start<'s>(&mut self, source: &'s str, offset: usize) -> ParseContext<'_, 'a, 'g, 's> {
         self.storage.start(source, offset, self.grammar)
+    }
+
+    /// Trade a second pass for less scratch storage on large [visits](Self::visit).
+    ///
+    /// With `Some(n)`, the parser can recycle a batch after recording at
+    /// least `n` match nodes in a top-level repetition. Zero requests every
+    /// safe boundary. The default `None` keeps the single-pass visitor.
+    ///
+    /// This is a target, not a memory limit. An iteration or lookahead can
+    /// exceed it, and other root shapes use ordinary storage. A successful
+    /// visit that discarded batches replays the region to emit events.
+    /// Metrics include both passes. Failed visits still emit nothing.
+    pub fn set_visit_batch_size(&mut self, nodes: Option<usize>) {
+        self.visit_batch_size = nodes;
     }
 
     /// Override the work limit for each [`reduce`](Self::reduce) call.
@@ -436,6 +452,7 @@ impl<'a, 'g> Parser<'a, 'g> {
     /// Use this to feed a Rowan tree builder or rewrite tokens while preserving
     /// comments and whitespace. The visitor runs only after the whole region
     /// matches, so it never has to undo a write. On failure it receives nothing.
+    /// For long lists, [batching](Self::set_visit_batch_size) can reduce peak memory.
     ///
     /// ```
     /// use arbeto::{Grammar, SyntaxEvent};
@@ -454,15 +471,95 @@ impl<'a, 'g> Parser<'a, 'g> {
         root_rule: &'g str,
         source: &'s str,
         source_offset: usize,
-        emit: impl FnMut(SyntaxEvent<'g, 's>),
+        mut emit: impl FnMut(SyntaxEvent<'g, 's>),
     ) -> Result<ParseMetrics, ParseError<'g>> {
-        events::visit(&mut self.start(source, source_offset), root_rule, emit)
+        let batch_size = self.visit_batch_size;
+        events::visit(
+            &mut self.start(source, source_offset),
+            root_rule,
+            batch_size,
+            &mut emit,
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batched_visits_emit_identical_events_and_never_publish_a_failed_prefix() {
+        let grammar = Grammar::compile(
+            "rule trivia raw = [_]+ #spaces
+             rule root = item+ #records
+             rule item = key:word `=` number `;`
+             rule word token = [λ]+
+             rule number token = [0-9]+",
+        )
+        .unwrap();
+        let source = alloc::format!("___{}__", "λ_=12;_".repeat(300));
+        let mut expected = alloc::vec::Vec::new();
+        let ordinary = grammar
+            .parser()
+            .visit("root", &source, 57, |e| expected.push(e))
+            .unwrap();
+        let mut parser = grammar.parser();
+        parser.set_visit_batch_size(Some(128));
+        let mut seen = expected.iter();
+        let metrics = parser
+            .visit("root", &source, 57, |event| {
+                assert_eq!(Some(&event), seen.next())
+            })
+            .unwrap();
+        assert!(seen.next().is_none());
+        assert_eq!(metrics.nodes_recorded, 2 * ordinary.nodes_recorded);
+        let capacity = parser.storage.arena.nodes.capacity();
+        let bigger = source.repeat(3);
+        parser.visit("root", &bigger, 57, |_| {}).unwrap();
+        assert_eq!(capacity, parser.storage.arena.nodes.capacity());
+        let damaged = alloc::format!("{source}λ_=?;");
+        let error = parser
+            .visit("root", &damaged, 57, |_| {
+                panic!("failed visit emitted an event")
+            })
+            .unwrap_err();
+        assert_eq!(
+            error,
+            grammar.parser().parse("root", &damaged, 57).unwrap_err()
+        );
+        parser.visit("root", "λ=1;", 0, |_| {}).unwrap();
+        parser.set_visit_batch_size(None);
+        assert_eq!(parser.visit("root", &source, 57, |_| {}).unwrap(), ordinary);
+    }
+
+    #[test]
+    fn visit_batches_wait_for_lookahead_and_respect_backtracking() {
+        let g = Grammar::compile(
+            "
+            rule root = item*
+            rule item raw = &(part part?) part
+            rule part raw = [λ]
+            rule fallback = item* `!` | item*
+        ",
+        )
+        .unwrap();
+        let src = "λλλ";
+        for name in ["root", "fallback"] {
+            let mut expected = alloc::vec::Vec::new();
+            let ordinary = g
+                .parser()
+                .visit(name, src, 5, |e| expected.push(e))
+                .unwrap();
+            let mut parser = g.parser();
+            parser.set_visit_batch_size(Some(0));
+            let mut actual = alloc::vec::Vec::new();
+            let metrics = parser.visit(name, src, 5, |e| actual.push(e)).unwrap();
+            assert_eq!(actual, expected);
+            if name == "fallback" {
+                assert_eq!(metrics, ordinary);
+            }
+        }
+    }
 
     #[test]
     fn reduction_storage_is_independent_of_flat_list_length() {

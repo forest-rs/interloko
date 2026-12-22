@@ -400,6 +400,7 @@ impl<'p, 'g> ParseStorage<'p, 'g> {
             collect_expected: true,
             farthest: None,
             explanation: None,
+            stream: None,
             lookahead_depth: 0,
             trivia_depth: 0,
         }
@@ -431,6 +432,7 @@ struct ParseContext<'a, 'p, 'g, 's, O = Tree<'g>> {
     // Recovery also defers them until a skipped region needs a diagnostic.
     collect_expected: bool,
     explanation: Option<&'a mut ParseExplanation<'g>>,
+    stream: Option<events::Stream<'a, 'g, 's>>,
     /// The farthest failure during a diagnostic query.
     farthest: Option<Option<ParseFailure<'g>>>,
     /// How many lookaheads and raw (token) rules enclose the expression
@@ -1233,6 +1235,7 @@ trait Output<'g, 's>: Sized {
 
 struct Tree<'g> {
     retire_at: usize,
+    flush_at: usize,
     batch: Option<alloc::boxed::Box<syntax::Batch<'g>>>,
 }
 
@@ -1240,6 +1243,7 @@ impl Default for Tree<'_> {
     fn default() -> Self {
         Self {
             retire_at: usize::MAX,
+            flush_at: usize::MAX,
             batch: None,
         }
     }
@@ -1249,13 +1253,21 @@ impl<'g, 's> Output<'g, 's> for Tree<'g> {
     fn commit_repeat(ctx: &mut ParseContext<'_, '_, 'g, 's>, root: &RuleFrame<'_, 'g>, end: usize) {
         // The root repetition itself must be the sole rollback point.
         // Custom trivia has its own runner, sometimes with no suspended calls.
-        if ctx.output.batch.is_some()
-            && ctx.arena.nodes.len() >= syntax::BATCH_SIZE
+        if ctx.arena.nodes.len() >= ctx.output.flush_at
             && ctx.calls.is_empty()
             && !ctx.in_trivia()
             && ctx.checkpoints.len() == 1
+            && ctx.memo.can_retire_before(end)
         {
-            syntax::Batch::commit(ctx, root, end);
+            if let Some(mut stream) = ctx.stream.take() {
+                stream.commit(ctx, root.start, end);
+                ctx.stream = Some(stream);
+            } else {
+                syntax::Batch::commit(ctx, root, end);
+            }
+            ctx.metrics = ctx.finish_metrics();
+            ctx.arena.clear();
+            ctx.memo.retire_before(end);
         } else if ctx.memo.len() >= ctx.output.retire_at {
             // The successful iteration moves its own checkpoint to end.
             ctx.retire(end, ctx.checkpoints.len() - 1);
