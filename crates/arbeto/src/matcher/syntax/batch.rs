@@ -78,7 +78,8 @@ impl<'g> Batch<'g> {
             return;
         }
         let mut batch = ctx.output.batch.take().unwrap();
-        if !batch.started() {
+        let first = !batch.started();
+        if first {
             let start = ctx.source_offset + root.start;
             batch.cursor = start;
             batch
@@ -99,23 +100,43 @@ impl<'g> Batch<'g> {
             }));
         }
         let before = batch.builder.entries.len();
-        for i in 0..ctx.arena.pending.len() {
+        // Match nodes omit trivia. Sample the first batch while there is
+        // still spare capacity, before emitting the rest of the winning links.
+        let count = ctx.arena.pending.len();
+        let sample = if first { count / 2 } else { 0 };
+        for i in 0..sample {
+            batch.emit(ctx, ctx.arena.pending[i]);
+        }
+        if sample != 0 {
+            batch.reserve_tail(ctx, 2);
+        }
+        for i in sample..count {
             batch.emit(ctx, ctx.arena.pending[i]);
         }
         batch.through(ctx, end);
-        // Estimate the remaining syntax density from the winning prefix.
-        // At most double the buffer in case the next iteration fails.
-        let entries = &mut batch.builder.entries;
-        let len = entries.len();
-        if entries.capacity() - len < len - before {
-            let remaining = ctx.source.len() - end;
-            let extra = len.saturating_mul(remaining) / end;
-            entries.reserve_exact(extra.min(len));
+        let entries = &batch.builder.entries;
+        if entries.capacity() - entries.len() < entries.len() - before {
+            batch.reserve_tail(ctx, 1);
         }
         ctx.metrics = ctx.finish_metrics();
         ctx.arena.clear();
         ctx.memo.retire_before(end);
         ctx.output.batch = Some(batch);
+    }
+
+    // A short, dense prefix may precede a sparse or invalid suffix.
+    // Limit speculation to a multiple of the syntax already emitted.
+    fn reserve_tail(&mut self, ctx: &ParseContext<'_, '_, 'g, '_>, limit: usize) {
+        let end = self.cursor - ctx.source_offset;
+        let entries = &mut self.builder.entries;
+        let len = entries.len();
+        if let Some(extra) = len.saturating_mul(ctx.source.len() - end).checked_div(end) {
+            // Allow a small density variation between rows. Even a single
+            // unanticipated trivia leaf would otherwise force 25% growth.
+            if extra > entries.capacity() - len {
+                entries.reserve_exact(extra.min(len.saturating_mul(limit)) + len / 100);
+            }
+        }
     }
 
     fn emit(&mut self, ctx: &mut ParseContext<'_, '_, 'g, '_>, link: ChildLink<'g>) {
@@ -201,6 +222,21 @@ mod tests {
             assert_eq!(actual.recovery, expected.recovery);
             assert!(actual.entries == expected.entries);
         }
+    }
+
+    #[test]
+    fn dense_trivia_does_not_leave_a_growth_step_of_spare_entries() {
+        let grammar = Grammar::compile(
+            "rule root = pair+
+             rule pair = key `:` number `;`
+             rule key token = [a-z]+
+             rule number token = [0-9]+",
+        )
+        .unwrap();
+        let source = "word : 12 ;\r\n".repeat(2048);
+        let tree = grammar.parser().parse("root", &source, 90).unwrap();
+        assert_eq!(tree.entries.len(), 2 + 9 * 2048);
+        assert!(tree.entries.capacity() < tree.entries.len() * 11 / 10);
     }
 
     #[test]
