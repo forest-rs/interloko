@@ -12,12 +12,16 @@ rule binary-pattern = selector:operator variable => method(selector: selector, a
 rule keyword-pattern = (part:keyword variable)+ => method(selector: part*, arguments: variable*)
 rule pragma = `<` (identifier | (keyword (literal | identifier))+) `>`
 rule temporaries = `|` variable* `|`
-rule statements = (expression `.`)* (return | expression)?
+// A final period is optional. Decide what follows each expression
+// without parsing the entire last expression a second time.
+rule statements = return | expression (`.` expression)* (`.` return?)?
 rule return = `^` expression `.`?
-rule expression = (variable `:=`)* (cascade | keyword-expression)
-rule cascade = primary messages (`;` messages)+
-rule messages = unary-send+ binary-send* keyword-send? | binary-send+ keyword-send? | keyword-send
-rule keyword-expression = binary-expression keyword-send?
+rule expression = (variable `:=`)* send-expression
+// A semicolon turns the last send into the first arm of a cascade.
+// Parse the shared receiver only once, even for nested blocks.
+rule send-expression = primary (messages (`;` cascade-arm)*)?
+rule cascade-arm = messages
+rule messages inline = unary-send+ binary-send* keyword-send? | binary-send+ keyword-send? | keyword-send
 rule binary-expression = unary-expression binary-send*
 rule unary-expression = primary unary-send*
 rule unary-send = selector:identifier => send(selector: selector)

@@ -213,35 +213,29 @@ impl Builder<'_> {
             Some("dynamic-array") => {
                 Kind::Array(children.map(|e| self.expr(e)).collect::<Result<_, _>>()?)
             }
-            Some("unary-expression" | "binary-expression" | "keyword-expression") => {
-                let mut receiver = self.expr(first()?)?;
-                for send in children {
-                    receiver = receiver.send(self.message(send)?);
+            Some("unary-expression" | "binary-expression" | "send-expression") => {
+                let mut value = self.expr(first()?)?;
+                let mut sends = children.peekable();
+                while let Some(send) = sends.next_if(|n| !n.is_rule("cascade-arm")) {
+                    value = value.send(self.message(send)?);
                 }
-                return Ok(receiver);
-            }
-            Some("cascade") => {
-                let mut receiver = self.expr(first()?)?;
-                let mut initial = first()?.named_children();
-                let mut last = initial.next().ok_or("empty cascade")?;
+                if sends.peek().is_none() {
+                    return Ok(value);
+                }
                 // In 'stream contents size; printString', both messages
                 // target the result of 'stream contents'.
-                for send in initial {
-                    receiver = receiver.send(self.message(last)?);
-                    last = send;
-                }
-                let mut arms = vec![vec![self.message(last)?]];
-                for arm in children {
+                let Kind::Send { receiver, message } = value.kind else {
+                    return Err("missing initial cascade send".into());
+                };
+                let mut arms = vec![vec![message]];
+                for arm in sends {
                     arms.push(
                         arm.named_children()
                             .map(|m| self.message(m))
                             .collect::<Result<_, _>>()?,
                     );
                 }
-                Kind::Cascade {
-                    receiver: Box::new(receiver),
-                    arms,
-                }
+                Kind::Cascade { receiver, arms }
             }
             other => return Err(format!("unexpected Smalltalk expression {other:?}")),
         };

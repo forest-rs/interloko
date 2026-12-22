@@ -157,7 +157,7 @@ fn smalltalk_cascade_edits_agree_with_a_fresh_parser() {
     }
     let report = check(&mut parser, "method", &edited, 17);
     let tree = report.root();
-    assert!(tree.find_rule("cascade").is_some());
+    assert_eq!(tree.find_rule("cascade-arm").unwrap().text(), "yourself");
     assert!(
         tree.leaves()
             .any(|n| n.element().alternative_name == Some("comment") && n.text() == "\"π\"")
