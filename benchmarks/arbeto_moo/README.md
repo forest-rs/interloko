@@ -159,10 +159,13 @@ counters on both paths before timing.
 LAMBDACORE_DB="$db/core.db" benchmarks/arbeto_moo/run.sh reduce
 ```
 
-Compare `visit` and `reduce` with a fresh parser and one output
-vector per pass. Verify the ordered object spans before timing. The first
-pass covers the original verbs in concatenated coordinates. The second
-parses a single list of 100,000 object references using a rule added to
+Compare `visit`, interpreted `reduce` and generated `reduce` on the original
+verbs in concatenated coordinates. Each pass starts with a fresh parser
+and one output vector. Check the ordered object spans before timing
+each implementation. The two recognition rows use an empty reducer.
+Generation and grammar compilation happen outside the timed region.
+
+A separate comparison of `visit` and interpreted `reduce` parses a single list of 100,000 object references using a rule added to
 the verb grammar. Its elements only need to match `object`.
 
 The `CollectInto` adapter truncates provisional output on backtracking. The event

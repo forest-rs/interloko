@@ -30,6 +30,25 @@ path = "$root/benchmarks/arbeto_moo/$driver.rs"
 arbeto = { path = "$root/crates/arbeto" }
 stats_alloc = { version = "0.1.10", optional = true }
 EOF
+if [ "$driver" = reduce ]; then
+    cat >> "$work/Cargo.toml" <<EOF
+[features]
+default = ["arbeto/generated"]
+[build-dependencies]
+arbeto = { path = "$root/crates/arbeto", features = ["codegen"] }
+EOF
+    cat > "$work/build.rs" <<EOF
+#[allow(dead_code)]
+#[path = "$root/benchmarks/arbeto_moo/fixture.rs"]
+mod fixture;
+
+fn main() {
+    let path = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let source = arbeto::codegen::reduce(&fixture::grammar(), "verb").unwrap();
+    std::fs::write(path.join("verb.rs"), source).unwrap();
+}
+EOF
+fi
 if [ "$driver" = layouts ]; then
     printf '%s\n' '[features]' 'default = ["arbeto/format"]' >> "$work/Cargo.toml"
 fi
