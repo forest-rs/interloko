@@ -2263,12 +2263,8 @@ fn match_terminal<'g, 's, O: Output<'g, 's>>(
         }
         Terminal::Until(value) => {
             let start = position;
-            let delimiter = context.scan_window(start, value.len().saturating_add(1))[start..]
-                .match_indices(value)
-                .find_map(|(index, _)| {
-                    let end = start + index + value.len();
-                    literal_boundary_ok(context.source, end, value).then_some(start + index)
-                });
+            let window = context.scan_window(start, value.len().saturating_add(1));
+            let delimiter = find_delimiter(window, start, value);
             if let Some(reads) = &mut context.reads {
                 reads.through(delimiter.map_or(context.source.len() + 1, |pos| {
                     pos + value.len() + usize::from(checks_boundary(value))
@@ -2573,6 +2569,15 @@ fn scan_window(source: &str, start: usize, limit: usize, lookahead: usize) -> &s
         end += 1;
     }
     &source[..end]
+}
+
+// Both reducers include a byte beyond the delimiter in a bounded
+// scan window so a partial word cannot appear to end at the budget.
+fn find_delimiter(window: &str, start: usize, value: &str) -> Option<usize> {
+    window[start..].match_indices(value).find_map(|(index, _)| {
+        let end = start + index + value.len();
+        literal_boundary_ok(window, end, value).then_some(start + index)
+    })
 }
 
 fn reduction_budget(len: usize) -> usize {

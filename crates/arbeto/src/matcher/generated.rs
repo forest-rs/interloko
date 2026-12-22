@@ -31,7 +31,7 @@ impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
         offset: usize,
         out: &mut R,
         limit: Option<usize>,
-        skip: bool,
+        skip: impl Fn(&mut State<'_, 's, R>) -> Step<R::Error>,
         root: impl FnOnce(&mut State<'_, 's, R>) -> Step<R::Error>,
     ) -> Result<usize, ReduceError<R::Error>> {
         let source = *cursor;
@@ -49,9 +49,7 @@ impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
             pos: 0,
         };
         let result = (|| {
-            if skip {
-                s.skip()?;
-            }
+            skip(&mut s)?;
             let start = s.pos;
             root(&mut s)?;
             if PREFIX {
@@ -62,9 +60,7 @@ impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
                 }
                 *cursor = &source[s.pos..];
             } else {
-                if skip {
-                    s.skip()?;
-                }
+                skip(&mut s)?;
                 if s.pos != source.len() {
                     return Err(s.miss());
                 }
@@ -105,6 +101,39 @@ impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
     pub fn skip(&mut self) -> Step<R::Error> {
         let window = scan_window(self.source, self.pos, self.remaining, 2);
         let next = skip_default_trivia(window, self.pos);
+        self.charge(next - self.pos)?;
+        self.pos = next;
+        Ok(())
+    }
+
+    // Trivia consumes input and work but never contributes a reduction
+    // or a failed expectation. A nullable piece terminates the run.
+    #[inline]
+    pub fn skip_rule(
+        &mut self,
+        first: u128,
+        piece: impl Fn(&mut Self) -> Step<R::Error>,
+    ) -> Step<R::Error> {
+        let farthest = self.farthest;
+        while self.pos < self.source.len() && self.allows(first) {
+            let start = self.pos;
+            if !self.attempt(&piece)? || self.pos == start {
+                break;
+            }
+        }
+        self.farthest = farthest;
+        Ok(())
+    }
+
+    #[inline]
+    pub fn until(&mut self, delimiter: &str) -> Step<R::Error> {
+        let window = scan_window(
+            self.source,
+            self.pos,
+            self.remaining,
+            delimiter.len().saturating_add(1),
+        );
+        let next = super::find_delimiter(window, self.pos, delimiter).unwrap_or(self.source.len());
         self.charge(next - self.pos)?;
         self.pos = next;
         Ok(())
@@ -283,9 +312,14 @@ mod tests {
                 let rest = &text[start..];
                 let expected = class.prefix_len(rest);
                 let mut cursor = rest;
-                let result = State::run::<true>(&mut cursor, start, &mut (), None, false, |s| {
-                    s.class::<MASK, NEGATED>(&[], true, true)
-                });
+                let result = State::run::<true>(
+                    &mut cursor,
+                    start,
+                    &mut (),
+                    None,
+                    |_| Ok(()),
+                    |s| s.class::<MASK, NEGATED>(&[], true, true),
+                );
                 assert_eq!(result.is_ok(), expected > 0);
                 assert_eq!(cursor, &rest[expected..]);
             }

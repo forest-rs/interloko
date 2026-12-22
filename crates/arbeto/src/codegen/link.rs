@@ -78,9 +78,6 @@ pub(super) fn link<'a, 'g>(
                 Op::Missing(_) | Op::MissingOperand(_) | Op::Fail => {
                     return Err(fail("unresolved operands"));
                 }
-                Op::Match(i) if matches!(program.terminal(i).0, Terminal::Until(_)) => {
-                    return Err(fail("until"));
-                }
                 _ => {}
             }
         }
