@@ -45,8 +45,8 @@ pub use grammar::{
 };
 pub use line_index::{LineIndex, Position, PositionEncoding};
 pub use matcher::{
-    CollectInto, Parse, Parser, RecoveryReport, ReduceError, Reducer, Reduction, RuleRead,
-    SyntaxElement, SyntaxEvent, SyntaxNode, SyntaxTree,
+    CollectInto, Parse, ParseExplanation, Parser, RecoveryReport, ReduceError, Reducer, Reduction,
+    RuleContext, RuleRead, SyntaxElement, SyntaxEvent, SyntaxNode, SyntaxTree,
 };
 pub use selectors::{SelectorError, SelectorErrorKind, Selectors};
 pub use source::{

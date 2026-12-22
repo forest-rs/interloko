@@ -220,6 +220,38 @@ impl<'a, 'g> Parser<'a, 'g> {
         super::reduce::run(&mut context, root_rule)
     }
 
+    /// Explain a strict failure with the enclosing rules, or return `None`
+    /// for valid input. This replays the failed rule to capture one path.
+    /// Ordinary parsing does not collect a trace.
+    ///
+    /// ```
+    /// use arbeto::{Grammar, Span};
+    /// let g = Grammar::compile("
+    ///     rule file = entry+
+    ///     rule entry = [a-z] `=` value `;`
+    ///     rule value = `(` [0-9]+ `)`
+    /// ").unwrap();
+    /// let report = g.parser().explain("file", "a=(1); b=(?);", 20).unwrap();
+    /// assert_eq!(report.error.span, Span::new(30, 31));
+    /// assert_eq!(report.context[1].rule, "entry");
+    /// assert_eq!(report.context[2].span, Span::new(29, 30));
+    /// ```
+    #[must_use]
+    pub fn explain(
+        &mut self,
+        root_rule: &'g str,
+        source: &str,
+        source_offset: usize,
+    ) -> Option<super::ParseExplanation<'g>> {
+        super::explain::explain(
+            &mut self.storage,
+            self.grammar,
+            root_rule,
+            source,
+            source_offset,
+        )
+    }
+
     /// Parse the entire region into a tree you can navigate more than once.
     ///
     /// Offsets are absolute byte positions. For partial syntax and diagnostics

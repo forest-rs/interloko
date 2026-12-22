@@ -5,6 +5,7 @@
 //! top-level repetition recovery, and the public parser entry points.
 
 mod events;
+mod explain;
 mod growth;
 mod parser;
 mod reads;
@@ -12,6 +13,7 @@ mod reduce;
 mod retire;
 mod syntax;
 pub use events::{SyntaxElement, SyntaxEvent};
+pub use explain::{ParseExplanation, RuleContext};
 pub use parser::{Parser, RecoveryReport};
 pub use reads::RuleRead;
 pub use reduce::{CollectInto, ReduceError, Reducer, Reduction};
@@ -396,6 +398,7 @@ impl<'p, 'g> ParseStorage<'p, 'g> {
             edit: None,
             collect_expected: true,
             farthest: None,
+            explanation: None,
             lookahead_depth: 0,
             trivia_depth: 0,
         }
@@ -426,7 +429,8 @@ struct ParseContext<'a, 'p, 'g, 's, O = Tree<'g>> {
     // Region matching first tests the grammar without allocating expectations.
     // Recovery also defers them until a skipped region needs a diagnostic.
     collect_expected: bool,
-    /// The farthest failure, tracked only for [`Grammar::diagnose`].
+    explanation: Option<&'a mut ParseExplanation<'g>>,
+    /// The farthest failure during a diagnostic query.
     farthest: Option<Option<ParseFailure<'g>>>,
     /// How many lookaheads and raw (token) rules enclose the expression
     /// being matched. A failure inside a lookahead is how it succeeds or
@@ -677,6 +681,9 @@ impl<'a, 'p, 'g, 's, O: Output<'g, 's>> ParseContext<'a, 'p, 'g, 's, O> {
     fn note_failure(&mut self, failure: &ParseFailure<'g>) {
         if self.lookahead_depth > 0 {
             return;
+        }
+        if self.explanation.is_some() {
+            self.capture_context(failure);
         }
         if let Some(farthest) = &mut self.farthest {
             merge_failure(farthest, failure.clone());
@@ -1141,11 +1148,13 @@ fn interpret_rule_error_with<'g>(
     };
     // Where a repetition or option stopped is only where the rule gave up;
     // the farthest failure is where the source stopped matching.
-    let mut farthest = context.farthest.take().flatten();
-    merge_failure(&mut farthest, failure);
-    farthest
-        .unwrap_or_else(|| context.expected_at_source(0, ExpectedFragment::Rule(rule_name), raw))
-        .into_error(source_offset)
+    // On a tie put the required operand ahead of incidental probes,
+    // such as another digit before a missing delimiter.
+    let mut selected = Some(failure);
+    if let Some(probe) = context.farthest.take().flatten() {
+        merge_failure(&mut selected, probe);
+    }
+    selected.expect("failed rule").into_error(source_offset)
 }
 
 // Region roots and individual trivia matches need their own name and span.
