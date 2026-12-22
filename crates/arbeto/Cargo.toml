@@ -16,6 +16,8 @@ all-features = true
 
 [features]
 format = []
+codegen = []
+generated = []
 
 [dependencies]
 opinionated.workspace = true

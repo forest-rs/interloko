@@ -222,7 +222,7 @@ impl<'a, 'g> Parser<'a, 'g> {
     ) -> Result<usize, crate::ReduceError<R::Error>> {
         let budget = self
             .reduction_limit
-            .unwrap_or_else(|| 4096usize.saturating_add(source.len().saturating_mul(256)));
+            .unwrap_or_else(|| super::reduction_budget(source.len()));
         let direct = super::reduce::Direct::new(
             &mut self.reduction,
             source,
