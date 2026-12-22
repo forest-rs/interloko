@@ -26,6 +26,7 @@ use interloko_compiler::typing;
 use interloko_diagnostics::{DiagnosticCatalog, DiagnosticOutput};
 
 mod report;
+mod source;
 
 type Result<T> = std::result::Result<T, LabError>;
 
@@ -64,6 +65,7 @@ fn run(args: Vec<String>) -> Result<()> {
         return Err(LabError::Usage(usage()));
     };
     match command {
+        "format" | "highlight" => source::command(&args),
         "run" => command_run(&args, codegen),
         "trace" => command_trace(&args, codegen),
         "dump" => command_dump(&args, codegen),
@@ -1775,12 +1777,13 @@ fn usage() -> String {
         })
         .unwrap_or_else(|| "interloko_lab".into());
     format!(
-        "usage:\n  {binary} [--codegen off|proved] COMMAND ...\n\ncommands:\n  {binary} run [--trace] [--instructions] <file.loko>\n  {binary} trace [--instructions] <file.loko>\n  {binary} dump <file.loko> --stage syntax|ast|sem|mop|eop|lowered|tape|typing|types|all\n  {binary} mop <file.loko>\n  {binary} eop <file.loko>\n  {binary} registry <file.loko>\n  {binary} extensions <file.loko>\n  {binary} dispatch <file.loko> [dispatch-site-id]\n  {binary} inspect <file.loko> <object-id>\n  {binary} affordances <file.loko> <object-id>\n  {binary} invoke-affordance <file.loko> <object-id> <affordance> [affordance-args...]\n  {binary} invoke-affordance <file.loko> <generic:gN> add-method --source <method.loko>\n  {binary} invoke-affordance <file.loko> <binding:...|result:...> annotate|preview-annotation --type <type>\n  {binary} invoke-affordance <file.loko> typing-config:session set-typing-policy <preset|check.verdict=severity>...\n  {binary} invoke-affordance <file.loko> typing-config:session set-codegen-policy off|proved\n  {binary} invoke-affordance <file.loko> <function:...|method:...|generic:...|constant:...> preview-strict\n  {binary} invoke-affordance <file.loko> <diagnostic:dN> preview-fix|apply-fix [fix-index]\n  {binary} annotate <file.loko> <binding:...|result:...> <type> [--dry-run]\n  {binary} claims <file.loko> <claims:...|function:...|method:...|constant:...> [summary|full]\n  {binary} artifacts <file.loko>\n  {binary} report <file.loko> --output <report.html>\n  {binary} diff <before.loko> <after.loko>\n\noptions:\n  --codegen off|proved   codegen policy for every compile (default proved); may appear anywhere\n\ndiagnostics:\n  INTERLOKO_DIAGNOSTIC_LOCALE=en|pseudo\n  INTERLOKO_DIAGNOSTIC_CATALOG=path/to/catalog.mf2.toml\n  INTERLOKO_DIAGNOSTIC_CATALOG_LOCALE=<language tag for override>\n  INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE=<locale for numbers>"
+        "usage:\n  {binary} [--codegen off|proved] COMMAND ...\n\ncommands:\n  {binary} format [--width N] [--range START..END] [--check|--edits] <file.loko|->\n  {binary} highlight [--color|--spans] <file.loko|->\n  {binary} run [--trace] [--instructions] <file.loko>\n  {binary} trace [--instructions] <file.loko>\n  {binary} dump <file.loko> --stage syntax|ast|sem|mop|eop|lowered|tape|typing|types|all\n  {binary} mop <file.loko>\n  {binary} eop <file.loko>\n  {binary} registry <file.loko>\n  {binary} extensions <file.loko>\n  {binary} dispatch <file.loko> [dispatch-site-id]\n  {binary} inspect <file.loko> <object-id>\n  {binary} affordances <file.loko> <object-id>\n  {binary} invoke-affordance <file.loko> <object-id> <affordance> [affordance-args...]\n  {binary} invoke-affordance <file.loko> <generic:gN> add-method --source <method.loko>\n  {binary} invoke-affordance <file.loko> <binding:...|result:...> annotate|preview-annotation --type <type>\n  {binary} invoke-affordance <file.loko> typing-config:session set-typing-policy <preset|check.verdict=severity>...\n  {binary} invoke-affordance <file.loko> typing-config:session set-codegen-policy off|proved\n  {binary} invoke-affordance <file.loko> <function:...|method:...|generic:...|constant:...> preview-strict\n  {binary} invoke-affordance <file.loko> <diagnostic:dN> preview-fix|apply-fix [fix-index]\n  {binary} annotate <file.loko> <binding:...|result:...> <type> [--dry-run]\n  {binary} claims <file.loko> <claims:...|function:...|method:...|constant:...> [summary|full]\n  {binary} artifacts <file.loko>\n  {binary} report <file.loko> --output <report.html>\n  {binary} diff <before.loko> <after.loko>\n\noptions:\n  --codegen off|proved   codegen policy for every compile (default proved); may appear anywhere\n\ndiagnostics:\n  INTERLOKO_DIAGNOSTIC_LOCALE=en|pseudo\n  INTERLOKO_DIAGNOSTIC_CATALOG=path/to/catalog.mf2.toml\n  INTERLOKO_DIAGNOSTIC_CATALOG_LOCALE=<language tag for override>\n  INTERLOKO_DIAGNOSTIC_FORMAT_LOCALE=<locale for numbers>"
     )
 }
 
 #[derive(Debug)]
 enum LabError {
+    Source(String),
     Usage(String),
     Io {
         path: String,
@@ -1841,7 +1844,7 @@ impl LabError {
             | Self::AffordanceUnavailable { .. }
             | Self::UnsupportedAffordance { .. }
             | Self::MutationFailed { .. } => 2,
-            Self::Io { .. } | Self::Runtime(_) | Self::RunBlocked(_) => 1,
+            Self::Source(_) | Self::Io { .. } | Self::Runtime(_) | Self::RunBlocked(_) => 1,
         }
     }
 }
@@ -1849,7 +1852,7 @@ impl LabError {
 impl fmt::Display for LabError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Usage(message) => write!(f, "{message}"),
+            Self::Usage(message) | Self::Source(message) => write!(f, "{message}"),
             Self::Io { path, error } => write!(f, "failed to read {path}: {error}"),
             Self::InvalidHeader {
                 path,

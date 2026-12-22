@@ -28,6 +28,28 @@ with a Smalltalk method or an RDF Turtle document.
 The [LambdaMOO example](examples/arbeto_moo) shows how to represent
 an entire verb as indexed nodes and inspect its references.
 
+Format a file or highlight the original source with the compiler's grammar.
+Both commands accept `-` for standard input and write to standard output.
+
+```sh
+cargo run -q -p interloko_lab -- format --width 60 examples/rich_values/programs/rich_values.loko
+cargo run -q -p interloko_lab -- highlight corpus/pass/mop/composed_dialect.loko
+printf 'define function main() 40+2 end;\n' | cargo run -q -p interloko_lab -- format -
+```
+
+Use `format --check` to fail if a file needs changes, or `--edits` to list
+the original byte ranges and escaped replacements. Whole-file formatting
+requires valid syntax. To work around incomplete code, `--range START..END`
+selects intact definitions intersecting a half-open UTF-8 byte range.
+A caret such as `--range 18..18` selects its enclosing definition.
+
+Highlighting uses color on a terminal and prints byte ranges, scopes and
+escaped text when piped. Use `--color` or `--spans` to choose explicitly.
+Both commands honor the derived host grammar and staged calculator and
+records blocks between definitions. Rust callers can enable the compiler's
+`tooling` feature and use [SourceTools](crates/interloko_compiler/src/grammar_frontend/tooling.rs)
+for the same operations and cursor mapping.
+
 Run one corpus program:
 
 ```sh
@@ -935,6 +957,8 @@ continues to work through dereferencing.
 `interloko_lab` is the quickest way to see what is going on:
 
 ```sh
+cargo run -p interloko_lab -- format [--width N] [--range START..END] [--check|--edits] <file.loko|->
+cargo run -p interloko_lab -- highlight [--color|--spans] <file.loko|->
 cargo run -p interloko_lab -- run <file.loko>
 cargo run -p interloko_lab -- dump <file.loko> --stage syntax|ast|sem|mop|eop|lowered|tape|typing|types|all
 cargo run -p interloko_lab -- artifacts <file.loko>
