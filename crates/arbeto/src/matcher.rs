@@ -28,7 +28,7 @@ use core::num::NonZeroU32;
 use core::ops::{ControlFlow, Range};
 
 use crate::Span;
-use crate::class::character_class_contains;
+use crate::class::Class;
 use crate::error::{ExpectedFragment, ParseError};
 use crate::expr::RuleExpression;
 use crate::grammar::program::{
@@ -1864,8 +1864,8 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
             self.pc += 1;
             let next = match op {
                 Op::Match(i) => {
-                    let (terminal, ascii) = program.terminal(i);
-                    match_terminal(context, terminal, ascii, self.pos, self.raw).map(|m| m.end)
+                    let (terminal, class) = program.terminal(i);
+                    match_terminal(context, terminal, class, self.pos, self.raw).map(|m| m.end)
                 }
                 Op::Branch(distance) => {
                     self.author = self.env.owner.author(distance);
@@ -2022,11 +2022,11 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                     if matches!(op, Op::Run(_))
                         && context.arena.in_token
                         && !context.collect_expected
-                        && let Some((class, mask)) =
+                        && let Some(class) =
                             program.run_class(self.pc, self.author, context.root_lookup)
                     {
-                        let next =
-                            scan_class(context.scan_window(self.pos, 1), self.pos, class, mask);
+                        let next = self.pos
+                            + class.prefix_len(&context.scan_window(self.pos, 1)[self.pos..]);
                         if !context.output.charge(self.pos, next - self.pos) {
                             return Err(ParseFailure::rejected(self.pos));
                         }
@@ -2171,7 +2171,7 @@ fn unwind<'g, 's, O: Output<'g, 's>>(
 fn match_terminal<'g, 's, O: Output<'g, 's>>(
     context: &mut ParseContext<'_, '_, 'g, 's, O>,
     terminal: Terminal<'g>,
-    ascii: Option<u128>,
+    class: Option<&Class>,
     position: usize,
     raw: bool,
 ) -> Result<ExpressionMatch<'g>, ParseFailure<'g>> {
@@ -2221,7 +2221,8 @@ fn match_terminal<'g, 's, O: Output<'g, 's>>(
             if let Some(reads) = &mut context.reads {
                 reads.through(start + first.map_or(1, char::len_utf8));
             }
-            let matched_ch = first.filter(|&ch| class_contains(value, ascii, ch));
+            let matched_ch =
+                first.filter(|&ch| class.expect("compiled character class").contains(ch));
             let Some(ch) = matched_ch else {
                 return Err(context.expected_at_source(
                     start,
@@ -2451,30 +2452,13 @@ fn finish_application<'g, 's, O: Output<'g, 's>>(
     result
 }
 
-fn class_contains(class: &str, ascii: Option<u128>, ch: char) -> bool {
-    match ascii {
-        Some(mask) if ch.is_ascii() => mask & (1 << ch as u8) != 0,
-        _ => character_class_contains(class, ch),
-    }
-}
-
-fn scan_class(source: &str, mut position: usize, class: &str, mask: u128) -> usize {
-    for ch in source[position..].chars() {
-        if !class_contains(class, Some(mask), ch) {
-            break;
-        }
-        position += ch.len_utf8();
-    }
-    position
-}
-
 impl<'g> Program<'g> {
-    fn run_class(
-        &self,
+    fn run_class<'a>(
+        &'a self,
         pc: usize,
-        owner: &Grammar<'g>,
-        entry: &Grammar<'g>,
-    ) -> Option<(&'g str, u128)> {
+        owner: &'a Grammar<'g>,
+        entry: &'a Grammar<'g>,
+    ) -> Option<&'a Class> {
         let (program, op) = match self.op(pc) {
             Op::Call(call) => {
                 let (scope, index) = call.target(entry, owner)?;
@@ -2495,10 +2479,7 @@ impl<'g> Program<'g> {
         let Op::Match(index) = op else {
             return None;
         };
-        match program.terminal(index) {
-            (Terminal::Class(class), Some(mask)) => Some((class, mask)),
-            _ => None,
-        }
+        program.terminal(index).1
     }
 }
 
