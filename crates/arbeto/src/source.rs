@@ -425,16 +425,30 @@ fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.chars().all(is_named_binding_char)
 }
 
+// The grammar reader builds recursive values. Bound its descent independently
+// of input parsing, which uses the matcher's explicit stacks.
+const MAX_NESTING: usize = 64;
+
 /// Parses one grammar rule expression.
 ///
 /// This is useful for tests, tools, or host-projected grammars that already
 /// have the rule name and only need the right-hand side. Use
 /// [`parse_grammar_source`] when parsing complete grammar files.
+/// Excessive nesting (more than 64 levels) produces an invalid empty
+/// sequence, just like a missing operand. [`crate::Grammar::compile`]
+/// reports these as `invalid-expression`.
 #[must_use]
 pub fn parse_rule_expression(expression: &str) -> RuleExpression<'_> {
+    expression_at(expression, 0)
+}
+
+fn expression_at(expression: &str, depth: usize) -> RuleExpression<'_> {
+    if depth > MAX_NESTING {
+        return RuleExpression::Sequence(Vec::new());
+    }
     let trimmed = expression.trim();
     if let Some((input, output)) = split_transform_top_level(trimmed) {
-        let parsed_input = parse_rule_expression(input);
+        let parsed_input = expression_at(input, depth + 1);
         // Collect `name:expr` binding names from the matched portion so the
         // action parser can resolve bare identifiers to CaptureByName when a
         // binding exists.
@@ -450,7 +464,7 @@ pub fn parse_rule_expression(expression: &str) -> RuleExpression<'_> {
         return RuleExpression::choice(
             choices
                 .into_iter()
-                .map(parse_rule_expression)
+                .map(|part| expression_at(part, depth + 1))
                 .collect::<Vec<_>>(),
         );
     }
@@ -459,7 +473,12 @@ pub fn parse_rule_expression(expression: &str) -> RuleExpression<'_> {
     if label.is_some() {
         terms.pop();
     }
-    let body = RuleExpression::sequence(terms.into_iter().map(parse_rule_term).collect::<Vec<_>>());
+    let body = RuleExpression::sequence(
+        terms
+            .into_iter()
+            .map(|term| parse_rule_term(term, depth))
+            .collect::<Vec<_>>(),
+    );
     match label {
         Some(name) => RuleExpression::alternative(name, body),
         None => body,
@@ -485,7 +504,7 @@ fn parse_transform_output<'g>(output: &'g str, bindings: &[&'g str]) -> Transfor
 /// Parses an action descriptor.
 ///
 /// Returns `None` when the input is not shaped like `name(arg: value, ...)`
-/// or any field is malformed, including inside nested calls and records.
+/// or any field is malformed or nested more than 64 levels deep.
 /// [`parse_grammar_source`] calls this for transform output after `=>`.
 #[must_use]
 pub fn parse_grammar_action(output: &str) -> Option<GrammarAction<'_>> {
@@ -500,6 +519,10 @@ pub fn parse_grammar_action_with_bindings<'g>(
     output: &'g str,
     bindings: &[&'g str],
 ) -> Option<GrammarAction<'g>> {
+    action_at(output, bindings, 0)
+}
+
+fn action_at<'g>(output: &'g str, bindings: &[&'g str], depth: usize) -> Option<GrammarAction<'g>> {
     let trimmed = output.trim();
     let (name, args) = trimmed.split_once('(')?;
     let args = args.strip_suffix(')')?;
@@ -508,13 +531,14 @@ pub fn parse_grammar_action_with_bindings<'g>(
     }
     Some(GrammarAction::new(
         name.trim(),
-        parse_action_fields(args, bindings)?,
+        parse_action_fields(args, bindings, depth)?,
     ))
 }
 
 fn parse_action_fields<'g>(
     input: &'g str,
     bindings: &[&'g str],
+    depth: usize,
 ) -> Option<Vec<GrammarActionArg<'g>>> {
     let args = split_action_args(input)?;
     let mut fields: Vec<GrammarActionArg<'g>> = Vec::with_capacity(args.len());
@@ -526,7 +550,7 @@ fn parse_action_fields<'g>(
         }
         fields.push(GrammarActionArg::new(
             name,
-            parse_grammar_action_term(value.trim(), bindings)?,
+            parse_grammar_action_term(value.trim(), bindings, depth + 1)?,
         ));
     }
     Some(fields)
@@ -535,8 +559,12 @@ fn parse_action_fields<'g>(
 fn parse_grammar_action_term<'g>(
     trimmed: &'g str,
     bindings: &[&'g str],
+    depth: usize,
 ) -> Option<GrammarActionTerm<'g>> {
     use GrammarActionTerm as Term;
+    if depth > MAX_NESTING {
+        return None;
+    }
     if trimmed == "true" || trimmed == "false" {
         return Some(Term::Bool(trimmed == "true"));
     }
@@ -551,7 +579,7 @@ fn parse_grammar_action_term<'g>(
     if let Some(inner) = trimmed.strip_prefix('[') {
         let items = split_action_args(inner.strip_suffix(']')?)?
             .into_iter()
-            .map(|item| parse_grammar_action_term(item, bindings))
+            .map(|item| parse_grammar_action_term(item, bindings, depth + 1))
             .collect::<Option<_>>()?;
         return Some(Term::List(items));
     }
@@ -559,12 +587,11 @@ fn parse_grammar_action_term<'g>(
         return Some(Term::Record(parse_action_fields(
             inner.strip_suffix('}')?,
             bindings,
+            depth,
         )?));
     }
     if trimmed.contains('(') {
-        return Some(Term::Call(Box::new(parse_grammar_action_with_bindings(
-            trimmed, bindings,
-        )?)));
+        return Some(Term::Call(Box::new(action_at(trimmed, bindings, depth)?)));
     }
     let star = trimmed.strip_suffix('*');
     let name = star.unwrap_or(trimmed).trim();
@@ -676,34 +703,37 @@ fn collect_binding_names<'g>(expression: &RuleExpression<'g>, out: &mut Vec<&'g 
     });
 }
 
-fn parse_rule_term(term: &str) -> RuleExpression<'_> {
+fn parse_rule_term(term: &str, depth: usize) -> RuleExpression<'_> {
+    if depth > MAX_NESTING {
+        return RuleExpression::Sequence(Vec::new());
+    }
     let trimmed = term.trim();
     if let Some(inner) = trimmed.strip_prefix('&') {
-        return RuleExpression::and(parse_rule_term(inner));
+        return RuleExpression::and(parse_rule_term(inner, depth + 1));
     }
     if let Some(inner) = trimmed.strip_prefix('!') {
-        return RuleExpression::not(parse_rule_term(inner));
+        return RuleExpression::not(parse_rule_term(inner, depth + 1));
     }
     if let Some(inner) = trimmed.strip_prefix('^') {
-        return RuleExpression::cut(parse_rule_term(inner));
+        return RuleExpression::cut(parse_rule_term(inner, depth + 1));
     }
     if let Some((name, rest)) = parse_named_prefix(trimmed) {
-        return RuleExpression::named(name, parse_rule_term(rest));
+        return RuleExpression::named(name, parse_rule_term(rest, depth + 1));
     }
     if let Some(inner) = trimmed.strip_suffix('*') {
-        return RuleExpression::zero_or_more(parse_rule_expression(inner));
+        return RuleExpression::zero_or_more(expression_at(inner, depth + 1));
     }
     if let Some(inner) = trimmed.strip_suffix('+') {
-        return RuleExpression::one_or_more(parse_rule_expression(inner));
+        return RuleExpression::one_or_more(expression_at(inner, depth + 1));
     }
     if let Some(inner) = trimmed.strip_suffix('?') {
-        return RuleExpression::optional(parse_rule_expression(inner));
+        return RuleExpression::optional(expression_at(inner, depth + 1));
     }
     if let Some(inner) = trimmed
         .strip_prefix('(')
         .and_then(|inner| inner.strip_suffix(')'))
     {
-        return parse_rule_expression(inner);
+        return expression_at(inner, depth + 1);
     }
     if let Some(inner) = trimmed
         .strip_prefix("until(")
@@ -735,7 +765,7 @@ fn parse_rule_term(term: &str) -> RuleExpression<'_> {
     {
         return RuleExpression::character_class(inner);
     }
-    if let Some((rule, args)) = parse_apply_term(trimmed) {
+    if let Some((rule, args)) = parse_apply_term(trimmed, depth) {
         return RuleExpression::apply(rule, args);
     }
     if let Some(name) = trimmed.strip_prefix("super.") {
@@ -802,7 +832,7 @@ fn extract_rule_name_header(name: &str) -> Option<(&str, Vec<&str>, &str)> {
 /// the closing `>` must be the final byte of the trimmed term. Returns
 /// `None` when the shape doesn't match so the caller can fall back to a
 /// plain rule reference.
-fn parse_apply_term(input: &str) -> Option<(&str, Vec<RuleExpression<'_>>)> {
+fn parse_apply_term(input: &str, depth: usize) -> Option<(&str, Vec<RuleExpression<'_>>)> {
     let trimmed = input.trim();
     if !trimmed.ends_with('>') {
         return None;
@@ -826,7 +856,7 @@ fn parse_apply_term(input: &str) -> Option<(&str, Vec<RuleExpression<'_>>)> {
     }
     let args = split_top_level(body, ',')
         .into_iter()
-        .map(parse_rule_expression)
+        .map(|part| expression_at(part, depth + 1))
         .collect();
     Some((name, args))
 }
