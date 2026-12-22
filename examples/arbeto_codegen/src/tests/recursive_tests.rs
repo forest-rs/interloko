@@ -6,6 +6,21 @@ use arbeto::{Grammar, ReduceError, Span};
 use std::{format, string::String, vec::Vec};
 
 #[test]
+fn closing_brace_skips_an_impossible_member_call() {
+    for source in ["{ }", "[{}, {}]"] {
+        let tree = json::parse(source, 0).unwrap();
+        // Every rule called here belongs to the winning tree. In particular
+        // the optional body never enters member at '}'.
+        let retained = tree
+            .root()
+            .walk()
+            .filter(|node| node.name().is_some())
+            .count();
+        assert_eq!(tree.metrics.rule_attempts, retained, "{source}");
+    }
+}
+
+#[test]
 fn json_matches_the_interpreter_including_labels_spans_and_parent_marks() {
     let grammar = Grammar::compile(include_str!("../../json.arbeto")).unwrap();
     for text in [
