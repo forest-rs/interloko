@@ -56,16 +56,49 @@ impl<'s> FormatEdits<'s> {
         width: usize,
         build: impl for<'a, 't> Fn(SyntaxNode<'a, 'g, 't>) -> (Docs<'t>, Doc),
     ) -> Result<(), String> {
-        let root = parsed.root();
+        self.collect(parser, rule, crate::intact(parsed)?, width, build)
+    }
+
+    /// Format an independently parseable, unbound rule already present in a
+    /// syntax tree. The caller chooses a boundary that needs no outside
+    /// lookahead. Only changed output is parsed, using the same rule.
+    pub fn format_node<'g>(
+        &mut self,
+        parser: &mut Parser<'_, 'g>,
+        node: SyntaxNode<'_, 'g, '_>,
+        width: usize,
+        build: impl for<'a, 't> Fn(SyntaxNode<'a, 'g, 't>) -> (Docs<'t>, Doc),
+    ) -> Result<(), String> {
+        let arbeto::SyntaxKind::Rule { name } = node.element().kind else {
+            return Err("expected a named statement".into());
+        };
+        if node.element().binding_name.is_some()
+            || node
+                .walk()
+                .any(|n| n.element().kind.role() == arbeto::SyntaxRole::RecoveryError)
+        {
+            return Err("expected an intact, unbound statement".into());
+        }
+        self.collect(parser, name, node, width, build)
+    }
+
+    fn collect<'g>(
+        &mut self,
+        parser: &mut Parser<'_, 'g>,
+        rule: &'g str,
+        root: SyntaxNode<'_, 'g, '_>,
+        width: usize,
+        build: impl for<'a, 't> Fn(SyntaxNode<'a, 'g, 't>) -> (Docs<'t>, Doc),
+    ) -> Result<(), String> {
         let span = root.span();
         if span.start < self.through || self.source.get(span.start..span.end) != Some(root.text()) {
             return Err("format regions must match the original file in source order".into());
         }
-        checked(parser, rule, parsed, width, build, |after| {
+        checked(parser, rule, root, width, build, |after| {
             // Structural equivalence pairs repeated tokens unambiguously.
             // Keep the exact comments and spellings between the gaps.
-            for (old, new) in gaps(root).zip(gaps(after.root())) {
-                let replacement = after.root().text_at(new).unwrap();
+            for (old, new) in gaps(root).zip(gaps(after)) {
+                let replacement = after.text_at(new).unwrap();
                 if self.source[old.start..old.end] == *replacement {
                     continue;
                 }
@@ -249,5 +282,27 @@ mod tests {
             .format(&mut parser, "item", &valid, 80, |_| output("c d"))
             .unwrap();
         assert_eq!(edits.apply(), "a b**c d");
+    }
+    #[test]
+    fn a_subtree_cannot_move_trivia_to_its_parent() {
+        let grammar = grammar();
+        let mut parser = grammar.parser();
+        let parsed = parser.parse("item", "ab", 0).unwrap();
+        let mut edits = FormatEdits::new("ab");
+        let node = parsed.matched().unwrap();
+        let error = edits
+            .format_node(&mut parser, node, 80, |_| output(" a b"))
+            .unwrap_err();
+        assert!(error.contains("boundary"));
+        assert!(
+            edits
+                .format_node(&mut parser, node, 80, |_| output("b a"))
+                .is_err()
+        );
+        assert_eq!(edits.edits().len(), 0);
+        edits
+            .format_node(&mut parser, node, 80, |_| output("a b"))
+            .unwrap();
+        assert_eq!(edits.apply(), "a b");
     }
 }

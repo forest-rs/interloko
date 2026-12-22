@@ -118,22 +118,26 @@ pub fn format_checked<'g>(
     width: usize,
     build: impl for<'a, 's> Fn(SyntaxNode<'a, 'g, 's>) -> (layout::Docs<'s>, layout::Doc),
 ) -> Result<String, String> {
-    checked(parser, rule, parsed, width, build, |_| {})
+    checked(parser, rule, intact(parsed)?, width, build, |_| {})
+}
+
+fn intact<'a, 'g, 's>(parsed: &'a Parse<'g, 's>) -> Result<SyntaxNode<'a, 'g, 's>, String> {
+    if !parsed.errors.is_empty() {
+        return Err("formatting requires an intact syntax region".into());
+    }
+    Ok(parsed.root())
 }
 
 fn checked<'g>(
     parser: &mut Parser<'_, 'g>,
     rule: &'g str,
-    parsed: &Parse<'g, '_>,
+    before: SyntaxNode<'_, 'g, '_>,
     width: usize,
     build: impl for<'a, 's> Fn(SyntaxNode<'a, 'g, 's>) -> (layout::Docs<'s>, layout::Doc),
-    changed: impl FnOnce(&Parse<'g, '_>),
+    changed: impl FnOnce(SyntaxNode<'_, 'g, '_>),
 ) -> Result<String, String> {
-    if !parsed.errors.is_empty() {
-        return Err("formatting requires an intact syntax region".into());
-    }
-    let source = parsed.root().text();
-    let (docs, root) = build(parsed.root());
+    let source = before.text();
+    let (docs, root) = build(before);
     let Some(candidate) = docs.render(root, width) else {
         // Preserve the whole item if the layout budget is exhausted.
         return Ok(source.to_owned());
@@ -141,16 +145,26 @@ fn checked<'g>(
     drop(docs);
     if candidate != source {
         let reparsed = parser
-            .parse(rule, &candidate, parsed.root().span().start)
+            .parse(rule, &candidate, before.span().start)
             .map_err(|_| "formatting produced invalid syntax")?;
-        if !same_syntax(parsed, &reparsed) {
+        // A statement selected in a larger tree has no region wrapper.
+        // Reject edits that would move trivia outside its original boundary.
+        let after = if matches!(before.element().kind, SyntaxKind::Region) {
+            reparsed.root()
+        } else {
+            reparsed
+                .matched()
+                .filter(|node| node.span() == reparsed.root().span())
+                .ok_or("formatting changed the statement boundary")?
+        };
+        if !shape(before).eq(shape(after)) {
             return Err("formatting changed the syntax".into());
         }
-        let (docs, root) = build(reparsed.root());
+        let (docs, root) = build(after);
         if docs.render(root, width).as_deref() != Some(&candidate) {
             return Err("formatting did not stabilize".into());
         }
-        changed(&reparsed);
+        changed(after);
     }
     Ok(candidate)
 }

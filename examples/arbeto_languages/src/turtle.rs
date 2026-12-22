@@ -22,61 +22,19 @@ pub fn format_edits(
     width: usize,
     range: Option<Span>,
 ) -> Result<arbeto_example_tools::FormatEdits<'_>, String> {
-    if let Some(span) = range
-        && source.get(span.start..span.end).is_none()
-    {
-        return Err("expected a UTF-8 byte range within the document".into());
-    }
     let grammar = grammar();
-    let rules = format::rules(&grammar)?;
-    let mut parser = grammar.parser();
     let tree = if range.is_some() {
         recover(source)
     } else {
         super::recognize(&grammar, "document", source)?
     };
-    let mut edits = arbeto_example_tools::FormatEdits::new(source);
-    let crlf = source.contains("\r\n");
-    let mut enabled = true;
-    // Leading comments belong to the region. Between statements they
-    // belong to the document. Ignore markers inside terms and lists.
-    let leading = tree
-        .root()
-        .children()
-        .take_while(|n| !n.is_rule("document"));
-    let items = tree.matched().into_iter().flat_map(|n| n.children());
-    for item in leading.chain(items) {
-        if item.element().alternative_name == Some("comment") {
-            match item.text().trim_end() {
-                "# fmt: off" => enabled = false,
-                "# fmt: on" => enabled = true,
-                _ => {}
-            }
-        }
-        if !enabled || !item.is_rule("triple-statement") {
-            continue;
-        }
-        let span = item.span();
-        if let Some(selection) = range {
-            let selected = if selection.is_empty() {
-                span.contains_offset(selection.start)
-            } else {
-                selection.start < span.end && span.start < selection.end
-            };
-            if !selected {
-                continue;
-            }
-        }
-        // Recovery locates intact siblings. Only the strict production can
-        // authorize an edit, and its budget applies to this statement alone.
-        let parsed = parser
-            .parse("triple-statement", item.text(), span.start)
-            .map_err(|error| super::diagnostic(source, &error, None))?;
-        edits.format(&mut parser, "triple-statement", &parsed, width, |root| {
-            format::document(&rules, root, crlf)
-        })?;
-    }
-    Ok(edits)
+    let index = format::StatementIndex::new(&tree);
+    index.edits(
+        &mut grammar.parser(),
+        &format::rules(&grammar)?,
+        width,
+        range,
+    )
 }
 
 fn highlight_rules(
@@ -432,4 +390,44 @@ fn damaged_triple_does_not_end_at_a_dot_inside_a_literal() {
         "<s> <p> <o> ."
     );
     assert_eq!(tree.leaves().map(|n| n.text()).collect::<String>(), text);
+}
+
+#[test]
+fn editing_one_framed_statement_relocates_the_next_highlights() {
+    use arbeto_example_tools::{FormatEdits, highlight_tree};
+    let grammar = grammar();
+    let colors = highlight_rules(&grammar).unwrap();
+    let layouts = format::rules(&grammar).unwrap();
+    let mut parser = grammar.parser();
+    let mut doc = arbeto::Document::new(grammar.parser(), "triple-statement");
+    let first = "<s><p>1,2.";
+    let last = "<π><q>3.";
+    let source = format!("{first}\n{last}");
+    let tail = Span::new(first.len() + 1, source.len());
+    doc.update(0, &source, &[Span::new(0, first.len()), tail])
+        .unwrap();
+    let i = doc.region_for_edit(Span::new(3, 3)).unwrap();
+    let node = doc.regions()[i].root().named_children().next().unwrap();
+    let mut edits = FormatEdits::new(&source);
+    edits
+        .format_node(&mut parser, node, 80, |n| {
+            format::document(&layouts, n, false)
+        })
+        .unwrap();
+    let formatted = edits.apply();
+    let changed = formatted.strip_suffix(last).unwrap().trim_end();
+    assert_eq!(changed, "<s> <p> 1, 2 .");
+    for text in [changed, first] {
+        let update = doc.replace_region(doc.revision(), i, text).unwrap();
+        assert_eq!(update.parsed, 0..1);
+        let offset = text.len() + 1;
+        let fresh = parser.parse("triple-statement", last, offset).unwrap();
+        let reused = doc.regions()[1].root();
+        assert_eq!(reused, fresh.root());
+        assert_eq!(
+            highlight_tree(reused, &colors),
+            highlight_tree(fresh.root(), &colors)
+        );
+    }
+    assert_eq!(doc.regions()[1].root().span(), tail);
 }

@@ -1,11 +1,87 @@
 //! Lay out Turtle lists without expanding shorthand or changing RDF terms.
 
-use arbeto::{Grammar, Span, SyntaxKind, SyntaxNode};
+use arbeto::{Grammar, Parse, Parser, Span, SyntaxKind, SyntaxNode};
 use arbeto_example_tools::{
-    Rules,
+    FormatEdits, Rules,
     layout::{Doc, Docs},
     whitespace,
 };
+
+/// One view of an immutable file revision. The tree owns the syntax.
+/// Cursors here borrow the enabled statements in source order.
+pub(super) struct StatementIndex<'a, 's> {
+    source: &'s str,
+    crlf: bool,
+    statements: Vec<SyntaxNode<'a, 'static, 's>>,
+}
+
+impl<'a, 's> StatementIndex<'a, 's> {
+    pub(super) fn new(tree: &'a Parse<'static, 's>) -> Self {
+        let root = tree.root_at(0).expect("a file fits at offset zero");
+        let source = root.text();
+        let mut statements = Vec::new();
+        let mut enabled = true;
+        // Leading comments belong to the region. Between statements they
+        // belong to the document. Ignore markers inside terms and lists.
+        let leading = root.children().take_while(|n| !n.is_rule("document"));
+        let items = root
+            .named_children()
+            .next()
+            .into_iter()
+            .flat_map(|n| n.children());
+        for item in leading.chain(items) {
+            if item.element().alternative_name == Some("comment") {
+                match item.text().trim_end() {
+                    "# fmt: off" => enabled = false,
+                    "# fmt: on" => enabled = true,
+                    _ => {}
+                }
+            }
+            if enabled && item.is_rule("triple-statement") {
+                statements.push(item);
+            }
+        }
+        Self {
+            source,
+            crlf: source.contains("\r\n"),
+            statements,
+        }
+    }
+
+    fn selected(&self, selection: Span) -> Result<&[SyntaxNode<'a, 'static, 's>], String> {
+        if self.source.get(selection.start..selection.end).is_none() {
+            return Err("expected a UTF-8 byte range within the document".into());
+        }
+        let start = self
+            .statements
+            .partition_point(|n| n.span().end <= selection.start);
+        let rest = &self.statements[start..];
+        // A caret includes a statement starting exactly at the caret.
+        let count = rest.partition_point(|n| {
+            let start = n.span().start;
+            start < selection.end || (selection.is_empty() && start == selection.start)
+        });
+        Ok(&rest[..count])
+    }
+
+    pub(super) fn edits(
+        &self,
+        parser: &mut Parser<'_, 'static>,
+        rules: &Rules<'_>,
+        width: usize,
+        range: Option<Span>,
+    ) -> Result<FormatEdits<'s>, String> {
+        let nodes = match range {
+            Some(range) => self.selected(range)?,
+            None => &self.statements,
+        };
+        let mut edits = FormatEdits::new(self.source);
+        for &item in nodes {
+            edits.format_node(parser, item, width, |root| document(rules, root, self.crlf))?;
+        }
+        Ok(edits)
+    }
+}
 
 pub(super) fn rules(grammar: &Grammar<'_>) -> Result<Rules<'static>, String> {
     Rules::compile(
@@ -290,4 +366,42 @@ fn one_statement_exhausting_its_budget_cannot_starve_the_next() {
     let source = format!("{long}\r\n<s><p><one>,<two>.");
     let out = format(&source, 14).unwrap();
     assert_eq!(out, format!("{long}\r\n<s> <p> <one>,\r\n    <two> ."));
+}
+
+#[test]
+fn every_selection_matches_a_linear_scan_of_the_same_revision() {
+    let source = "<x><p>1.<s><q>2.\n# fmt: off\n<a><b>3.\n# fmt: on\n<z><p>, . <x><p>1.";
+    let grammar = super::grammar();
+    let tree = super::recover(source);
+    let index = StatementIndex::new(&tree);
+    let expected = ["<x><p>1.", "<s><q>2.", "<x><p>1."];
+    assert!(index.statements.iter().map(|n| n.text()).eq(expected));
+    let mut parser = grammar.parser();
+    let rules = rules(&grammar).unwrap();
+    for start in 0..=source.len() {
+        for end in start..=source.len() {
+            let selection = Span::new(start, end);
+            let selected = index.selected(selection).unwrap();
+            let slow = index.statements.iter().filter(|n| {
+                let span = n.span();
+                span.contains_offset(start) || (start < span.start && span.start < end)
+            });
+            assert!(selected.iter().map(|n| n.span()).eq(slow.map(|n| n.span())));
+        }
+    }
+    // Compare against the standalone parse of each original statement.
+    for statement in &index.statements {
+        let span = statement.span();
+        let mut expected = FormatEdits::new(source);
+        let parsed = parser
+            .parse("triple-statement", statement.text(), span.start)
+            .unwrap();
+        expected
+            .format(&mut parser, "triple-statement", &parsed, 40, |root| {
+                document(&rules, root, false)
+            })
+            .unwrap();
+        let actual = index.edits(&mut parser, &rules, 40, Some(span)).unwrap();
+        assert!(actual.edits().eq(expected.edits()));
+    }
 }
