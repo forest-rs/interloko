@@ -71,6 +71,21 @@ pub struct ParseError<'g> {
     pub expected: Vec<ExpectedFragment<'g>>,
 }
 
+impl fmt::Display for ParseError<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "parse error at {}..{}", self.span.start, self.span.end)?;
+        if let Some((first, others)) = self.expected.split_first() {
+            write!(f, ": expected {first}")?;
+            for fragment in others {
+                write!(f, " or {fragment}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl core::error::Error for ParseError<'_> {}
+
 /// Stable code for a [`GrammarSourceDiagnostic`].
 ///
 /// Callers can pattern-match on the code to localize messages, classify
@@ -349,15 +364,46 @@ impl fmt::Display for GrammarError<'_> {
                 if let Some(name) = grammar {
                     write!(formatter, " `{name}`")?;
                 }
-                write!(
-                    formatter,
-                    " failed validation with {} diagnostic(s)",
-                    diagnostics.len()
-                )
+                formatter.write_str(" failed validation")?;
+                if let Some((first, rest)) = diagnostics.split_first() {
+                    write!(formatter, ": {first}")?;
+                    if !rest.is_empty() {
+                        write!(formatter, " (and {} more)", rest.len())?;
+                    }
+                }
+                Ok(())
             }
             Self::UnknownGrammar { name } => {
                 write!(formatter, "unknown grammar `{name}` in inheritance stack")
             }
         }
+    }
+}
+
+impl core::error::Error for GrammarError<'_> {}
+impl core::error::Error for GrammarSourceDiagnostic<'_> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::{string::ToString, vec};
+
+    #[test]
+    fn errors_show_locations_and_expectations() {
+        let error = ParseError {
+            span: Span::new(8, 9),
+            expected: vec![
+                ExpectedFragment::Rule("word"),
+                ExpectedFragment::Literal(";"),
+            ],
+        };
+        assert_eq!(
+            error.to_string(),
+            "parse error at 8..9: expected word or `;`"
+        );
+        let error = crate::Grammar::compile("rule word = missing")
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("unknown-rule at"));
     }
 }

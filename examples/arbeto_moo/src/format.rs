@@ -23,6 +23,7 @@ pub(super) fn rules(grammar: &Grammar<'_>) -> Result<Selectors<'static>, String>
         ],
         |role| ROLES.contains(&role),
     )
+    .map_err(|error| error.to_string())
 }
 
 pub(super) fn format(

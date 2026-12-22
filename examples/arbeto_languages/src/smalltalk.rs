@@ -40,6 +40,7 @@ fn highlight_rules(grammar: &Grammar<'_>) -> Result<arbeto::Selectors<'static>, 
         grammar,
         &[("smalltalk", include_str!("../smalltalk/highlight.arbeto"))],
     )
+    .map_err(|error| error.to_string())
 }
 
 /// Mark declarations and sends one selector part at a time.

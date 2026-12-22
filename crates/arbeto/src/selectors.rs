@@ -5,6 +5,32 @@ use alloc::{collections::BTreeMap, format, string::String};
 
 use crate::{AlternativeId, Grammar, RuleExpression, RuleShape, SyntaxElement};
 
+/// A selector file failed to compile. Locations refer to the supplying layer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct SelectorError {
+    /// Grammar layer that supplied the file.
+    pub layer: String,
+    /// Tool name supplied to [`Selectors::compile`].
+    pub tool: String,
+    /// One-based line number in the selector file.
+    pub line: usize,
+    /// What failed on this line.
+    pub message: String,
+}
+
+impl core::fmt::Display for SelectorError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "{}/{}.arbeto:{}: {}",
+            self.layer, self.tool, self.line, self.message
+        )
+    }
+}
+
+impl core::error::Error for SelectorError {}
+
 /// Look up tool-specific roles by grammar alternative and incoming binding.
 ///
 /// Each selector line is `[grammar.]rule[#alternative][:binding] @role`.
@@ -26,7 +52,10 @@ struct Roles<'r> {
 
 impl<'r> Selectors<'r> {
     /// Compile highlighting files whose scopes are dot-separated names.
-    pub fn highlights(grammar: &Grammar<'_>, files: &[(&str, &'r str)]) -> Result<Self, String> {
+    pub fn highlights(
+        grammar: &Grammar<'_>,
+        files: &[(&str, &'r str)],
+    ) -> Result<Self, SelectorError> {
         Self::compile(grammar, "highlight", files, |scope| {
             scope.split('.').all(|part| {
                 !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
@@ -45,7 +74,7 @@ impl<'r> Selectors<'r> {
         tool: &str,
         files: &[(&str, &'r str)],
         accepts: impl Fn(&str) -> bool,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, SelectorError> {
         let mut rules = Self::default();
         for name in grammar.inheritance_chain().iter().filter_map(|g| g.name()) {
             let Some(&(_, source)) = files.iter().find(|(layer, _)| *layer == name) else {
@@ -58,7 +87,12 @@ impl<'r> Selectors<'r> {
                 }
                 rules
                     .assign(grammar, line, &accepts)
-                    .map_err(|e| format!("{name}/{tool}.arbeto:{}: {e}", i + 1))?;
+                    .map_err(|message| SelectorError {
+                        layer: name.into(),
+                        tool: tool.into(),
+                        line: i + 1,
+                        message,
+                    })?;
             }
         }
         Ok(rules)
@@ -266,8 +300,12 @@ mod tests {
         for bad in ["item#gone", "item#kept:y", "missing", "word", "absent.item"] {
             let file = format!("// test\n{bad} @value");
             let result = Selectors::compile(&g, "test", &[("base", &file)], |_| true);
+            let error = result.err().unwrap();
+            assert_eq!(error.line, 2);
+            assert_eq!(error.layer, "base");
+            assert_eq!(error.tool, "test");
             assert!(
-                result.err().unwrap().starts_with("base/test.arbeto:2: "),
+                format!("{error}").starts_with("base/test.arbeto:2: "),
                 "{bad}"
             );
         }

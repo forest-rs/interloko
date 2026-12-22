@@ -36,7 +36,7 @@ pub use matcher::{
     CollectInto, Parse, Parser, RecoveryReport, ReduceError, Reducer, Reduction, RuleRead,
     SyntaxElement, SyntaxEvent, SyntaxNode, SyntaxTree,
 };
-pub use selectors::Selectors;
+pub use selectors::{SelectorError, Selectors};
 pub use source::{
     GrammarSourceHeader, ParsedGrammarSource, parse_grammar_action,
     parse_grammar_action_with_bindings, parse_grammar_source, parse_rule_expression,
