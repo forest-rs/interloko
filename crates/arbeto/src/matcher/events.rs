@@ -45,17 +45,98 @@ pub enum SyntaxEvent<'g, 's> {
     Finish,
 }
 
-pub(super) fn visit<'g, 's>(
-    context: &mut ParseContext<'_, '_, 'g, 's>,
+pub(super) enum Stream<'a, 'g, 's> {
+    Checking,
+    Discarded,
+    Replay {
+        header: super::syntax::BatchRoot<'g>,
+        end: usize,
+        cursor: Option<usize>,
+        emit: &'a mut dyn FnMut(SyntaxEvent<'g, 's>),
+    },
+}
+
+impl<'g, 's> Stream<'_, 'g, 's> {
+    pub(super) fn commit(
+        &mut self,
+        ctx: &mut ParseContext<'_, '_, 'g, 's>,
+        start: usize,
+        end: usize,
+    ) {
+        let Self::Replay {
+            header,
+            end: root_end,
+            cursor,
+            emit,
+        } = self
+        else {
+            *self = Self::Discarded;
+            return;
+        };
+        let mut at = cursor.unwrap_or_else(|| {
+            let start = ctx.source_offset + start;
+            header.open(ctx, start, *root_end, &mut **emit);
+            start
+        });
+        for i in 0..ctx.arena.pending.len() {
+            at = ctx.visit_tree(ctx.arena.pending[i], at, &mut |_| None, emit);
+        }
+        let through = ctx.source_offset + end;
+        ctx.trivia_between(at, through, |t| emit(SyntaxEvent::Token(t)));
+        *cursor = Some(through);
+    }
+}
+
+pub(super) fn visit<'a, 'g, 's>(
+    context: &mut ParseContext<'a, '_, 'g, 's>,
     root_rule: &'g str,
-    emit: impl FnMut(SyntaxEvent<'g, 's>),
+    batch_size: Option<usize>,
+    emit: &'a mut impl FnMut(SyntaxEvent<'g, 's>),
 ) -> Result<ParseMetrics, ParseError<'g>> {
-    context.enable_retirement();
+    let header = batch_size.and_then(|_| super::syntax::BatchRoot::for_root(context, root_rule));
+    if let (Some(size), Some(_)) = (batch_size, &header) {
+        context.output.flush_at = size;
+        context.stream = Some(Stream::Checking);
+    } else {
+        context.enable_retirement();
+    }
     let (root, error) = match_region(context, root_rule);
     if let Some(error) = error {
         return Err(error.error);
     }
-    emit_region(context, root, None, |_| None, emit);
+    let (Some(header), Some(Stream::Discarded)) = (header, context.stream.take()) else {
+        emit_region(context, root, None, |_| None, emit);
+        return Ok(context.finish_metrics());
+    };
+
+    // Once the whole region is known to match we can replay the same
+    // immutable source and emit each committed group without buffering it.
+    let end = context.source_offset + context.node_end(root.expect("matched region"));
+    context.metrics = context.finish_metrics();
+    context.clear_matches();
+    context.stream = Some(Stream::Replay {
+        header,
+        end,
+        cursor: None,
+        emit,
+    });
+    let (root, error) = match_region(context, root_rule);
+    debug_assert!(error.is_none());
+    let root = root.expect("verified root");
+    let Some(Stream::Replay {
+        cursor: Some(mut at),
+        mut emit,
+        ..
+    }) = context.stream.take()
+    else {
+        unreachable!("replay reached the same batch boundary")
+    };
+    for i in context.arena.nodes[root].children.clone() {
+        at = context.visit_tree(context.arena.links[i], at, &mut |_| None, &mut emit);
+    }
+    context.trivia_between(at, end, |t| emit(SyntaxEvent::Token(t)));
+    emit(SyntaxEvent::Finish);
+    end_region(context, true, end, None, emit);
     Ok(context.finish_metrics())
 }
 

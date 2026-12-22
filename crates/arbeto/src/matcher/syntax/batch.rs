@@ -17,19 +17,23 @@ pub(in crate::matcher) struct Batch<'g> {
     builder: Builder<'g>,
     errors: Vec<ParseError<'g>>,
     recovery: Option<RecoveryReport<'g>>,
-    name: &'g str,
-    label: Option<&'g str>,
-    origin: AlternativeId,
+    header: BatchRoot<'g>,
     cursor: usize,
 }
 
-impl<'g> Batch<'g> {
-    pub(super) fn prepare(
+/// A single root repetition whose completed iterations cannot be undone.
+pub(in crate::matcher) struct BatchRoot<'g> {
+    name: &'g str,
+    label: Option<&'g str>,
+    origin: AlternativeId,
+}
+
+impl<'g> BatchRoot<'g> {
+    pub(in crate::matcher) fn for_root(
         ctx: &ParseContext<'_, '_, 'g, '_>,
         name: &'g str,
-        limit: Option<usize>,
-    ) -> Option<Box<Self>> {
-        if ctx.source.len() < BATCH_SIZE || ctx.reads.is_some() || ctx.edit.is_some() {
+    ) -> Option<Self> {
+        if ctx.reads.is_some() || ctx.edit.is_some() {
             return None;
         }
         let target = ctx.root_lookup.resolve_rule(name)?;
@@ -51,6 +55,43 @@ impl<'g> Batch<'g> {
         {
             return None;
         }
+        Some(Self {
+            name: declaration.name,
+            label,
+            origin,
+        })
+    }
+
+    pub(in crate::matcher) fn open<'s>(
+        &self,
+        ctx: &mut ParseContext<'_, '_, 'g, 's>,
+        start: usize,
+        end: usize,
+        mut emit: impl FnMut(SyntaxEvent<'g, 's>),
+    ) {
+        emit(events::begin_region(ctx));
+        ctx.trivia_between(ctx.source_offset, start, |t| emit(SyntaxEvent::Token(t)));
+        emit(SyntaxEvent::Start(SyntaxElement {
+            kind: SyntaxKind::Rule { name: self.name },
+            span: Span::new(start, end),
+            text: &ctx.source[start - ctx.source_offset..end - ctx.source_offset],
+            origin: Some(self.origin),
+            alternative_name: self.label,
+            binding_name: None,
+        }));
+    }
+}
+
+impl<'g> Batch<'g> {
+    pub(super) fn prepare(
+        ctx: &ParseContext<'_, '_, 'g, '_>,
+        name: &'g str,
+        limit: Option<usize>,
+    ) -> Option<Box<Self>> {
+        if ctx.source.len() < BATCH_SIZE {
+            return None;
+        }
+        let header = BatchRoot::for_root(ctx, name)?;
         Some(Box::new(Self {
             builder: Builder {
                 entries: Vec::new(),
@@ -58,9 +99,7 @@ impl<'g> Batch<'g> {
             },
             errors: Vec::new(),
             recovery: limit.map(RecoveryReport::new),
-            name: declaration.name,
-            label,
-            origin,
+            header,
             cursor: 0,
         }))
     }
@@ -74,9 +113,6 @@ impl<'g> Batch<'g> {
         root: &RuleFrame<'_, 'g>,
         end: usize,
     ) {
-        if !ctx.memo.can_retire_before(end) {
-            return;
-        }
         let mut batch = ctx.output.batch.take().unwrap();
         let first = !batch.started();
         if first {
@@ -86,18 +122,9 @@ impl<'g> Batch<'g> {
                 .builder
                 .entries
                 .reserve_exact(ctx.arena.nodes.len().min(end));
-            batch.builder.push(events::begin_region(ctx));
-            ctx.trivia_between(ctx.source_offset, start, |t| {
-                batch.builder.push(SyntaxEvent::Token(t))
-            });
-            batch.builder.push(SyntaxEvent::Start(SyntaxElement {
-                kind: SyntaxKind::Rule { name: batch.name },
-                span: Span::new(start, start),
-                text: "",
-                origin: Some(batch.origin),
-                alternative_name: batch.label,
-                binding_name: None,
-            }));
+            batch
+                .header
+                .open(ctx, start, start, |event| batch.builder.push(event));
         }
         let before = batch.builder.entries.len();
         // Match nodes omit trivia. Sample the first batch while there is
@@ -118,9 +145,6 @@ impl<'g> Batch<'g> {
         if entries.capacity() - entries.len() < entries.len() - before {
             batch.reserve_tail(ctx, 1);
         }
-        ctx.metrics = ctx.finish_metrics();
-        ctx.arena.clear();
-        ctx.memo.retire_before(end);
         ctx.output.batch = Some(batch);
     }
 

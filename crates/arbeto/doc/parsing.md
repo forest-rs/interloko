@@ -61,6 +61,12 @@ Rules shared by alternatives are cached immediately. A rule used in one
 alternative can run directly until the parser calls it again at the same
 or an earlier byte. Simple tokens can run as one scan.
 
+A visit normally holds the matches until the region succeeds. For a long
+list like `rule file = entry+`, [`parser.set_visit_batch_size(Some(1024))`](crate::Parser::set_visit_batch_size)
+allows the parser to recycle storage after roughly 1,024 match nodes.
+When it does, it matches the region again to deliver events. Choose this
+when peak memory matters more than the cost of a second pass.
+
 Reduction keeps at most one recent result per declaration. It can reuse a result
 when the match left the output unchanged and the reducer is still in
 the same state. Repeating a match that produced values rebuilds them.
