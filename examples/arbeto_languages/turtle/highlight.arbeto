@@ -1,0 +1,14 @@
+directive:keyword @keyword.directive
+prefix @namespace
+
+// A collection or property list can contain comments and further triples.
+// Scope individual terms so their contents stay visible.
+subject:resource @subject
+pair:predicate @predicate
+iri @iri
+iri-ref @iri
+blank-label @label.blank
+quoted @string
+language @string.language
+number @number
+trivia#comment @comment

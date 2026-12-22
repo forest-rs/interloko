@@ -1,11 +1,11 @@
 grammar turtle
 rule trivia raw = [ \t\r\n]+ #whitespace | `#` [^\r\n]* #comment
 rule document = (directive | triples `.`)*
-rule directive = (`@prefix` prefix iri-ref | `@base` iri-ref) `.` => directive(prefix: prefix)
+rule directive = (keyword:`@prefix` prefix iri-ref | keyword:`@base` iri-ref) `.` => directive(prefix: prefix)
 rule triples = subject:subject properties | subject:property-list properties? => statement(subject: subject, properties: properties)
 rule properties = pair (`;` pair?)*
 rule pair = predicate:verb item:object (`,` item:object)* => link(objects: item*, predicate: predicate)
-rule subject = iri | blank | collection
+rule subject = resource:iri | blank | collection
 rule verb = iri | `a`
 rule object = iri | literal | blank | collection | property-list
 rule property-list = `[` properties `]`

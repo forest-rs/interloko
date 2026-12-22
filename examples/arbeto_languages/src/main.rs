@@ -8,36 +8,44 @@ use arbeto::{Grammar, Parse, parse_grammar_source};
 mod smalltalk;
 mod turtle;
 
-const USAGE: &str = "usage: arbeto_languages smalltalk [--rename OLD NEW|--round-trip|--recover] [file|-]\n       arbeto_languages turtle [--round-trip|--recover] [file|-]";
+const USAGE: &str = "usage: arbeto_languages smalltalk [--rename OLD NEW|--round-trip|--highlight|--recover] [file|-]\n       arbeto_languages turtle [--round-trip|--highlight|--recover] [file|-]";
 
-type Parser = fn(&str) -> Result<String, String>;
+enum Command {
+    Run(fn(&str) -> Result<String, String>),
+    Recover,
+    Rename(String, String),
+}
 
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1).peekable();
     let language = args.next().ok_or(USAGE)?;
-    let recover = args.next_if(|s| s == "--recover").is_some();
-    let round_trip = args.next_if(|s| s == "--round-trip").is_some();
-    let (sample, parse): (&str, Parser) = match (language.as_str(), round_trip) {
-        ("smalltalk", false) => (smalltalk::SAMPLE, smalltalk::parse),
-        ("smalltalk", true) => (smalltalk::SAMPLE, smalltalk::round_trip),
-        ("turtle", false) => (turtle::SAMPLE, turtle::parse),
-        ("turtle", true) => (turtle::SAMPLE, turtle::round_trip),
+    let mode = args.next_if(|s| s.starts_with("--"));
+    let sample = match language.as_str() {
+        "smalltalk" => smalltalk::SAMPLE,
+        "turtle" => turtle::SAMPLE,
         _ => return Err(USAGE.into()),
     };
-    let rename = if args.next_if(|s| s == "--rename").is_some() {
-        if language != "smalltalk" || round_trip || recover {
-            return Err(USAGE.into());
+    let command = match (language.as_str(), mode.as_deref()) {
+        ("smalltalk", None) => Command::Run(smalltalk::parse),
+        ("turtle", None) => Command::Run(turtle::parse),
+        ("smalltalk", Some("--round-trip")) => Command::Run(smalltalk::round_trip),
+        ("turtle", Some("--round-trip")) => Command::Run(turtle::round_trip),
+        ("smalltalk", Some("--highlight")) => Command::Run(smalltalk::highlight),
+        ("turtle", Some("--highlight")) => Command::Run(turtle::highlight),
+        ("smalltalk", Some("--rename")) => {
+            Command::Rename(args.next().ok_or(USAGE)?, args.next().ok_or(USAGE)?)
         }
-        Some((args.next().ok_or(USAGE)?, args.next().ok_or(USAGE)?))
-    } else {
-        None
+        (_, Some("--recover")) => Command::Recover,
+        _ => return Err(USAGE.into()),
     };
     let file = args.next();
-    if args.next().is_some() {
+    if file.as_deref().is_some_and(|s| s.starts_with("--")) || args.next().is_some() {
         return Err(USAGE.into());
     }
     let input = match file.as_deref() {
-        None if recover && language == "smalltalk" => smalltalk::DAMAGED.to_owned(),
+        None if matches!(command, Command::Recover) && language == "smalltalk" => {
+            smalltalk::DAMAGED.to_owned()
+        }
         None => sample.to_owned(),
         Some("-") => {
             let mut text = String::new();
@@ -48,50 +56,49 @@ fn run() -> Result<(), String> {
         }
         Some(path) => fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?,
     };
-    if recover {
-        if round_trip {
-            return Err(USAGE.into());
-        }
-        let report = match language.as_str() {
-            "smalltalk" => smalltalk::recover(&input),
-            _ => turtle::recover(&input),
-        };
-        let root = report.root();
-        for node in root.walk().filter(|n| {
-            n.is_rule("unary-send")
-                || n.is_rule("keyword")
-                || n.is_rule("triple-statement")
-                || n.is_rule("return")
-                || n.element().kind.role() == arbeto::SyntaxRole::RecoveryError
-        }) {
-            let span = node.span();
-            if let arbeto::SyntaxKind::Missing { rule } = node.element().kind {
-                println!("{}..{} missing {rule}", span.start, span.end);
-            } else {
-                println!(
-                    "{}..{} {} {:?}",
-                    span.start,
-                    span.end,
-                    node.name().unwrap_or("error"),
-                    node.text()
-                );
-            }
-        }
-        if !report.errors.is_empty() {
-            return Err(report
-                .errors
-                .iter()
-                .map(|e| recovery_diagnostic(&input, e))
-                .collect::<Vec<_>>()
-                .join("\n"));
-        }
-        return Ok(());
-    }
-    let output = match rename {
-        Some((old, new)) => smalltalk::rename(&input, &old, &new)?,
-        None => parse(&input)?,
+    let output = match command {
+        Command::Run(run) => run(&input)?,
+        Command::Rename(old, new) => smalltalk::rename(&input, &old, &new)?,
+        Command::Recover => return recover(&language, &input),
     };
     print!("{output}");
+    Ok(())
+}
+
+fn recover(language: &str, input: &str) -> Result<(), String> {
+    let report = match language {
+        "smalltalk" => smalltalk::recover(input),
+        _ => turtle::recover(input),
+    };
+    let root = report.root();
+    for node in root.walk().filter(|n| {
+        n.is_rule("unary-send")
+            || n.is_rule("keyword")
+            || n.is_rule("triple-statement")
+            || n.is_rule("return")
+            || n.element().kind.role() == arbeto::SyntaxRole::RecoveryError
+    }) {
+        let span = node.span();
+        if let arbeto::SyntaxKind::Missing { rule } = node.element().kind {
+            println!("{}..{} missing {rule}", span.start, span.end);
+        } else {
+            println!(
+                "{}..{} {} {:?}",
+                span.start,
+                span.end,
+                node.name().unwrap_or("error"),
+                node.text()
+            );
+        }
+    }
+    if !report.errors.is_empty() {
+        return Err(report
+            .errors
+            .iter()
+            .map(|e| recovery_diagnostic(input, e))
+            .collect::<Vec<_>>()
+            .join("\n"));
+    }
     Ok(())
 }
 

@@ -1,3 +1,3 @@
 grammar sparql-directives extends turtle
-rule directive += (i`PREFIX` prefix iri-ref | i`BASE` iri-ref) #sparql => sparql(prefix: prefix)
+rule directive += (keyword:i`PREFIX` prefix iri-ref | keyword:i`BASE` iri-ref) #sparql => sparql(prefix: prefix)
 end
