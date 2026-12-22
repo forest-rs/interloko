@@ -258,6 +258,8 @@ impl<'g> MatchArena<'g> {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct ParseFailure<'g> {
+    /// Head of the first expectation's path during explanation replay.
+    path: Option<NonZeroU32>,
     span: Span,
     expected: Vec<ExpectedFragment<'g>>,
     /// Set when a [`RuleExpression::Cut`] earlier in the failing sequence has
@@ -431,7 +433,7 @@ struct ParseContext<'a, 'p, 'g, 's, O = Tree<'g>> {
     // Region matching first tests the grammar without allocating expectations.
     // Recovery also defers them until a skipped region needs a diagnostic.
     collect_expected: bool,
-    explanation: Option<&'a mut ParseExplanation<'g>>,
+    explanation: Option<&'a mut explain::Trace<'g>>,
     stream: Option<events::Stream<'a, 'g, 's>>,
     /// The farthest failure during a diagnostic query.
     farthest: Option<Option<ParseFailure<'g>>>,
@@ -652,6 +654,7 @@ impl<'a, 'p, 'g, 's, O: Output<'g, 's>> ParseContext<'a, 'p, 'g, 's, O> {
         }
         let span = self.unexpected_fragment_span(position, raw);
         ParseFailure {
+            path: None,
             span,
             expected: vec![expected],
             committed: false,
@@ -1540,9 +1543,14 @@ impl<'p, 'g> RuleFrame<'p, 'g> {
     fn complete_tree(
         &self,
         context: &mut ParseContext<'_, 'p, 'g, '_>,
-        result: RuleResult<'g>,
+        mut result: RuleResult<'g>,
         reused: Option<usize>,
     ) -> RuleResult<'g> {
+        if let Err(error) = &mut result
+            && let Some(trace) = &mut context.explanation
+        {
+            trace.enclose(error, &self.target, self.start);
+        }
         let raw = self.target.rule.trivia == TriviaMode::Raw;
         context.arena.in_token = self.outer_token;
         context.lookahead_depth -= usize::from(raw);
@@ -2418,7 +2426,7 @@ fn finish_application<'g, 's, O: Output<'g, 's>>(
     context.arena.in_token = outer_token;
     context.lookahead_depth -= usize::from(raw);
     // Plain applications splice their children unless metadata needs a node.
-    let result = match result {
+    let mut result = match result {
         Ok(matched)
             if target
                 .excluded_text
@@ -2453,6 +2461,11 @@ fn finish_application<'g, 's, O: Output<'g, 's>>(
             Err(failure)
         }
     };
+    if let Err(error) = &mut result
+        && let Some(trace) = &mut context.explanation
+    {
+        trace.enclose(error, &resolved, start);
+    }
     if !O::TREE || position < context.memo.base {
         return result;
     }
@@ -2518,6 +2531,7 @@ impl<'g> ParseFailure<'g> {
 
     fn rejected(position: usize) -> Self {
         Self {
+            path: None,
             span: Span::new(position, position),
             expected: Vec::new(),
             committed: false,
