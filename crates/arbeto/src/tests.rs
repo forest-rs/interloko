@@ -4976,7 +4976,9 @@ fn token_scans_preserve_internal_trivia_and_fall_back_for_nonraw_helpers() {
     let root = parsed.matched().unwrap();
     assert_eq!(root.find_rule("pair").unwrap().text(), ": -");
     assert_eq!(root.find_rule("word").unwrap().text(), "a !");
-    assert_eq!(parsed.metrics.memo_entries, 3);
+    // root, pair, word and body. Flattening word would skip body.
+    assert_eq!(parsed.metrics.rule_attempts, 4);
+    assert_eq!(parsed.metrics.memo_entries, 1);
 }
 
 #[test]
@@ -5143,7 +5145,9 @@ fn first_sets_skip_misses_but_preserve_diagnostic_replay() {
     let g = Grammar::unchecked(rules.clone());
     let parsed = g.parser().inspect("root", "abc", 0);
     assert!(parsed.errors.is_empty());
-    assert_eq!(parsed.metrics.memo_entries, 2);
+    // Only root and word run. Prediction rejects bad before dispatch.
+    assert_eq!(parsed.metrics.rule_attempts, 2);
+    assert_eq!(parsed.metrics.memo_entries, 1);
     for text in ["", "q", "!", "5", " // note\n#", "λ"] {
         assert_eq!(
             g.parser().parse("root", text, 12),
