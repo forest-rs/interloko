@@ -8,7 +8,7 @@ use arbeto::{Grammar, Parse, parse_grammar_source};
 mod smalltalk;
 mod turtle;
 
-const USAGE: &str = "usage: arbeto_languages smalltalk [--format [--width N]|--rename OLD NEW|--round-trip|--highlight|--recover] [file|-]\n       arbeto_languages turtle [--round-trip|--highlight|--recover] [file|-]";
+const USAGE: &str = "usage: arbeto_languages smalltalk [--format [--width N]|--rename OLD NEW|--round-trip|--highlight|--recover] [file|-]\n       arbeto_languages turtle [--format [--width N]|--round-trip|--highlight|--recover] [file|-]";
 
 enum Command {
     Run(fn(&str) -> Result<String, String>),
@@ -33,7 +33,7 @@ fn run() -> Result<(), String> {
         ("turtle", Some("--round-trip")) => Command::Run(turtle::round_trip),
         ("smalltalk", Some("--highlight")) => Command::Run(smalltalk::highlight),
         ("turtle", Some("--highlight")) => Command::Run(turtle::highlight),
-        ("smalltalk", Some("--format")) => {
+        (_, Some("--format")) => {
             let width = if args.next_if(|s| s == "--width").is_some() {
                 args.next()
                     .and_then(|s| s.parse().ok())
@@ -69,7 +69,10 @@ fn run() -> Result<(), String> {
         Some(path) => fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?,
     };
     let output = match command {
-        Command::Format(width) => smalltalk::format(&input, width)?,
+        Command::Format(width) => match language.as_str() {
+            "smalltalk" => smalltalk::format(&input, width)?,
+            _ => turtle::format(&input, width)?,
+        },
         Command::Run(run) => run(&input)?,
         Command::Rename(old, new) => smalltalk::rename(&input, &old, &new)?,
         Command::Recover => return recover(&language, &input),

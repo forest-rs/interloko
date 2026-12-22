@@ -133,6 +133,31 @@ The host checks prefix declarations in document order and validates
 Unicode escapes in context. This example preserves source spellings.
 It does not resolve IRIs, construct an RDF graph or validate datatypes.
 
+### Format Turtle
+
+```sh
+printf '<s><p><a>,<b>,<c>;<q>[<r>1,2,3;<t>4].' |
+  cargo run -q -p arbeto_languages -- turtle --format --width 22 -
+```
+
+```turtle
+<s> <p> <a>,
+    <b>,
+    <c> ;
+    <q> [
+        <r> 1, 2, 3 ;
+        <t> 4
+    ] .
+```
+
+The [format selectors](turtle/format.arbeto) group predicates, objects,
+collections and bracketed property lists. The formatter preserves directives,
+RDF terms and existing line breaks. It keeps the whitespace on both sides
+of a `#` comment, including the newline that ends it. Formatting checks
+syntax without resolving prefixes or expanding triples.
+
+### Restrict a dialect
+
 To see a host change the language while keeping the same base grammar,
 run the `restrict_and_restore_directives` test. It pushes a layer containing
 `rule directive -= sparql`, checks the history of that alternative and pops

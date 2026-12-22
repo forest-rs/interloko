@@ -1,0 +1,12 @@
+// Only these groups own editable gaps. Leave directive syntax and RDF
+// term spellings (including language tags and datatypes) intact.
+triple-statement @statement
+triples @triple
+properties @predicates
+pair @objects
+property-list @brackets
+collection @collection
+directive @verbatim
+iri @verbatim
+literal @verbatim
+blank @verbatim
