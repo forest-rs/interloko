@@ -14,6 +14,11 @@
 extern crate alloc;
 
 mod class;
+#[cfg(feature = "codegen")]
+pub mod codegen;
+#[cfg(feature = "generated")]
+#[doc(hidden)]
+pub use matcher::generated as __generated;
 mod document;
 mod error;
 mod expr;

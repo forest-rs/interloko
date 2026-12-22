@@ -1,0 +1,215 @@
+//! Support for generated code, shared by every generated rule.
+//! Kept out of the public guide because the emitter owns this interface.
+use super::{matches_literal, reduction_budget, scan_window, skip_default_trivia};
+use crate::class::ClassRef;
+use crate::{AlternativeId, DeclarationId, ReduceError, Reducer, Reduction, Span};
+
+pub type Step<E> = Result<(), ReduceError<E>>;
+
+pub struct State<'a, 's, R> {
+    source: &'s str,
+    offset: usize,
+    out: &'a mut R,
+    remaining: usize,
+    farthest: usize,
+    pos: usize,
+}
+
+#[derive(Clone, Copy)]
+pub struct Mark {
+    pos: usize,
+    output: usize,
+}
+
+impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
+    #[inline]
+    pub fn run(
+        source: &'s str,
+        offset: usize,
+        out: &mut R,
+        limit: Option<usize>,
+        skip: bool,
+        root: impl FnOnce(&mut State<'_, 's, R>) -> Step<R::Error>,
+    ) -> Result<usize, ReduceError<R::Error>> {
+        offset
+            .checked_add(source.len())
+            .ok_or(ReduceError::OffsetOverflow)?;
+        let initial = out.mark();
+        let budget = limit.unwrap_or_else(|| reduction_budget(source.len()));
+        let mut s = State {
+            source,
+            offset,
+            out,
+            remaining: budget,
+            farthest: 0,
+            pos: 0,
+        };
+        let result = (|| {
+            if skip {
+                s.skip()?;
+            }
+            root(&mut s)?;
+            if skip {
+                s.skip()?;
+            }
+            if s.pos != source.len() {
+                return Err(s.miss());
+            }
+            Ok(budget - s.remaining)
+        })();
+        if result.is_err() && s.out.mark() != initial {
+            s.out.rollback(initial);
+        }
+        result
+    }
+
+    #[inline]
+    fn miss(&mut self) -> ReduceError<R::Error> {
+        self.farthest = self.farthest.max(self.pos);
+        ReduceError::NoMatch {
+            offset: self.offset + self.farthest,
+        }
+    }
+
+    #[inline]
+    pub fn charge(&mut self, amount: usize) -> Step<R::Error> {
+        self.remaining = self
+            .remaining
+            .checked_sub(amount)
+            .ok_or(ReduceError::WorkLimit {
+                offset: self.offset + self.pos,
+            })?;
+        Ok(())
+    }
+
+    #[inline]
+    pub fn skip(&mut self) -> Step<R::Error> {
+        let window = scan_window(self.source, self.pos, self.remaining, 2);
+        let next = skip_default_trivia(window, self.pos);
+        self.charge(next - self.pos)?;
+        self.pos = next;
+        Ok(())
+    }
+
+    #[inline]
+    pub fn literal(&mut self, value: &str, caseless: bool) -> Step<R::Error> {
+        self.charge(1 + value.len())?;
+        if !matches_literal(self.source, self.pos, value, caseless) {
+            return Err(self.miss());
+        }
+        self.pos += value.len();
+        Ok(())
+    }
+
+    #[inline]
+    pub fn class(
+        &mut self,
+        ascii: u128,
+        unicode: &[(char, char)],
+        negated: bool,
+        run: bool,
+        required: bool,
+    ) -> Step<R::Error> {
+        self.charge(1)?;
+        let class = ClassRef {
+            ascii,
+            unicode,
+            negated,
+        };
+        let len = if run {
+            let window = scan_window(self.source, self.pos, self.remaining, 1);
+            class.prefix_len(&window[self.pos..])
+        } else {
+            self.source[self.pos..]
+                .chars()
+                .next()
+                .filter(|&ch| class.contains(ch))
+                .map_or(0, char::len_utf8)
+        };
+        self.charge(len)?;
+        if len == 0 && required {
+            return Err(self.miss());
+        }
+        self.pos += len;
+        Ok(())
+    }
+
+    #[inline]
+    pub fn mark(&self) -> Mark {
+        Mark {
+            pos: self.pos,
+            output: self.out.mark(),
+        }
+    }
+
+    #[inline]
+    fn rewind(&mut self, mark: Mark) {
+        self.pos = mark.pos;
+        if self.out.mark() != mark.output {
+            self.out.rollback(mark.output);
+        }
+    }
+
+    /// Only an ordinary mismatch may retry. The root handles cancellation.
+    #[inline]
+    pub fn attempt(
+        &mut self,
+        body: impl FnOnce(&mut Self) -> Step<R::Error>,
+    ) -> Result<bool, ReduceError<R::Error>> {
+        self.charge(1)?;
+        let mark = self.mark();
+        match body(self) {
+            Ok(()) => Ok(true),
+            Err(ReduceError::NoMatch { .. }) => {
+                self.rewind(mark);
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    #[inline]
+    pub fn repeat(
+        &mut self,
+        mut required: bool,
+        mut body: impl FnMut(&mut Self) -> Step<R::Error>,
+    ) -> Step<R::Error> {
+        loop {
+            let before = self.mark();
+            if !self.attempt(&mut body)? {
+                return if required { Err(self.miss()) } else { Ok(()) };
+            }
+            if self.pos == before.pos {
+                if !required {
+                    self.rewind(before);
+                }
+                return Ok(());
+            }
+            required = false;
+        }
+    }
+
+    #[inline]
+    pub fn finish(
+        &mut self,
+        mark: Mark,
+        rule: &'static str,
+        origin: (usize, usize),
+        label: Option<&'static str>,
+    ) -> Step<R::Error> {
+        let span = Span::new(self.offset + mark.pos, self.offset + self.pos);
+        let matched = Reduction {
+            rule,
+            span,
+            text: &self.source[mark.pos..self.pos],
+            origin: AlternativeId {
+                declaration: DeclarationId(origin.0),
+                index: origin.1,
+            },
+            alternative_name: label,
+        };
+        self.out
+            .finish(matched, mark.output)
+            .map_err(|error| ReduceError::Output { span, error })
+    }
+}

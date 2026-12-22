@@ -58,9 +58,38 @@ impl Class {
         }
     }
 
+    #[inline]
+    pub(crate) fn view(&self) -> ClassRef<'_> {
+        ClassRef {
+            ascii: self.ascii,
+            unicode: &self.unicode,
+            negated: self.negated,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn prefix_len(&self, source: &str) -> usize {
+        self.view().prefix_len(source)
+    }
+
+    #[inline]
+    pub(crate) fn contains(&self, ch: char) -> bool {
+        self.view().contains(ch)
+    }
+}
+
+/// The same matcher can read either the grammar's ranges or generated constants.
+pub(crate) struct ClassRef<'a> {
+    pub(crate) ascii: u128,
+    pub(crate) unicode: &'a [(char, char)],
+    pub(crate) negated: bool,
+}
+
+impl ClassRef<'_> {
     /// When every non-ASCII scalar has the same answer we can test
     /// bytes directly. All bytes of a UTF-8 scalar then pass or stop
     /// together, so the returned position is still a character boundary.
+    #[inline]
     pub(crate) fn prefix_len(&self, source: &str) -> usize {
         if self.unicode.is_empty() {
             return source

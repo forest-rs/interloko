@@ -7,6 +7,9 @@
 mod arena;
 mod events;
 mod explain;
+#[cfg(feature = "generated")]
+#[doc(hidden)]
+pub mod generated;
 mod growth;
 mod parser;
 mod reads;
@@ -459,14 +462,7 @@ impl<'a, 'p, 'g, 's, O: Output<'g, 's>> ParseContext<'a, 'p, 'g, 's, O> {
         if O::TREE {
             return source;
         }
-        let mut end = start
-            .saturating_add(self.output.scan_limit())
-            .saturating_add(lookahead)
-            .min(source.len());
-        while !source.is_char_boundary(end) {
-            end += 1;
-        }
-        &source[..end]
+        scan_window(source, start, self.output.scan_limit(), lookahead)
     }
     fn mark(&self) -> usize {
         self.output.mark(self.arena)
@@ -2222,21 +2218,11 @@ fn match_terminal<'g, 's, O: Output<'g, 's>>(
             if !context.output.charge(start, value.len()) {
                 return Err(ParseFailure::rejected(start));
             }
-            let rest = &context.source[start..];
             let end = start + value.len();
-            let matched = if matches!(terminal, Terminal::Caseless(_)) {
-                rest.get(..value.len())
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(value))
-            } else {
-                rest.starts_with(value) && literal_boundary_ok(context.source, end, value)
-            };
+            let caseless = matches!(terminal, Terminal::Caseless(_));
+            let matched = matches_literal(context.source, start, value, caseless);
             if let Some(reads) = &mut context.reads {
-                reads.literal(
-                    start,
-                    value,
-                    matches!(terminal, Terminal::Caseless(_)),
-                    matched,
-                );
+                reads.literal(start, value, caseless, matched);
             }
             if !matched {
                 return Err(context.expected_at_source(
@@ -2574,6 +2560,25 @@ fn is_delimiter_like(ch: char) -> bool {
     )
 }
 
+#[inline]
+fn scan_window(source: &str, start: usize, limit: usize, lookahead: usize) -> &str {
+    if limit >= source.len() {
+        return source;
+    }
+    let mut end = start
+        .saturating_add(limit)
+        .saturating_add(lookahead)
+        .min(source.len());
+    while !source.is_char_boundary(end) {
+        end += 1;
+    }
+    &source[..end]
+}
+
+fn reduction_budget(len: usize) -> usize {
+    4096usize.saturating_add(len.saturating_mul(256))
+}
+
 fn skip_default_trivia(source: &str, mut position: usize) -> usize {
     while let Some((len, _)) = default_trivia_piece(&source[position..]) {
         position += len;
@@ -2609,6 +2614,17 @@ fn checks_boundary(literal: &str) -> bool {
         .as_bytes()
         .last()
         .is_some_and(u8::is_ascii_alphabetic)
+}
+
+#[inline]
+fn matches_literal(source: &str, start: usize, value: &str, caseless: bool) -> bool {
+    let rest = &source[start..];
+    if caseless {
+        rest.get(..value.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(value))
+    } else {
+        rest.starts_with(value) && literal_boundary_ok(source, start + value.len(), value)
+    }
 }
 
 fn literal_boundary_ok(source: &str, end: usize, literal: &str) -> bool {
