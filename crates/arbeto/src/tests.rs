@@ -5293,3 +5293,35 @@ fn a_bad_continuation_leaves_the_next_rule_intact() {
         GrammarSourceDiagnosticCode::MissingRuleKeyword
     );
 }
+
+#[test]
+fn nested_grammar_input_is_bounded_before_building_recursive_values() {
+    use alloc::format;
+    for body in [
+        format!("{}[a]", "!".repeat(4096)),
+        format!("[a]{}", "?".repeat(4096)),
+        format!("{}[a]{}", "(".repeat(4096), ")".repeat(4096)),
+        format!("{}[a]{}", "id<".repeat(4096), ">".repeat(4096)),
+    ] {
+        let source = format!("rule bad = {body}\nrule good = [b]");
+        let parsed = parse_grammar_source(&source);
+        assert_eq!(
+            parsed.diagnostics[0].code(),
+            GrammarSourceDiagnosticCode::InvalidExpression
+        );
+        assert_eq!(parsed.rules[0].name, "good");
+    }
+    for arg in [
+        format!("{}true{}", "[".repeat(4096), "]".repeat(4096)),
+        format!("{}true{}", "f(x:".repeat(4096), ")".repeat(4096)),
+        format!("{}true{}", "{x:".repeat(4096), "}".repeat(4096)),
+    ] {
+        let action = format!("build(value: {arg})");
+        assert!(parse_grammar_action(&action).is_none());
+        let source = format!("rule bad = [a] => {action}");
+        assert_eq!(
+            parse_grammar_source(&source).diagnostics[0].code(),
+            GrammarSourceDiagnosticCode::InvalidAction
+        );
+    }
+}
