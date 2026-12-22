@@ -30,6 +30,8 @@ struct Entry<'g> {
 /// borrows grammar names and source text and can outlive the parser. A failed
 /// parse still has a region root and a [`SyntaxKind::RecoveryError`] leaf.
 #[derive(Debug, PartialEq, Eq)]
+#[doc = ""]
+#[doc = include_str!("../../doc/diagnostics.md")]
 pub struct Parse<'g, 's> {
     entries: Vec<Entry<'g>>,
     source: &'s str,
@@ -148,6 +150,8 @@ impl<'g, 's> Parse<'g, 's> {
 /// IDs are relative to the grammar stack. Comparing subtrees can take
 /// linear time and does not compare parser metrics or diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc = ""]
+#[doc = include_str!("../../doc/trees.md")]
 pub struct SyntaxNode<'a, 'g, 's> {
     entries: &'a [Entry<'g>],
     text: &'s str,

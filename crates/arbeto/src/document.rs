@@ -35,6 +35,8 @@ use crate::{
 /// assert_eq!(edit.reused_bytes, 1);
 /// assert_eq!(doc.regions()[1].errors[0].span, Span::new(6, 7));
 /// ```
+#[doc = ""]
+#[doc = include_str!("../doc/edits.md")]
 pub struct Document<'a, 'g> {
     parser: Parser<'a, 'g>,
     rule: &'g str,

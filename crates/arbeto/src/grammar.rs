@@ -361,7 +361,7 @@ pub struct SourceAuthoredRule<'g> {
     /// Inert rule annotations parsed from `@name` or `@name=value`
     /// tokens preceding the rule or in its header, in source order.
     pub annotations: Vec<RuleAnnotation<'g>>,
-    /// Span of the `rule` line, excluding preceding annotations.
+    /// Span of the entire `rule` declaration, excluding preceding annotations.
     pub source_span: Span,
     /// Syntax contributed by this rule on a successful match.
     pub shape: RuleShape,
@@ -481,6 +481,8 @@ impl<'g> SourceAuthoredRule<'g> {
 /// borrow parsed sources or take ownership of them. Each layer owns its
 /// index and any choices it edits.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[doc = ""]
+#[doc = include_str!("../doc/composition.md")]
 pub struct Grammar<'g> {
     // One-based from the base, so pushing another layer leaves existing
     // action references valid. The rule name identifies the declaration.

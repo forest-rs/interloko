@@ -36,6 +36,8 @@ pub struct GrammarSourceHeader<'g> {
 /// Construct programmatic grammars with `Self { rules, ..Default::default() }`.
 /// Pass the result to [`crate::Grammar::from_source`] for validation.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[doc = ""]
+#[doc = include_str!("../doc/grammar-source.md")]
 pub struct ParsedGrammarSource<'g> {
     /// Captured `grammar` header.
     pub header: GrammarSourceHeader<'g>,
@@ -95,7 +97,8 @@ fn declarations(source: &str) -> impl Iterator<Item = (usize, &str)> {
 /// starting with `|` and actions starting with `=>` can also align with
 /// `rule`. A new declaration, annotation or `end` always ends the rule.
 /// Annotations may precede a rule on separate lines. Blank lines and
-/// comments are transparent. A malformed rule consumes its annotations.
+/// whole-line comments can separate annotations and alternatives. A
+/// malformed rule consumes its annotations.
 ///
 /// Diagnostics identify malformed lines. A duplicate declaration is
 /// reported and skipped. Use [`crate::Grammar::compile`] to also check

@@ -1,0 +1,303 @@
+# Grammar Source
+
+[`Grammar::compile`](crate::Grammar::compile) checks the source and links rule references. It
+accepts named and headerless grammars. To inspect a partial grammar,
+[`parse_grammar_source`](crate::parse_grammar_source) returns the header, rules and diagnostics together.
+For caller-supplied rules, put them in [`ParsedGrammarSource::rules`](crate::ParsedGrammarSource::rules) and
+call [`Grammar::from_source`](crate::Grammar::from_source). This checks references, parameter counts
+and inheritance. A grammar can have one header before its first rule.
+
+Indent a continuation further than the `rule` line. A leading `|` or `=>`
+can also align with `rule`. Blank lines and whole-line comments can separate
+alternatives. Labels follow the branch they name.
+
+```rust
+use arbeto::Grammar;
+
+let grammar = Grammar::compile(r"
+    grammar tiny
+        rule word =
+            `a` #first
+            // Try this branch if the first one fails.
+            | `b` #second
+        rule words = word+
+    end
+")?;
+let parsed = grammar.parser().parse("words", "a b", 0)?;
+assert_eq!(parsed.matched().unwrap().named_children().count(), 2);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Use an explicit empty literal for an alternative that consumes nothing.
+The reader accepts up to 64 levels of nesting in expressions and action
+descriptors. This bound applies only to writing a grammar. A recursive
+rule can match deeper input.
+
+Place modifiers after the rule name and before the definition operator.
+Use `local` to bind a helper where its caller was defined. Use `raw`
+to disable whitespace and `//` comment skipping at the rule boundary and
+before literals in the body. Called rules keep their own trivia modes.
+The modifiers can be combined, as in `rule digit raw local = [0-9]`.
+
+```text
+grammar strings
+rule string-literal raw = `"` until(`"`) `"`
+end
+```
+
+## Choosing which rules appear in the tree
+
+Use at most one shape modifier per rule. It controls the syntax that a
+successful call contributes to its parent. Recognition, trivia policy and
+source coordinates stay the same.
+
+```rust
+use arbeto::{Grammar};
+
+let grammar = Grammar::compile(
+    "grammar expressions
+     rule line = sum `;`
+     rule sum collapse = atom (`+` atom)*
+     rule atom inline = word | number
+     rule word raw token = [a-z]+
+     rule number raw token = [0-9]+
+     end",
+).unwrap();
+let mut parser = grammar.parser();
+let simple = parser.parse("line", "foo;", 0).unwrap();
+assert!(simple.root().find_rule("sum").is_none());
+assert_eq!(simple.root().find_rule("word").unwrap().text(), "foo");
+
+let text = "foo + 1;";
+let parsed = parser.parse("line", text, 0).unwrap();
+assert_eq!(parsed.root().find_rule("sum").unwrap().text(), "foo + 1");
+assert_eq!(parsed.root().leaves().map(|n| n.text()).collect::<String>(), text);
+```
+
+- `inline` passes the matched children through in source order. A binding on
+  the call applies to each child, as it does for a grouped expression.
+- `collapse` reuses a single unbound child if it covers the entire match.
+  Operators, delimiters and additional children keep the branch visible.
+- `token` emits one [named leaf](crate::SyntaxKind::Token). It keeps its spelling,
+  span and rule metadata. Its interior is opaque, including any bindings
+  and trivia. Use `raw` separately to disable implicit trivia skipping.
+
+The requested root keeps its name. A winning label, action or rule annotation
+also preserves a branch that would otherwise disappear. An edit with `+=` or
+`-=` inherits the shape unless the edit supplies one. A replacement with
+`:=` chooses its own shape.
+
+Event consumers receive a [`SyntaxEvent::Token`](crate::SyntaxEvent::Token) for a named token, with no surrounding
+start or finish events.
+
+## Rule annotations
+
+Write annotations before a rule, in its header, or both. Blank lines and
+comments may intervene. The rule keeps annotations in source order. Their
+meaning belongs to the consumer. An annotated branch retains its syntax
+node so that consumers can find the declaration.
+
+```rust
+use arbeto::Grammar;
+
+let grammar = Grammar::compile("
+    grammar records
+    @role=record-field
+    rule field @recovery-sync = name `:` name
+    rule name = [a-z]+
+    end
+").unwrap();
+let field = grammar.rule("field").unwrap();
+assert_eq!(field.annotation_value("role"), Some("record-field"));
+assert!(field.annotation("recovery-sync").is_some());
+```
+
+## Expressions
+
+| Syntax | Meaning |
+| --- | --- |
+| `item` | Call a rule |
+| `` `record` `` | Match a literal |
+| `` i`prefix` `` | Match text ignoring ASCII case |
+| `[A-Za-z_]` | Match one character |
+| `` name `:` type-name `` | Match a sequence |
+| `` `a` \| `b` `` | Try alternatives in order |
+| `item?`, `item+`, `item*` | Match optionally, one or more times, or zero or more times |
+| `&item`, `!item` | Test for a match or a mismatch without consuming input |
+| `^item` | Commit to the current alternative if the item matches |
+| `` until(`end`) `` | Read up to the delimiter |
+| `item => emit-item(name: name)` | Attach a transform |
+
+ASCII case-insensitive strings have no implicit word boundary. Use
+`` i`if` ![A-Za-z_0-9] `` for a keyword followed by a non-identifier
+character or EOF. The leaf keeps the grammar spelling in `literal()` and
+the original input in `text`.
+
+Character classes support negation (`[^a-z]`), escapes
+(`\\`, `\]`, `\-`, `\n`, `\r`, `\t`), and ASCII shorthand classes
+(`\d`, `\D`, `\w`, `\W`, `\s`, `\S`). Use `\u{...}` with one to six hex digits
+for a Unicode scalar, including either end of a range such as
+`[\u{10000}-\u{EFFFF}]`. Escape the backslash to match a literal `\u{` sequence.
+
+## Named alternatives
+
+Give a top-level branch a name with a trailing `#label` before the next
+`|` or the rule's action. Labels are optional and local to a rule.
+
+Construct labeled branches with [`RuleExpression::alternative`](crate::RuleExpression::alternative) in Rust.
+
+```text
+rule expr = lhs:expr `+` digit #add | digit #atom
+rule digit = [0-9]
+```
+
+For `1+2`, the root's `element().alternative_name` is `Some("add")`.
+The child captured as `lhs` has label `atom`. A label identifies a branch
+even when it matches no children. It never introduces a capture. Owned
+trees preserve the label too.
+
+Use [`Grammar::named_alternatives`](crate::Grammar::named_alternatives) to inspect labels in priority
+order, including their grammar of origin. An extension (`+=`) cannot
+reuse an inherited label. Replacement (`:=`) starts a new set.
+
+Adding a label or action to an inlined parametric branch creates a rule
+node for that branch. Code that visits [`RuleExpression`](crate::RuleExpression)
+directly should descend into [`RuleExpression::Alternative`](crate::RuleExpression::Alternative). Source
+diagnostics report malformed or nested labels and duplicate names.
+
+## Lookahead and cuts
+
+Repetition binds more tightly than lookahead and cuts, so `&item*` means
+`&(item*)`. Keep a prefix next to its operand, as in `&item`. A cut
+commits only the innermost enclosing choice. Its effect ends at an
+optional, a repetition, an outer choice, or a rule boundary.
+
+Transforms produce [`TransformOutput`](crate::TransformOutput) and optional [`GrammarAction`](crate::GrammarAction) values.
+Use [`GrammarAction::argument`](crate::GrammarAction::argument) for literal values and [`SyntaxNode::captures`](crate::SyntaxNode::captures)
+to read the direct children selected by a named argument. Argument order
+doesn't matter.
+
+```rust
+use arbeto::{
+    Grammar, GrammarActionTerm,
+    parse_grammar_source,
+};
+
+let source = parse_grammar_source(r"
+    grammar example
+        // Each repetition captures one keyword in source order.
+        rule send = (part:keyword word)+ => send(public: true, selector: part*)
+        rule keyword = [a-z]+ `:`
+        rule word = [a-z]+
+    end
+");
+
+let grammar = Grammar::compose(source, []).unwrap();
+let tree = grammar.parser().parse("send", "at: i put: value", 0)
+    .unwrap();
+let node = tree.matched().unwrap();
+let action = node.action(&grammar).unwrap();
+assert_eq!(action.argument("public"), Some(&GrammarActionTerm::Bool(true)));
+let parts = node.captures(action, "selector").unwrap();
+assert_eq!(parts.map(|part| part.text()).collect::<String>(), "at:put:");
+```
+
+## Resolving the matched action
+
+Use [`SyntaxNode::action`](crate::SyntaxNode::action) with the compiled grammar that produced the
+tree. The host interprets the action after matching, so backtracking
+cannot run a discarded branch's effects.
+
+```rust
+use arbeto::{Grammar, parse_grammar_source};
+
+let base = parse_grammar_source(r"
+    grammar base
+        rule value = [0-9]+ => integer()
+    end
+");
+
+let words = parse_grammar_source(r"
+    grammar words extends base
+        rule value += [a-z]+ => word()
+    end
+");
+
+let grammar = Grammar::compose(base, [words]).unwrap();
+for (text, expected) in [("12", "integer"), ("hello", "word")] {
+    let tree = grammar.parser().parse("value", text, 0).unwrap();
+    let node = tree.matched().unwrap();
+    assert_eq!(node.action(&grammar).unwrap().name, expected);
+}
+```
+
+For retained syntax, pass the same grammar stack to [`SyntaxNode::action`](crate::SyntaxNode::action).
+The cursor resolves the declaration that contributed the winning branch.
+
+# Configurable Trivia
+
+By default, non-`raw` rules skip whitespace and `//` line comments
+([`TriviaPolicy::Default`](crate::TriviaPolicy::Default)). A grammar can customize trivia skipping by
+defining a rule named `trivia` ([`TRIVIA_RULE_NAME`](crate::TRIVIA_RULE_NAME)), or by setting an
+explicit [`TriviaPolicy`](crate::TriviaPolicy) on [`Grammar`](crate::Grammar) via
+[`Grammar::with_trivia_policy`](crate::Grammar::with_trivia_policy) (`TriviaPolicy::Rule("space")` for a
+custom rule name, or `TriviaPolicy::None` to disable automatic skipping).
+
+While skipping trivia, recursive trivia skipping is suspended. Matched
+trivia appears as leaves between grammar children. Each step requires forward progress so
+nullable or cyclic trivia rules cannot loop infinitely. Child grammars inherit
+their parent's trivia policy unless they declare or override `trivia`.
+
+```rust
+use arbeto::{
+    Grammar, TriviaPolicy,
+};
+
+let grammar = r"
+    grammar hash_lang
+        rule trivia raw = [\s] | `#` [^\n]*
+        rule pair = name `:` name
+        rule name = [A-Za-z_]+
+    end
+";
+
+let compiled = Grammar::compile(grammar).unwrap();
+assert_eq!(compiled.trivia_policy(), TriviaPolicy::Rule("trivia"));
+
+let parse = compiled.parser().parse("pair",
+    "# leading\nalpha # middle\n: beta # trailing",
+    0,
+)
+.expect("custom # comments are skipped");
+assert_eq!(parse.root().walk().filter(|n| n.is_rule("name")).count(), 2);
+assert!(parse.root().find_rule("trivia").is_none());
+
+// Default `//` comments are no longer treated as trivia.
+assert!(compiled.parser().parse("pair", "// nope\nalpha: beta", 0).is_err());
+```
+
+# Caller-Owned Policy
+
+Hosts can supply reserved words to exclude from identifier matches.
+
+```rust
+use arbeto::{
+    ExpectedFragment, Span, Grammar, parse_grammar_source,
+};
+
+let mut names = parse_grammar_source(r"
+    grammar names
+        rule name = [A-Za-z]+
+    end
+");
+
+names.rules = names.rules.into_iter()
+    .map(|rule| rule.with_excluded_text(vec!["define"]))
+    .collect::<Vec<_>>();
+
+let error = Grammar::from_source(names).unwrap().parser().parse("name", "define", 10)
+    .expect_err("caller excluded this word");
+
+assert_eq!(error.span, Span::new(10, 16));
+assert_eq!(error.expected, vec![ExpectedFragment::Rule("name")]);
+```

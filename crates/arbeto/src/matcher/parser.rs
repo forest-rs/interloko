@@ -99,6 +99,8 @@ impl RecoveryReport<'_> {
 /// assert_eq!(name.root().span(), Span::new(5, 8));
 /// assert_eq!(number.root().span(), Span::new(9, 10));
 /// ```
+#[doc = ""]
+#[doc = include_str!("../../doc/parsing.md")]
 pub struct Parser<'a, 'g> {
     grammar: &'a Grammar<'g>,
     storage: ParseStorage<'a, 'g>,
@@ -234,10 +236,9 @@ impl<'a, 'g> Parser<'a, 'g> {
     /// into a prefix. A repeated root can also recycle its syntax scratch
     /// space as it builds the tree.
     ///
-    /// To migrate a reader from `parse_lossless`, use `tree.root()`
-    /// for the region, `cursor.children()` for its children and
+    /// Use `tree.root()` for the region, `cursor.children()` for its children and
     /// `cursor.element()` for text, spans and metadata. Check `tree.errors`
-    /// before relying on a complete match. Both APIs preserve damaged input.
+    /// before relying on a complete match. The tree preserves damaged input.
     ///
     /// ```
     /// use arbeto::{Grammar, Span};
