@@ -214,8 +214,8 @@ pub struct ParseMetrics {
     /// revision's subtree index before evaluating the rule body.
     pub memo_misses: usize,
     /// Number of entries stored in all memo tables at the end of the parse.
-    /// A top-level repetition can retire earlier entries as it builds
-    /// syntax. Hits and misses still count the entire parse.
+    /// The parser can discard earlier entries once backtracking cannot
+    /// reach them. Hits and misses still count the entire parse.
     pub memo_entries: usize,
     /// Number of memo entries compared while resolving lookups.
     ///

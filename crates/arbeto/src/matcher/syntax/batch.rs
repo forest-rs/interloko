@@ -114,7 +114,7 @@ impl<'g> Batch<'g> {
         }
         ctx.metrics = ctx.finish_metrics();
         ctx.arena.clear();
-        ctx.memo.retire_before(end, root.slot);
+        ctx.memo.retire_before(end);
         ctx.output.batch = Some(batch);
     }
 

@@ -351,6 +351,7 @@ pub(super) fn parse<'g, 's>(
 ) -> Parse<'g, 's> {
     let mut recovery = RecoveryReport::new(editing.unwrap_or(usize::MAX));
     context.output.batch = Batch::prepare(context, rule, editing);
+    context.enable_retirement();
     let (root, error) = match_region(context, rule);
     if let Some(batch) = context.output.batch.take()
         && batch.started()
