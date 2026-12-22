@@ -3,7 +3,7 @@ binary-send @binary
 binary-send:selector @operator
 keyword-send @send
 keyword-send:part @keyword
-messages @arm
+cascade-arm @arm
 
 // Includes symbols and characters whose spelling can contain punctuation.
 literal @verbatim
