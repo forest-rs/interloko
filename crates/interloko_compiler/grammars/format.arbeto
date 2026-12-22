@@ -1,0 +1,36 @@
+// Roles describe syntax. The host decides where a break is legal.
+body @body
+slot-declaration @slot
+body-statement @statement
+add-op @infix
+mul-op @infix
+comparison-op @infix
+logical-op @infix
+parameter-list @list
+argument-list @list
+vector-items @list
+list-items @list
+
+// These spellings can contain punctuation or significant spaces.
+type-name @verbatim
+name @verbatim
+number @verbatim
+character-literal @verbatim
+string-text @verbatim
+symbol-literal @verbatim
+operator-name @verbatim
+
+// Clauses line up with their opener. Arms are one indent deeper.
+elseif-clause @clause
+else-clause @clause
+cleanup-clause @clause
+exception-clause @clause
+case-clause @arm
+select-clause @arm
+otherwise-clause @arm
+case-clause-end @terminator
+comparison-tail @tail
+type-annotation @tail
+result-annotation @tail
+keyword-default @tail
+slot-init @tail

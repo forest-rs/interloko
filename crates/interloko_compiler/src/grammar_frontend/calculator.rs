@@ -19,7 +19,7 @@ use super::{
 };
 
 const CALCULATOR_GRAMMAR_RESOURCE: &str = "grammars/calculator.arbeto";
-const CALCULATOR_GRAMMAR_SOURCE: &str = include_str!("../../grammars/calculator.arbeto");
+pub(super) const CALCULATOR_GRAMMAR_SOURCE: &str = include_str!("../../grammars/calculator.arbeto");
 
 pub(super) fn parse_region(body: &str, source_offset: usize) -> StagedRegionEmission {
     let grammar = parse_source_authored_grammar(CALCULATOR_GRAMMAR_SOURCE);
