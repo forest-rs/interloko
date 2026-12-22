@@ -2637,6 +2637,7 @@ fn matches_literal(source: &str, start: usize, value: &str, caseless: bool) -> b
     }
 }
 
+#[inline]
 fn literal_boundary_ok(source: &str, end: usize, literal: &str) -> bool {
     if !checks_boundary(literal) {
         return true;
