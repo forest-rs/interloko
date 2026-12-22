@@ -1,10 +1,11 @@
-//! Capture one stack only after strict matching has selected the diagnostic.
+//! Trace the selected expectation as it propagates through diagnostic replay.
 use super::{
     Grammar, Output, ParseContext, ParseError, ParseFailure, ParseStorage, ResolvedRule, Return,
     RuleUse, interpret_rule, match_region, repeated_item,
 };
 use crate::{DeclarationId, Span};
 use alloc::vec::Vec;
+use core::num::NonZeroU32;
 
 /// One enclosing rule at a failure in the input.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -76,30 +77,87 @@ pub(super) fn explain<'p, 'g>(
     } else {
         (grammar, root)
     };
-    {
+    let mut trace = Trace {
+        offset: failure.suffix,
+        report,
+        paths: Vec::new(),
+        capture_probe: matched.is_some(),
+    };
+    let prefix = trace.report.context.len();
+    let result = {
         let mut ctx = storage.start(&source[failure.suffix - offset..], failure.suffix, grammar);
-        ctx.explanation = Some(&mut report);
-        let _ = interpret_rule(&mut ctx, lookup, name, 0, RuleUse::Root);
+        ctx.explanation = Some(&mut trace);
+        interpret_rule(&mut ctx, lookup, name, 0, RuleUse::Root)
+    };
+    if let Err(error) = result
+        && let Some(root) = error.path
+    {
+        // The required operand wins ties with a discarded probe. The
+        // replay root already has its absolute start above.
+        trace.report.context.truncate(prefix);
+        let mut path = trace.paths[root.get() as usize - 1].1;
+        while let Some(id) = path {
+            let (frame, next) = trace.paths[id.get() as usize - 1];
+            trace.report.context.push(frame);
+            path = next;
+        }
     }
-    Some(report)
+    Some(trace.report)
+}
+
+/// A probe that ends a repetition can have the exact same expectation
+/// and position as a later required operand. Follow the failure that
+/// actually propagates, sharing its inner frames across memo hits.
+pub(super) struct Trace<'g> {
+    offset: usize,
+    report: ParseExplanation<'g>,
+    paths: Vec<(RuleContext<'g>, Option<NonZeroU32>)>,
+    capture_probe: bool,
+}
+
+impl<'g> Trace<'g> {
+    fn matches(&self, failure: &ParseFailure<'g>) -> bool {
+        self.report.error.span.start == self.offset + failure.span.start
+            && self.report.error.expected.first() == failure.expected.first()
+    }
+
+    pub(super) fn enclose(
+        &mut self,
+        error: &mut ParseFailure<'g>,
+        target: &ResolvedRule<'_, 'g>,
+        start: usize,
+    ) {
+        if !self.matches(error) {
+            return;
+        }
+        let frame = RuleContext {
+            rule: target.rule.name,
+            declaration: target.id,
+            span: Span::new(self.offset + start, self.report.error.span.start),
+        };
+        self.paths.push((frame, error.path));
+        error.path = NonZeroU32::new(
+            self.paths
+                .len()
+                .try_into()
+                .expect("explanation path overflow"),
+        );
+    }
 }
 
 impl<'g, 's, O: Output<'g, 's>> ParseContext<'_, '_, 'g, 's, O> {
     #[cold]
     pub(super) fn capture_context(&mut self, failure: &ParseFailure<'g>) {
-        let Some(report) = &self.explanation else {
+        // A malformed suffix can be diagnosed by a probe that went
+        // farther than the required operand. Keep that path as fallback.
+        let Some(trace) = &mut self.explanation else {
             return;
         };
-        if report.error.span.start != self.source_offset + failure.span.start
-            || !report
-                .error
-                .expected
-                .first()
-                .is_some_and(|f| failure.expected.contains(f))
-        {
+        if !trace.capture_probe || !trace.matches(failure) {
             return;
         }
-        let report = self.explanation.take().unwrap();
+        trace.capture_probe = false;
+        let report = &mut trace.report;
         let mut applications = self.bindings.iter();
         for call in self.calls.iter() {
             let (target, start) = match &call.on_return {
@@ -118,6 +176,83 @@ impl<'g, 's, O: Output<'g, 's>> ParseContext<'_, '_, 'g, 's, O> {
 #[cfg(test)]
 mod tests {
     use crate::{Grammar, Span};
+    #[test]
+    fn explain_follows_the_required_coordinate_past_a_digit_probe() {
+        let grammar = Grammar::compile(
+            "
+            rule file = vector+
+            rule vector = x y z
+            rule x = number
+            rule y = number
+            rule z = number
+            rule number token = [0-9]+
+        ",
+        )
+        .unwrap();
+        let mut parser = grammar.parser();
+        for (src, byte, axis) in [("? 2 3", 0, "x"), ("1 ? 3", 2, "y"), ("1 2 ?", 4, "z")] {
+            let report = parser.explain("vector", src, 20).unwrap();
+            assert_eq!(report.error.span, Span::new(20 + byte, 21 + byte));
+            assert!(
+                report
+                    .context
+                    .iter()
+                    .map(|c| c.rule)
+                    .eq(["vector", axis, "number"])
+            );
+        }
+        let report = parser.explain("file", "1 2 3 4 ? 6", 0).unwrap();
+        assert!(
+            report
+                .context
+                .iter()
+                .map(|c| c.rule)
+                .eq(["file", "vector", "y", "number"])
+        );
+    }
+
+    #[test]
+    fn a_memoized_failure_uses_the_required_caller() {
+        let grammar = Grammar::compile(
+            "
+            rule root = optional? required
+            rule optional = number
+            rule required = number
+            rule number token = [0-9]+
+        ",
+        )
+        .unwrap();
+        let report = grammar.parser().explain("root", "?", 0).unwrap();
+        assert!(
+            report
+                .context
+                .iter()
+                .map(|c| c.rule)
+                .eq(["root", "required", "number"])
+        );
+    }
+
+    #[test]
+    fn a_farther_probe_can_still_explain_a_broken_suffix() {
+        let grammar = Grammar::compile(
+            "
+            rule file = row+
+            rule row = `a` pair? `;`
+            rule pair = `:` value
+            rule value = [0-9]+
+        ",
+        )
+        .unwrap();
+        let report = grammar.parser().explain("file", "a; a:?", 0).unwrap();
+        assert!(
+            report
+                .context
+                .iter()
+                .map(|c| c.rule)
+                .eq(["file", "row", "pair", "value"])
+        );
+    }
+
     #[test]
     fn explain_the_strict_error_and_reuse_parser_storage() {
         let grammar = Grammar::compile(
