@@ -1,4 +1,7 @@
-//! Incremental parsing at boundaries supplied by the host.
+//! Incremental parsing of framed regions and growing inputs.
+
+mod append;
+pub use append::{AppendChange, AppendSession};
 
 use alloc::vec::Vec;
 use core::{fmt, ops::Range};
@@ -410,7 +413,11 @@ impl<'a, 'g> Document<'a, 'g> {
                     offset,
                     item,
                     scratch,
-                    Some((&region.tree, &region.index)),
+                    Some(crate::matcher::Previous::edit(
+                        &region.tree,
+                        &region.index,
+                        input,
+                    )),
                 );
                 (region.errors, region.metrics, region.recovery) =
                     scratch.replace(&mut region.tree, &mut region.index, parse, index);

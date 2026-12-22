@@ -18,7 +18,7 @@ mod source;
 mod tests;
 mod tree;
 
-pub use document::{Document, DocumentChange, DocumentError, Region};
+pub use document::{AppendChange, AppendSession, Document, DocumentChange, DocumentError, Region};
 pub use error::{
     ExpectedFragment, GrammarError, GrammarSourceDiagnostic, GrammarSourceDiagnosticCode,
     ParseError,

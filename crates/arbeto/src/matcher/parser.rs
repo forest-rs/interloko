@@ -299,7 +299,7 @@ impl<'a, 'g> Parser<'a, 'g> {
         offset: usize,
         rule: crate::DeclarationId,
         scratch: &mut super::SubtreeWork<'g>,
-        previous: Option<(&super::SyntaxTree<'g>, &super::SubtreeIndex)>,
+        previous: Option<super::Previous<'_, 'g>>,
     ) -> (super::Parse<'g, 's>, super::SubtreeIndex) {
         let buffers = self.reads.get_or_insert_with(Default::default);
         let mut index = if previous.is_some() {
@@ -308,7 +308,7 @@ impl<'a, 'g> Parser<'a, 'g> {
             super::SubtreeIndex::default()
         };
         let parse = {
-            let mut edit = super::Edit::new(rule, scratch, previous, source, &mut index);
+            let mut edit = super::Edit::new(rule, scratch, previous, &mut index);
             let mut trace = super::reads::Trace::new(source, offset, None, buffers);
             let mut context = self.storage.start(source, offset, self.grammar);
             context.reads = Some(&mut trace);
