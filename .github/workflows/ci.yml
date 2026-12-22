@@ -107,6 +107,33 @@ jobs:
       - name: cargo check
         run: cargo check --workspace --all-features --locked
 
+      - name: test packaged Arbeto as a standalone dependency
+        if: runner.os == 'Linux'
+        run: |
+          set -eu
+          stage=$(mktemp -d)
+          cargo package -p arbeto --locked --all-features --target-dir "$stage"
+          cd "$stage"
+          set -- package/arbeto-*/
+          cat > Cargo.toml <<EOF
+          [package]
+          name = "arbeto-consumer"
+          version = "0.0.0"
+          edition = "2024"
+
+          [dependencies]
+          arbeto = { path = "$1", default-features = false }
+
+          [features]
+          format = ["arbeto/format"]
+
+          [[test]]
+          name = "consumer"
+          path = "$1/tests/consumer.rs"
+          EOF
+          cargo test
+          cargo test --locked --features format
+
   no-std:
     name: cargo clippy (no_std)
     runs-on: ubuntu-latest
