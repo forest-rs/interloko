@@ -34,6 +34,40 @@ impl<'g> Scratch<'g> {
         core::mem::take(&mut self.index)
     }
 
+    // One growing source buffer and two alternating sets of syntax entries.
+    // Unlike a general edit, we know exactly which bytes were preserved.
+    pub(crate) fn append(
+        &mut self,
+        parser: &mut crate::Parser<'_, 'g>,
+        root: &'g str,
+        item: DeclarationId,
+        tree: &mut SyntaxTree<'g>,
+        index: &mut Index,
+        chunk: &str,
+    ) -> (
+        Vec<crate::ParseError<'g>>,
+        crate::ParseMetrics,
+        crate::RecoveryReport<'g>,
+    ) {
+        let prefix = tree.source.len();
+        tree.source.push_str(chunk);
+        let previous = Previous {
+            tree,
+            index,
+            prefix,
+            suffix: 0,
+            len: tree.source.len(),
+        };
+        self.nodes = 0;
+        self.reused = 0;
+        let (parse, next) = parser.inspect_edit(root, &tree.source, 0, item, self, Some(previous));
+        self.entries = core::mem::replace(&mut tree.entries, parse.entries);
+        self.entries.clear();
+        self.index = core::mem::replace(index, next);
+        self.index.anchors.clear();
+        (parse.errors, parse.metrics, parse.recovery)
+    }
+
     // Recognition and emission need the old tree intact. Once both are
     // done, copy from the shared output into each region's own allocation.
     // Swapping allocations would pass large buffers to unrelated regions.
@@ -76,7 +110,7 @@ impl Index {
     }
 }
 
-struct Previous<'a, 'g> {
+pub(crate) struct Previous<'a, 'g> {
     tree: &'a SyntaxTree<'g>,
     index: &'a Index,
     prefix: usize,
@@ -84,11 +118,34 @@ struct Previous<'a, 'g> {
     len: usize,
 }
 
-impl Previous<'_, '_> {
+impl<'a, 'g> Previous<'a, 'g> {
+    pub(crate) fn edit(tree: &'a SyntaxTree<'g>, index: &'a Index, source: &str) -> Self {
+        let prefix = tree
+            .source
+            .bytes()
+            .zip(source.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let suffix = tree
+            .source
+            .bytes()
+            .rev()
+            .zip(source.bytes().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        Previous {
+            tree,
+            index,
+            prefix: source.floor_char_boundary(prefix),
+            suffix,
+            len: source.len(),
+        }
+    }
+
     fn find(&self, position: usize) -> Option<usize> {
         // Anchor a suffix call at its distance from EOF. Prefix calls
         // have to fit completely before the first differing scalar.
-        let suffix = self.len - position <= self.suffix;
+        let suffix = self.suffix != 0 && self.len - position <= self.suffix;
         let old = if suffix {
             self.tree.source.len() - (self.len - position)
         } else if position < self.prefix {
@@ -124,33 +181,10 @@ impl<'a, 'g> Edit<'a, 'g> {
     pub(in crate::matcher) fn new(
         rule: DeclarationId,
         scratch: &'a mut Scratch<'g>,
-        previous: Option<(&'a SyntaxTree<'g>, &'a Index)>,
-        source: &str,
+        previous: Option<Previous<'a, 'g>>,
         output: &'a mut Index,
     ) -> Self {
         scratch.candidates.clear();
-        let previous = previous.map(|(tree, index)| {
-            let prefix = tree
-                .source
-                .bytes()
-                .zip(source.bytes())
-                .take_while(|(a, b)| a == b)
-                .count();
-            let suffix = tree
-                .source
-                .bytes()
-                .rev()
-                .zip(source.bytes().rev())
-                .take_while(|(a, b)| a == b)
-                .count();
-            Previous {
-                tree,
-                index,
-                prefix: source.floor_char_boundary(prefix),
-                suffix,
-                len: source.len(),
-            }
-        });
         Self {
             rule,
             previous,
