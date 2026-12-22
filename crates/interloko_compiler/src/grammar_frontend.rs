@@ -2152,13 +2152,12 @@ fn source_with_staged_regions_blanked(
 }
 
 fn push_blank_preserving_newlines(output: &mut String, source: &str) {
-    for ch in source.chars() {
-        if ch == '\n' || ch == '\r' {
-            output.push(ch);
-        } else {
-            output.push(' ');
-        }
-    }
+    // The parser reports byte offsets into the original file. One space
+    // per scalar would shift every span after a non-ASCII staged comment.
+    output.extend(source.bytes().map(|b| match b {
+        b'\r' | b'\n' => char::from(b),
+        _ => ' ',
+    }));
 }
 
 struct DiscoveredStagedRegion<'source> {
@@ -4477,6 +4476,21 @@ mod tests {
             generated.contains("outer(1, inner(2, 3), empty(), 4)"),
             "{generated}"
         );
+    }
+
+    #[test]
+    fn blanking_staged_unicode_preserves_the_following_definition_offset() {
+        let source = "// grammar-activate: calculator\r\n\
+                      // staged-loko: calculator\r\n\
+                      helper = 40 // π 🦀\r\n\
+                      // end-staged-loko\r\n\
+                      define function main() helper() + 2 end;";
+        let report = parse_file(SourceFileId::from_path("staged.loko"), source);
+        let root = report.frontend_parse.parse_tree.as_ref().unwrap().root();
+        let name = root.find_rule("value-definition-name").unwrap();
+        assert_eq!(root.text().len(), source.len());
+        assert_eq!(name.span().start, source.find("main").unwrap());
+        assert_eq!(root.text().matches("\r\n").count(), 4);
     }
 
     #[test]
