@@ -1938,3 +1938,73 @@ fn claims_report_what_typing_established_and_why_checks_stay() {
     let stderr = run_lab_failure(&["claims", path, "function:f1", "everything"]);
     assert!(stderr.contains("takes `summary` or `full`"), "{stderr}");
 }
+
+fn source_command(args: &[&str], source: &str) -> std::process::Output {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new(bin())
+        .args(args)
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(source.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn format_stdin_reports_only_checked_edits() {
+    let source = "define function main() 40+2 end;\n";
+    let formatted = source_command(&["format"], source);
+    assert!(formatted.status.success());
+    let text = String::from_utf8(formatted.stdout).unwrap();
+    assert_eq!(text, "define function main()\n  40 + 2\nend;\n");
+    let check = source_command(&["format", "--check"], source);
+    assert_eq!(check.status.code(), Some(1));
+    assert!(check.stdout.is_empty());
+    assert!(
+        source_command(&["format", "--check"], &text)
+            .status
+            .success()
+    );
+    let edits = source_command(&["format", "--range", "18..18", "--edits"], source);
+    assert!(edits.status.success());
+    assert!(
+        String::from_utf8(edits.stdout)
+            .unwrap()
+            .contains("25..25 \" \"")
+    );
+    assert_eq!(
+        source_command(&["format", "--width", "0"], source)
+            .status
+            .code(),
+        Some(2)
+    );
+    let invalid = source_command(&["format"], "define function bad() let = 3; end;");
+    assert!(!invalid.status.success());
+    assert!(invalid.stdout.is_empty());
+}
+
+#[test]
+fn highlight_honors_the_header_and_offers_color_or_byte_ranges() {
+    let source = "// grammar: derived-host\ndefine function main() match (1) 1 => 2; end end;";
+    let spans = source_command(&["highlight", "--spans"], source);
+    assert!(spans.status.success());
+    let output = String::from_utf8(spans.stdout).unwrap();
+    assert!(output.contains("keyword.control \"match\""));
+    assert!(!output.contains("error"));
+    let color = source_command(&["highlight", "--color"], source);
+    assert!(color.status.success());
+    assert!(
+        String::from_utf8(color.stdout)
+            .unwrap()
+            .contains("\x1b[1;35mmatch\x1b[0m")
+    );
+}
