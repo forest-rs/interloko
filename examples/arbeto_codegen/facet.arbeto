@@ -1,11 +1,17 @@
+// STL words require ASCII separators. The last word can also end at EOF.
+rule facet raw =
+    [\s]* `facet` [\s]+ normal [\s]+ `outer` [\s]+ `loop`
+    [\s]+ first [\s]+ second [\s]+ third
+    [\s]+ `endloop` [\s]+ `endfacet` ![^\s] [\s]*
 
-rule facet = `facet` normal `outer` `loop` first second third `endloop` `endfacet`
-rule normal = `normal` vector
-rule first = `vertex` vector
-rule second = `vertex` vector
-rule third = `vertex` vector
-rule vector = x y z
-rule x = number
-rule y = number
-rule z = number
-rule number token = [0-9.eE+-]+
+rule normal raw = `normal` [\s]+ vector
+rule first raw = `vertex` [\s]+ vector
+rule second raw = `vertex` [\s]+ vector
+rule third raw = `vertex` [\s]+ vector
+rule vector raw = x [\s]+ y [\s]+ z
+rule x raw = number
+rule y raw = number
+rule z raw = number
+
+// Let the reducer validate the entire word, including a malformed exponent.
+rule number raw token = [^\s]+
