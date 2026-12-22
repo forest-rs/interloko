@@ -157,30 +157,19 @@ fn pharo_methods_keep_file_coordinates() {
             });
             expected_parts.sort_by_key(|(span, _)| span.start);
             let mut highlighted = Vec::new();
-            arbeto_example_tools::visit_highlights(
-                &grammar,
-                "in-file",
-                input,
-                start,
-                &scopes,
-                |e, scope| {
-                    assert_eq!(e.text, &file[e.span.start..e.span.end]);
-                    if matches!(scope, "method.declaration" | "method.send") {
-                        highlighted.push((e.span, scope == "method.declaration"));
-                    }
-                },
-            )
+            arbeto::highlight::visit(&grammar, "in-file", input, start, &scopes, |e, scope| {
+                assert_eq!(e.text, &file[e.span.start..e.span.end]);
+                if matches!(scope, "method.declaration" | "method.send") {
+                    highlighted.push((e.span, scope == "method.declaration"));
+                }
+            })
             .unwrap();
             let mut retained = Vec::new();
-            arbeto_example_tools::visit_tree_highlights(
-                recovered.root(),
-                &recovered_scopes,
-                |e, scope| {
-                    if matches!(scope, "method.declaration" | "method.send") {
-                        retained.push((e.span, scope == "method.declaration"));
-                    }
-                },
-            );
+            arbeto::highlight::visit_tree(recovered.root(), &recovered_scopes, |e, scope| {
+                if matches!(scope, "method.declaration" | "method.send") {
+                    retained.push((e.span, scope == "method.declaration"));
+                }
+            });
             assert_eq!(retained, highlighted, "{class} >> {header}");
             assert_eq!(highlighted, expected_parts, "{class} >> {header}");
             assert!(actions.next().is_none());

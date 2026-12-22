@@ -12,8 +12,8 @@ use std::fmt::Write;
 use std::io::{self, Read};
 use std::{env, fs, process::ExitCode};
 
+use arbeto::Selectors;
 use arbeto::{Grammar, Parse, Parser, line_column_at_byte_offset, parse_grammar_source};
-use arbeto_example_tools::Rules;
 use ast::{Ast, Kind, NodeId};
 
 const SAMPLE: &str = include_str!("../sample.moo");
@@ -174,8 +174,8 @@ fn invalid_verb(grammar: &Grammar<'_>, source: &str, offset: usize) -> String {
     format!("{line}:{column}: invalid verb")
 }
 
-fn highlight_rules(grammar: &Grammar<'_>) -> Result<Rules<'static>, String> {
-    Rules::highlights(
+fn highlight_rules(grammar: &Grammar<'_>) -> Result<Selectors<'static>, String> {
+    Selectors::highlights(
         grammar,
         &[
             ("lambdamoo", include_str!("../lambdamoo/highlight.arbeto")),

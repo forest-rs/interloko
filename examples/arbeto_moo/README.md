@@ -149,7 +149,7 @@ stack of enclosing rules to identify bindings. A scope covers the entire
 selected branch or token. A more specific binding overrides the child's
 own scope, and nested scopes never overlap.
 
-[Selectors](../arbeto_tools/src/rules.rs) compile against the composed grammar before
+[Selectors](../../crates/arbeto/src/selectors.rs) compile against the composed grammar before
 reading syntax. Each tool supplies its own vocabulary. Its files apply in
 grammar inheritance order. A later assignment replaces the role for just
 the selected branches or bindings.
@@ -188,7 +188,7 @@ The call fits on the first line by itself. The trailing ` + c;` makes
 breaking the argument list a better fit. Try width 21 for the flat version.
 The default width is 80 Unicode scalar values, counting a tab as one.
 
-The formatter uses the same [selectors](../arbeto_tools/src/rules.rs) as highlighting.
+The formatter uses the same [selectors](../../crates/arbeto/src/selectors.rs) as highlighting.
 The [base file](lambdamoo/format.arbeto) chooses infix operators and
 delimited groups. The [maps file](maps/format.arbeto) adds map brackets
 and the arrow bound by `entry`. [ToastStunt](toaststunt/format.arbeto) adds

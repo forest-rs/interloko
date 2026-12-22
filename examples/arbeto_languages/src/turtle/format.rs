@@ -1,8 +1,9 @@
 //! Lay out Turtle lists without expanding shorthand or changing RDF terms.
 
+use arbeto::Selectors;
 use arbeto::{Grammar, Parse, Parser, Span, SyntaxKind, SyntaxNode};
 use arbeto_example_tools::{
-    FormatEdits, Rules,
+    FormatEdits,
     layout::{Doc, Docs},
     whitespace,
 };
@@ -67,7 +68,7 @@ impl<'a, 's> StatementIndex<'a, 's> {
     pub(super) fn edits(
         &self,
         parser: &mut Parser<'_, 'static>,
-        rules: &Rules<'_>,
+        rules: &Selectors<'_>,
         width: usize,
         range: Option<Span>,
     ) -> Result<FormatEdits<'s>, String> {
@@ -83,8 +84,8 @@ impl<'a, 's> StatementIndex<'a, 's> {
     }
 }
 
-pub(super) fn rules(grammar: &Grammar<'_>) -> Result<Rules<'static>, String> {
-    Rules::compile(
+pub(super) fn rules(grammar: &Grammar<'_>) -> Result<Selectors<'static>, String> {
+    Selectors::compile(
         grammar,
         "format",
         &[("turtle", include_str!("../../turtle/format.arbeto"))],
@@ -104,7 +105,7 @@ pub(super) fn rules(grammar: &Grammar<'_>) -> Result<Rules<'static>, String> {
 }
 
 pub(super) fn document<'s>(
-    rules: &Rules<'_>,
+    rules: &Selectors<'_>,
     root: SyntaxNode<'_, '_, 's>,
     crlf: bool,
 ) -> (Docs<'s>, Doc) {
@@ -130,7 +131,7 @@ pub(super) fn document<'s>(
 
 struct Builder<'a, 's> {
     docs: Docs<'s>,
-    rules: &'a Rules<'a>,
+    rules: &'a Selectors<'a>,
     space: Doc,
     tight: Doc,
     line: Doc,

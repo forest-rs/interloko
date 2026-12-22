@@ -2,15 +2,15 @@
 
 use arbeto::Grammar;
 
-use crate::{Rules, invalid_verb};
+use crate::{Selectors, invalid_verb};
 
 /// Each selected token gets a half-open byte range, scope and escaped spelling.
 pub(super) fn highlight(
     grammar: &Grammar<'_>,
-    rules: &Rules,
+    rules: &Selectors,
     source: &str,
 ) -> Result<String, String> {
-    arbeto_example_tools::highlight(grammar, "verb", source, rules)
+    arbeto::highlight::render(grammar, "verb", source, rules)
         .map_err(|error| invalid_verb(grammar, source, error.span.start))
 }
 
