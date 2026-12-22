@@ -14,6 +14,10 @@ pub(super) struct Site {
 pub(super) struct Rule<'a, 'g> {
     pub target: ResolvedRule<'a, 'g>,
     pub skip: bool,
+    // At entry only a branch needs a placeholder. Tokens can wait until
+    // success, and unconditional inline rules only emit their children.
+    // The winning alternative still decides the final shape at exit.
+    pub opening: RuleShape,
     pub check_cycle: bool,
     pub calls: BTreeMap<usize, Site>,
     // Generated block number for the start of a resumable rule.
@@ -24,6 +28,7 @@ pub(super) fn link<'a, 'g>(
     grammar: &'a Grammar<'g>,
     root: ResolvedRule<'a, 'g>,
 ) -> Result<Rules<'a, 'g>, GenerateError> {
+    let root_id = root.id;
     let mut pending = alloc::vec![root];
     let mut rules = Rules::new();
     let mut callers: BTreeMap<_, Vec<_>> = BTreeMap::new();
@@ -47,8 +52,21 @@ pub(super) fn link<'a, 'g>(
         }
         let mut author = target.owner;
         let mut calls = BTreeMap::new();
+        // Inline children can go straight into their parent only if no
+        // winning alternative can require an addressable syntax node.
+        let mut opening = match target.rule.shape {
+            RuleShape::Token => RuleShape::Token,
+            RuleShape::Inline if id != root_id && !target.branch(0).1 => RuleShape::Inline,
+            _ => RuleShape::Node,
+        };
         for pc in def.body.clone() {
             match program.op(pc) {
+                Op::Label(_) if opening == RuleShape::Inline => opening = RuleShape::Node,
+                Op::Commit {
+                    branch: Some(i), ..
+                } if opening == RuleShape::Inline && target.branch(i).1 => {
+                    opening = RuleShape::Node;
+                }
                 Op::Branch(distance) => author = target.owner.author(distance),
                 Op::Call(call) => {
                     let (scope, slot) = call
@@ -91,6 +109,7 @@ pub(super) fn link<'a, 'g>(
             Rule {
                 target,
                 skip,
+                opening,
                 check_cycle: true,
                 calls,
                 entry: None,

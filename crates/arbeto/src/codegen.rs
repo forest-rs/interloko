@@ -341,13 +341,23 @@ impl Rule<'_, '_> {
         let (program, def) = target.program();
         let id = target.id.0;
         let initial = self.origin(0);
+        let open = if self.opening == RuleShape::Node {
+            "emit"
+        } else {
+            "false"
+        };
+        let keep = if self.opening == RuleShape::Inline {
+            "emit && !R::SYNTAX"
+        } else {
+            "emit"
+        };
         let header = alloc::format!(
             r#"
 #[inline]
 #[allow(dead_code, unused_mut, unused_assignments, unused_labels, unused_variables)]
 fn rule_{id}<'s, R: Output<'s>>(s: &mut State<'_, 's, R>, emit: bool) -> Step<R::Error> {{
     s.charge(1)?;
-    let mark = s.open(emit);
+    let mark = s.open({open});
     let mut origin = {initial};
     let mut label = None;
 "#
@@ -437,7 +447,7 @@ fn rule_{id}<'s, R: Output<'s>>(s: &mut State<'_, 's, R>, emit: bool) -> Step<R:
             ));
         } else {
             code.line(format_args!(
-                "if emit {{ s.finish(mark, {name:?}, origin, label, false)?; }}"
+                "if {keep} {{ s.finish(mark, {name:?}, origin, label, false)?; }}"
             ));
         }
         code.line("Ok(())");
