@@ -1,33 +1,61 @@
-//! Checked whitespace formatting, enabled by the `format` feature.
+//! Checked whitespace formatting. Enable `features = ["format"]` on `arbeto`.
 //!
-//! The host builds [`layout::Docs`] from syntax and decides which gaps can
-//! change. [`render`] chooses a layout, reparses changed output with the same
-//! rule and checks both structural equivalence and a stable second pass.
-//! Use [`FormatEdits`] to combine independent regions or map editor cursors.
+//! Give [`render`] the original [`Parse`], its parser and root rule, a
+//! width, and a function that builds a layout from the region root.
+//! Reuse the source spelling of tokens. Decide which gaps may change.
+//! Arbeto chooses a layout and checks changed output by parsing it again
+//! and verifying both equivalent syntax and a stable second pass.
+//!
+//! ## Offer a one-line and a wrapped layout
+//!
+//! The same function runs on the original and reformatted tree. Read
+//! from the supplied root on each call. This small formatter leaves any
+//! pair containing a comment untouched.
 //!
 //! ```
-//! use arbeto::{Grammar, format::{self, layout::Docs}};
+//! use arbeto::{Grammar, SyntaxNode, format::{self, layout::{Doc, Docs}}};
 //!
-//! let grammar = Grammar::compile(
-//!     "rule pair = word `,` word
-//!      rule word token = [a-z]+",
-//! ).unwrap();
-//! let mut parser = grammar.parser();
-//! let input = parser.parse("pair", "a,b", 0).unwrap();
-//! let output = format::render(&mut parser, "pair", &input, 80, |root| {
+//! fn pair<'s>(root: SyntaxNode<'_, '_, 's>) -> (Docs<'s>, Doc) {
 //!     let mut docs = Docs::default();
-//!     let mut parts = Vec::new();
-//!     for node in root.walk().filter(|n| n.is_rule("word")) {
-//!         if !parts.is_empty() {
-//!             parts.push(docs.text(", "));
-//!         }
-//!         parts.push(docs.text(node.text()));
+//!     if root.leaves().any(|n| n.element().alternative_name == Some("comment")) {
+//!         let original = docs.text(root.text());
+//!         return (docs, original);
 //!     }
-//!     let pair = docs.concat(parts);
-//!     (docs, pair)
-//! }).unwrap();
-//! assert_eq!(output, "a, b");
+//!     let mut words = root.walk().filter(|n| n.is_rule("word"));
+//!     let left = docs.text(words.next().unwrap().text());
+//!     let right = docs.text(words.next().unwrap().text());
+//!     let comma = docs.text(",");
+//!     let space = docs.text(" ");
+//!     let line = docs.line();
+//!     let flat = docs.concat([left, comma, space, right]);
+//!     let tail = docs.concat([line, right]);
+//!     let indented = docs.nest(2, tail);
+//!     let wrapped = docs.concat([left, comma, indented]);
+//!     let layout = docs.choice(flat, wrapped);
+//!     (docs, layout)
+//! }
+//!
+//! let grammar = Grammar::compile("
+//!     rule pair = word `,` word
+//!     rule word token = [a-z]+
+//! ")?;
+//! let mut parser = grammar.parser();
+//! let parsed = parser.parse("pair", "oak,elm", 0)?;
+//! assert_eq!(format::render(&mut parser, "pair", &parsed, 80, pair)?, "oak, elm");
+//! assert_eq!(format::render(&mut parser, "pair", &parsed, 6, pair)?, "oak,\n  elm");
+//!
+//! // An owned snapshot can also drive the layout builder directly.
+//! let tree = parsed.into_tree();
+//! let (docs, doc) = pair(tree.root());
+//! assert_eq!(docs.render(doc, 80).unwrap(), "oak, elm");
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! [`Docs::render`](layout::Docs::render) resolves a layout without
+//! checking the resulting syntax. Keep the [`Parse`] for checked formatting.
+//! [`FormatEdits`] handles individual regions and cursor mapping.
+//! For a larger language, [`Selectors::compile`](crate::Selectors::compile)
+//! can assign roles such as `@operator` to syntax before layout.
 
 mod edits;
 pub mod layout;

@@ -30,6 +30,30 @@ assert_eq!(integer.name(), Some("name"));
 assert_eq!(integer.text(), "integer");
 ```
 
+# Recover the source
+
+Use [`root().text()`](crate::SyntaxNode::text) for the original spelling
+without allocating. The region includes any leading and trailing trivia.
+The matched rule can cover less. To reconstruct the source one token at
+a time, walk the leaves in order, including whitespace and comments.
+
+```rust
+use arbeto::Grammar;
+
+let grammar = Grammar::compile("rule word token = [a-z]+")?;
+let source = "  oak // note\n";
+let parsed = grammar.parser().parse("word", source, 0)?;
+assert_eq!(parsed.matched().unwrap().text(), "oak");
+assert_eq!(parsed.root().text(), source);
+
+let text: String = parsed.root().leaves().map(|leaf| leaf.text()).collect();
+assert_eq!(text, source);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+These operations use the text stored with the tree. To print values
+built by a [reducer](crate::Reducer), supply a printer for those values.
+
 # Lossless syntax trees
 
 [`Parser::inspect`](crate::Parser::inspect) retains the region in one indexed tree. Each

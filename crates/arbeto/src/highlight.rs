@@ -4,24 +4,46 @@
 //! Use [`visit`] for strict input and [`visit_tree`] for retained or
 //! recovered syntax. Both emit only the outermost selected spans.
 //!
-//! ```
-//! use arbeto::{Grammar, Selectors, highlight};
+//! ## Highlight an existing tree
 //!
-//! let grammar = Grammar::compile(
-//!     "grammar calls
-//!      rule call = callee:name `(` name `)`
-//!      rule name token = [a-z]+",
-//! ).unwrap();
-//! let scopes = Selectors::highlights(&grammar, &[("calls",
-//!     "call:callee @function
-//!      name @variable",
-//! )]).unwrap();
-//! let mut result = Vec::new();
-//! highlight::visit(&grammar, "call", "f(x)", 0, &scopes, |element, scope| {
-//!     result.push((element.text, scope));
-//! }).unwrap();
-//! assert_eq!(result, [("f", "function"), ("x", "variable")]);
+//! Compile [`Selectors`] once for the grammar. Each pair contains the
+//! grammar layer name and selector text. Use `""` for a headerless grammar.
+//! A binding such as `call:callee` takes precedence over `name`. Selecting
+//! an enclosing rule covers its children, so select leaves for fine detail.
+//!
 //! ```
+//! use arbeto::{Grammar, Selectors, Span, highlight};
+//!
+//! let grammar = Grammar::compile("
+//!     rule call = callee:name `(` name `)`
+//!     rule name token = [a-z]+
+//! ")?;
+//! let scopes = Selectors::highlights(&grammar, &[("", "
+//!     call:callee @function
+//!     name @variable
+//! ")])?;
+//! let parsed = grammar.parser().parse("call", "f(x)", 20)?;
+//! let mut spans = Vec::new();
+//! highlight::visit_tree(parsed.root(), &scopes, |item, scope| {
+//!     spans.push((item.span, scope));
+//! });
+//! assert_eq!(spans, [
+//!     (Span::new(20, 21), "function"),
+//!     (Span::new(22, 23), "variable"),
+//! ]);
+//!
+//! // Starting from source alone, use the same selectors and callback.
+//! let mut fresh = Vec::new();
+//! highlight::visit(&grammar, "call", "f(x)", 20, &scopes, |item, scope| {
+//!     fresh.push((item.span, scope));
+//! })?;
+//! assert_eq!(fresh, spans);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! The same call accepts [`SyntaxTree::root`](crate::SyntaxTree::root)
+//! and recovered regions. The callback receives byte ranges. Use
+//! [`LineIndex`](crate::LineIndex) for editor coordinates.
 
 use crate::{Grammar, ParseError, Selectors, SyntaxElement, SyntaxEvent, SyntaxKind, SyntaxNode};
 use alloc::{string::String, vec::Vec};

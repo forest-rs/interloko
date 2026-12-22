@@ -9,7 +9,26 @@
 //! - [Walking trees and retaining syntax](SyntaxNode)
 //! - [Diagnostics and recovery](Parse) and [editor coordinates](LineIndex)
 //! - [Editing a document](Document) and [appending chunks](AppendSession)
-//! - [Selectors] and [highlighting](highlight)
+//!
+//! ## Language tools and features
+//!
+//! - [Highlight source or a retained tree](highlight) with [Selectors]. No feature required.
+#![cfg_attr(
+    feature = "format",
+    doc = "- [Format a parse at a given width](crate::format) and map cursors with [FormatEdits](crate::format::FormatEdits). Enable `format`."
+)]
+#![cfg_attr(
+    not(feature = "format"),
+    doc = "- Enable `format` for checked formatting and cursor mapping."
+)]
+#![cfg_attr(
+    feature = "codegen",
+    doc = "- [Generate Rust for a fixed grammar](crate::codegen). Enable `codegen` in build dependencies and `generated` in target dependencies."
+)]
+#![cfg_attr(
+    not(feature = "codegen"),
+    doc = "- Enable `codegen` in build dependencies and `generated` in target dependencies to generate Rust for a fixed grammar."
+)]
 
 extern crate alloc;
 
