@@ -25,6 +25,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "arbeto_codegen_example"
+version = "0.1.0"
+dependencies = [
+ "arbeto",
+]
+
+[[package]]
 name = "arbeto_languages"
 version = "0.1.0"
 dependencies = [

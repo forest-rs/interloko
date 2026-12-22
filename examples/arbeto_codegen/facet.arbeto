@@ -1,0 +1,11 @@
+
+rule facet = `facet` normal `outer` `loop` first second third `endloop` `endfacet`
+rule normal = `normal` vector
+rule first = `vertex` vector
+rule second = `vertex` vector
+rule third = `vertex` vector
+rule vector = x y z
+rule x = number
+rule y = number
+rule z = number
+rule number token = [0-9.eE+-]+
