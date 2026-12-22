@@ -3,7 +3,6 @@ grammar editing extends sparql-directives
 // Keep both directive syntaxes. The SPARQL form has no closing period,
 // so it must get a chance to match before a damaged triple consumes it.
 rule document := (directive | triple-statement | damaged)*
-rule triple-statement = triples `.`
 
 // Include the terminator in the rule retried for diagnostics. A partial
 // triple can otherwise succeed before a dangling comma or semicolon.

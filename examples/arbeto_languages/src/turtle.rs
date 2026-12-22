@@ -1,5 +1,7 @@
 //! Expand top-level comma and semicolon shorthand while preserving RDF terms.
 
+mod format;
+
 use arbeto::{Parse, Span};
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -10,6 +12,20 @@ fn grammar() -> arbeto::Grammar<'static> {
     super::compile(
         include_str!("../turtle.arbeto"),
         &[include_str!("../sparql.arbeto")],
+    )
+}
+
+/// Format syntactically complete Turtle without resolving names or expanding triples.
+pub fn format(source: &str, width: usize) -> Result<String, String> {
+    let grammar = grammar();
+    let rules = format::rules(&grammar)?;
+    let parsed = super::recognize(&grammar, "document", source)?;
+    arbeto_example_tools::format_checked(
+        &mut grammar.parser(),
+        "document",
+        &parsed,
+        width,
+        |root| format::document(&rules, root),
     )
 }
 
