@@ -5,6 +5,21 @@ pub mod stl;
 
 /// Recursive JSON syntax. The reducer receives annotated values with
 /// original source spans. Decoding escapes and numbers is up to the caller.
+///
+/// ```
+/// use arbeto::{CollectInto, Span};
+/// use arbeto_codegen_example::json;
+///
+/// let mut parser = json::Parser::default();
+/// let mut numbers = Vec::new();
+/// for (record, offset) in [(r#"{"x":12}"#, 0), (r#"{"x":-7}"#, 9)] {
+///     let mut out = CollectInto::new(&mut numbers, |item| {
+///         (item.rule == "number").then_some((item.text, item.span))
+///     });
+///     parser.reduce(record, offset, &mut out).unwrap();
+/// }
+/// assert_eq!(numbers, [("12", Span::new(5, 7)), ("-7", Span::new(14, 16))]);
+/// ```
 pub mod json {
     include!(concat!(env!("OUT_DIR"), "/json.rs"));
 }
