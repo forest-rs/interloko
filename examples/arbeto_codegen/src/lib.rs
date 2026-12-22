@@ -104,6 +104,10 @@ pub mod messages {
 mod dialect;
 
 #[cfg(test)]
+#[path = "../languages.rs"]
+mod languages;
+
+#[cfg(test)]
 mod tests {
     extern crate alloc;
 
@@ -155,6 +159,7 @@ mod tests {
         }
     }
 
+    mod language_tests;
     mod recursive_tests;
 
     mod probe {

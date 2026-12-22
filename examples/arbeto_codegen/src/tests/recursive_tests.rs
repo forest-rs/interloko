@@ -112,6 +112,17 @@ fn depth_is_independent_of_the_rust_call_stack() {
 }
 
 #[test]
+fn trivia_helpers_run_raw_and_leave_the_next_prefix_untouched() {
+    let mut out = Trace::default();
+    let mut cursor = "{ ending end? end a; { next end b;";
+    super::probe::reduce_prefix(&mut cursor, 10, &mut out).unwrap();
+    assert_eq!(cursor, " { next end b;");
+    assert_eq!(out.0.len(), 2);
+    assert_eq!(out.0[0].0.text, "a");
+    assert_eq!(out.0[1].0.text, "a;");
+}
+
+#[test]
 fn a_non_ascii_start_still_tries_the_first_arm() {
     let mut out = Trace::default();
     super::probe::reduce("( λ )", 10, &mut out).unwrap();

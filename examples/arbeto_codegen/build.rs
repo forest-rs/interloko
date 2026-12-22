@@ -2,6 +2,7 @@
 use arbeto::{Grammar, codegen};
 use std::{env, fs, path::PathBuf};
 
+mod languages;
 mod messages;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -14,10 +15,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let json = Grammar::compile(include_str!("json.arbeto"))?;
     fs::write(out.join("json.rs"), codegen::reduce(&json, "document")?)?;
+    for (name, grammar, root) in [
+        ("smalltalk", languages::smalltalk(), "method"),
+        ("moo", languages::moo(), "verb"),
+    ] {
+        fs::write(
+            out.join(format!("{name}.rs")),
+            codegen::reduce(&grammar, root)?,
+        )?;
+    }
     // Exercise nullable roots and speculative callbacks in the prefix tests.
     let probe = Grammar::compile(
         "
         rule record = symbol | `(` nested:record `)` | (&word !reserved word `;`)?
+        rule trivia raw = [\\s]+ | comment
+        rule comment = `{` until(`end`) `end`
         rule symbol raw = [λ]
         rule word token = [a-z]+
         rule reserved = `end`
