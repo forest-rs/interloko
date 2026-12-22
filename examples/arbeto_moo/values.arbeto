@@ -1,6 +1,14 @@
 grammar values
 // One tagged value header. A list is followed by the declared number of values.
-rule value-head raw = [0] newline integer newline #integer | [1] newline integer newline #object | [2] newline string-line #string | [3] newline digits newline #error | [4] newline digits newline #list | [5] newline #clear | [6] newline #unset | [9] newline signed-number newline #float
+rule value-head raw =
+    [0] newline integer newline #integer
+    | [1] newline integer newline #object
+    | [2] newline string-line #string
+    | [3] newline digits newline #error
+    | [4] newline digits newline #list
+    | [5] newline #clear
+    | [6] newline #unset
+    | [9] newline signed-number newline #float
 rule integer raw = [+-]? digits
 rule signed-number raw = [+-]? numeric
 rule string-line raw = [^\r\n]* newline

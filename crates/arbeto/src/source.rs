@@ -1,4 +1,4 @@
-//! Line-oriented grammar source, rule expression, and action descriptor parsers.
+//! Grammar source, rule expression, and action descriptor parsers.
 //!
 //! This module owns [`GrammarSourceHeader`], [`ParsedGrammarSource`],
 //! [`parse_grammar_source`], [`parse_rule_expression`],
@@ -57,9 +57,43 @@ impl<'g> From<&'g ParsedGrammarSource<'g>> for Cow<'g, ParsedGrammarSource<'g>> 
     }
 }
 
+// Borrow each declaration as a contiguous slice so names, literals and
+// diagnostic spans still refer to the original source, including CRLF.
+fn declarations(source: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut offset = 0;
+    let mut lines = source
+        .split_inclusive('\n')
+        .filter_map(move |line| {
+            let start = offset;
+            offset += line.len();
+            let text = line.trim();
+            let indent = line.len() - line.trim_start().len();
+            (!text.is_empty() && !text.starts_with("//")).then_some((start + indent, indent, text))
+        })
+        .peekable();
+    core::iter::from_fn(move || {
+        let (start, indent, line) = lines.next()?;
+        let mut end = start + line.len();
+        if line.starts_with("rule ") {
+            while let Some((pos, _, next)) = lines.next_if(|&(_, depth, text)| {
+                (depth > indent || text.starts_with('|') || text.starts_with("=>"))
+                    && !text.starts_with('@')
+                    && text != "end"
+                    && !matches!(text.split_whitespace().next(), Some("rule" | "grammar"))
+            }) {
+                end = pos + next.len();
+            }
+        }
+        Some((start, &source[start..end]))
+    })
+}
+
 /// Parses grammar source and returns rules, diagnostics, and the
 /// optional `grammar X extends Y` header.
 ///
+/// Indent continuation lines further than the `rule` line. Alternatives
+/// starting with `|` and actions starting with `=>` can also align with
+/// `rule`. A new declaration, annotation or `end` always ends the rule.
 /// Annotations may precede a rule on separate lines. Blank lines and
 /// comments are transparent. A malformed rule consumes its annotations.
 ///
@@ -73,17 +107,7 @@ pub fn parse_grammar_source(source: &str) -> ParsedGrammarSource<'_> {
     let mut header = GrammarSourceHeader::default();
     let mut leading_annotations = Vec::new();
     let mut annotation_span: Option<Span> = None;
-    let mut offset = 0_usize;
-    for line in source.split_inclusive('\n') {
-        let line_start = offset;
-        let line_end = offset + line.len();
-        offset = line_end;
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("//") {
-            continue;
-        }
-        let leading = line.find(trimmed).unwrap_or(0);
-        let trimmed_start = line_start + leading;
+    for (trimmed_start, trimmed) in declarations(source) {
         let trimmed_span = Span::new(trimmed_start, trimmed_start + trimmed.len());
         if trimmed.starts_with('@') {
             for token in split_whitespace_top_level(trimmed) {
@@ -200,7 +224,14 @@ pub fn parse_grammar_source(source: &str) -> ParsedGrammarSource<'_> {
             continue;
         }
         let parsed = if definition_kind == RuleDefinitionKind::Subtract {
-            let names = expression.split('|').map(str::trim);
+            let names = split_top_level(expression, '|')
+                .into_iter()
+                .map(
+                    |selector| match split_whitespace_top_level(selector).as_slice() {
+                        [name] => *name,
+                        _ => "",
+                    },
+                );
             if !names.clone().all(valid_name) {
                 diagnostics.push(GrammarSourceDiagnostic::new(
                     trimmed_span,
@@ -807,6 +838,7 @@ fn top_level_chars(input: &str) -> impl Iterator<Item = (usize, char)> + '_ {
     let mut literal = false;
     let mut class = false;
     let mut escaped = false;
+    let mut comment = false;
     let mut groups = 0_usize;
     let mut angles = 0_usize;
     input.char_indices().filter(move |&(index, ch)| {
@@ -823,6 +855,15 @@ fn top_level_chars(input: &str) -> impl Iterator<Item = (usize, char)> + '_ {
         if literal {
             literal = ch != '`';
             return false;
+        }
+        if !comment && ch == '/' && input[index..].starts_with("//") {
+            comment = true;
+        }
+        if comment {
+            comment = ch != '\n';
+            if comment {
+                return false;
+            }
         }
         match ch {
             '`' => literal = true,
@@ -842,7 +883,9 @@ fn split_top_level(input: &str, delimiter: char) -> Vec<&str> {
 }
 
 fn split_whitespace_top_level(input: &str) -> Vec<&str> {
-    split_on(input, char::is_whitespace, false)
+    let mut terms = split_on(input, char::is_whitespace, false);
+    terms.retain(|term| !term.starts_with("//"));
+    terms
 }
 
 fn split_on(input: &str, separator: impl Fn(char) -> bool, keep_empty: bool) -> Vec<&str> {

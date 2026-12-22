@@ -5239,3 +5239,57 @@ fn reference_diagnostics_distinguish_calls_in_a_single_rule() {
     );
     assert!(alloc::format!("{}", diagnostics[0]).contains("missing"));
 }
+
+#[test]
+fn multiline_rules_borrow_the_original_text_and_keep_declaration_boundaries() {
+    let source = "rule root =
+    item
+    `;`
+=> save(value: item)
+    @group
+    rule item =
+        `π` #pi
+        // | ( => ignored
+    | `//` #slash
+    end"
+    .replace('\n', "\r\n");
+    let parsed = parse_grammar_source(&source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let [root, item] = &parsed.rules[..] else {
+        panic!()
+    };
+    assert_eq!(
+        &source[root.source_span.start..root.source_span.end],
+        source.split("\r\n    @").next().unwrap()
+    );
+    assert_eq!(item.source_span.end, source.find("\r\n    end").unwrap());
+    assert_eq!(item.annotations.len(), 1);
+    assert_eq!(root.action.as_ref().unwrap().name, "save");
+    let grammar = Grammar::from_source(parsed).unwrap();
+    let parse = grammar.parser().parse("root", "π;", 0).unwrap();
+    assert_eq!(
+        parse
+            .root()
+            .find_rule("item")
+            .unwrap()
+            .element()
+            .alternative_name,
+        Some("pi")
+    );
+}
+
+#[test]
+fn a_bad_continuation_leaves_the_next_rule_intact() {
+    let source = "rule bad =\n    `α` |\n    rule good = [a-z]\nunknown";
+    let parsed = parse_grammar_source(source);
+    assert_eq!(parsed.rules.len(), 1);
+    assert_eq!(parsed.rules[0].name, "good");
+    assert_eq!(
+        parsed.diagnostics[0].span(),
+        Span::new(0, source.find('|').unwrap() + 1)
+    );
+    assert_eq!(
+        parsed.diagnostics[1].code(),
+        GrammarSourceDiagnosticCode::MissingRuleKeyword
+    );
+}
