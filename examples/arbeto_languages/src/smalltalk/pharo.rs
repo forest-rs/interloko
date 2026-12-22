@@ -38,6 +38,8 @@ fn fetch(package: &str, class: &str) -> String {
 fn pharo_methods_keep_file_coordinates() {
     let grammar = crate::compile(GRAMMAR, &[TONEL]);
     let scopes = super::highlight_rules(&grammar).unwrap();
+    let layouts = super::format::rules(&grammar).unwrap();
+    let mut widths = [(40, 0), (80, 0)];
     let mut parser = grammar.parser();
     let editing = crate::compile(GRAMMAR, &[TONEL, super::EDITING]);
     let mut editor = editing.parser();
@@ -166,6 +168,26 @@ fn pharo_methods_keep_file_coordinates() {
             .unwrap();
             assert_eq!(highlighted, expected_parts, "{class} >> {header}");
             assert!(actions.next().is_none());
+            for (width, changed) in &mut widths {
+                let text = arbeto_example_tools::format_checked(
+                    &mut parser,
+                    "in-file",
+                    &method.syntax,
+                    *width,
+                    |root| super::format::document(&layouts, root),
+                )
+                .unwrap_or_else(|e| panic!("{class} >> {header} at width {width}: {e}"));
+                if text != input {
+                    *changed += 1;
+                    let syntax = parser.parse("in-file", &text, start).unwrap();
+                    let after = Method::lower(&grammar, syntax).unwrap();
+                    assert_eq!(
+                        messages_in(&method),
+                        messages_in(&after),
+                        "{class} >> {header}"
+                    );
+                }
+            }
             count += 1;
         }
         assert_eq!(count, expected, "{class}");
@@ -173,6 +195,23 @@ fn pharo_methods_keep_file_coordinates() {
     }
     println!("{nodes} nodes, {messages} declarations and sends, {parts} selector parts");
     assert_eq!((messages, parts), (806 + 4308, 6275));
+    for (width, changed) in widths {
+        assert!(changed > 0);
+        println!("width {width}: {changed} methods changed");
+    }
+}
+
+fn messages_in<'s>(method: &Method<'s>) -> Vec<(Vec<&'s str>, usize)> {
+    let mut result = Vec::new();
+    method.visit_messages(|message| {
+        let parts = message
+            .selector
+            .iter()
+            .map(|&span| method.text(span))
+            .collect();
+        result.push((parts, message.arguments.len()));
+    });
+    result
 }
 
 fn method_spans(file: &str, class: &str) -> Vec<Span> {

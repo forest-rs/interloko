@@ -1,6 +1,7 @@
 //! Read one Smalltalk method and report its declaration and message sends.
 
 mod ast;
+mod format;
 #[cfg(test)]
 mod pharo;
 
@@ -46,6 +47,19 @@ pub fn highlight(source: &str) -> Result<String, String> {
     let grammar = super::compile(GRAMMAR, &[]);
     arbeto_example_tools::highlight(&grammar, "method", source, &highlight_rules(&grammar)?)
         .map_err(|error| method_error(&grammar, source, error))
+}
+
+/// Format sends and cascades in a complete method, preserving token spellings.
+pub fn format(source: &str, width: usize) -> Result<String, String> {
+    let grammar = super::compile(GRAMMAR, &[]);
+    let rules = format::rules(&grammar)?;
+    let mut parser = grammar.parser();
+    let parsed = parser
+        .parse("method", source, 0)
+        .map_err(|error| method_error(&grammar, source, error))?;
+    arbeto_example_tools::format_checked(&mut parser, "method", &parsed, width, |root| {
+        format::document(&rules, root)
+    })
 }
 
 fn method<'s>(grammar: &Grammar<'static>, source: &'s str) -> Result<Method<'s>, String> {
