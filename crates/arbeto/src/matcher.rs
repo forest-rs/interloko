@@ -274,6 +274,7 @@ struct ParseStorage<'p, 'g> {
 struct MemoTables<'g> {
     /// First live input position. Match spans stay region-relative.
     base: usize,
+    frontier: Vec<usize>,
     rules: PositionMemo<MemoKey, RuleMatch>,
     applications: PositionMemo<ApplyMemoKey, Result<ApplyMatch, ParseFailure<'g>>>,
     // Only diagnostic passes retain detailed failures.
@@ -283,6 +284,22 @@ struct MemoTables<'g> {
 }
 
 impl MemoTables<'_> {
+    // One high-water mark per entry slot. On any retry or backwards
+    // call, memoize this rule for the rest of the parse. Even a loop
+    // repeatedly probing one suffix can bypass its table only once.
+    fn first_visit(&mut self, slot: usize, position: usize, slots: usize) -> bool {
+        if self.frontier.is_empty() {
+            self.frontier.resize(slots, 0);
+        }
+        let frontier = &mut self.frontier[slot];
+        if position < *frontier {
+            *frontier = usize::MAX;
+            return false;
+        }
+        *frontier = position + 1;
+        true
+    }
+
     // Lookahead can have cached matches at or beyond the next iteration.
     // Keep them, along with the syntax they reference, until we pass them.
     fn can_retire_before(&self, end: usize) -> bool {
@@ -306,6 +323,7 @@ impl MemoTables<'_> {
 
     fn clear(&mut self) {
         self.base = 0;
+        self.frontier.clear();
         self.rules.clear();
         self.applications.clear();
         self.failures.clear();
@@ -324,6 +342,7 @@ impl<'p, 'g> ParseStorage<'p, 'g> {
             choices: Vec::new(),
             memo: MemoTables {
                 base: 0,
+                frontier: Vec::new(),
                 rules: PositionMemo::new(),
                 applications: PositionMemo::new(),
                 failures: Vec::new(),
@@ -1194,7 +1213,10 @@ fn interpret_rule<'p, 'g, 's, O: Output<'g, 's>>(
 
 type BodyResult<'g> = Result<ExpressionMatch<'g>, ParseFailure<'g>>;
 
-/// A rule occupies a memo slot or a direct reducer's active-call slot.
+// A verified nonrecursive prefix may run before this rule needs a memo slot.
+const UNMEMOIZED: usize = usize::MAX;
+
+/// A rule can occupy a memo slot or a direct reducer's active-call slot.
 /// Restore the enclosing token state even on failure or text exclusion.
 struct RuleFrame<'p, 'g> {
     target: ResolvedRule<'p, 'g>,
@@ -1419,7 +1441,9 @@ impl<'p, 'g> RuleFrame<'p, 'g> {
         if let Some(reads) = &mut context.reads {
             let end = result.as_ref().ok().map(|hit| hit.end(context.arena));
             let (position, examined) = reads.finish(self.target.id, end, context.trivia_depth != 0);
-            reads.memo.rules[self.slot] = examined;
+            if self.slot != UNMEMOIZED {
+                reads.memo.rules[self.slot] = examined;
+            }
             if let Some(edit) = &mut context.edit
                 && edit.rule == self.target.id
                 && context.trivia_depth == 0
@@ -1431,6 +1455,9 @@ impl<'p, 'g> RuleFrame<'p, 'g> {
             {
                 edit.record(node, position, examined, reused);
             }
+        }
+        if self.slot == UNMEMOIZED {
+            return result;
         }
         context.memo.rules.entries[self.slot].value = match &result {
             Ok(node) => RuleMatch::Matched(*node),
@@ -1760,17 +1787,18 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                         }
                     };
                     let target = scope.resolve_call(index).expect("bound rule");
-                    // A linked scan has no child calls or recursive choices.
-                    // Error replay and subtree substitution use ordinary calls.
-                    if target.rule.shape == RuleShape::Token
-                        && !context.collect_expected
+                    // Keep diagnostic replay, custom trivia and the indexed
+                    // edit rule on the ordinary memoized path.
+                    let specialize = !context.collect_expected
                         && !context.in_trivia()
                         && core::ptr::eq(scope, context.root_lookup)
-                        && let Some((program, scan)) = scope.scan(index)
                         && !context
                             .edit
                             .as_ref()
-                            .is_some_and(|edit| edit.rule == target.id)
+                            .is_some_and(|edit| edit.rule == target.id);
+                    if specialize
+                        && target.rule.shape == RuleShape::Token
+                        && let Some((program, scan)) = scope.scan(index)
                     {
                         context.metrics.rule_attempts += 1;
                         if let Some(reads) = &mut context.reads {
@@ -1801,7 +1829,29 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                     }
                     let name = target.rule.name;
                     let is_super = matches!(call, Call::Super(_));
-                    match O::enter(context, target, prediction, self.pos, RuleUse::Child) {
+                    let entered = if O::TREE
+                        && specialize
+                        && let Some(slot) = scope.deferred_slot(index)
+                        && context
+                            .memo
+                            .first_visit(slot, self.pos, scope.rules().len())
+                    {
+                        context.metrics.rule_attempts += 1;
+                        if let Some(reads) = &mut context.reads {
+                            reads.begin(self.pos);
+                        }
+                        Ok(ControlFlow::Continue(RuleFrame::begin(
+                            context,
+                            target,
+                            prediction,
+                            self.pos,
+                            RuleUse::Child,
+                            UNMEMOIZED,
+                        )))
+                    } else {
+                        O::enter(context, target, prediction, self.pos, RuleUse::Child)
+                    };
+                    match entered {
                         Ok(ControlFlow::Continue(rule)) => match rule.advance(context, None) {
                             ControlFlow::Break(node) => self.receive(context, node, name, is_super),
                             ControlFlow::Continue(child) => {
@@ -2465,6 +2515,7 @@ mod tests {
             assert!(storage.calls.is_empty());
             assert!(storage.bindings.is_empty());
             assert!(storage.choices.is_empty());
+            assert!(storage.memo.frontier.is_empty());
             assert!(storage.memo.rules.entries.is_empty());
             assert!(storage.memo.applications.entries.is_empty());
             assert!(storage.memo.trivia.is_empty());

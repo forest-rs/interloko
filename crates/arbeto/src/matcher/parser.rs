@@ -267,7 +267,8 @@ impl<'a, 'g> Parser<'a, 'g> {
     /// The callback receives one [`crate::RuleRead`] per completed evaluation
     /// during recognition, including failed and abandoned alternatives.
     /// Simple tokens may run as one scan. Their internal helpers have no
-    /// separate reads and a retry can report the same token again.
+    /// separate reads. Both a token scan and a rule evaluated without
+    /// memoization can report another read on retry.
     /// A rejected first-byte prediction or memo hit contributes to its
     /// caller without emitting another event. The region's trailing-input
     /// check, syntax emission and diagnostic replay are outside this trace.
@@ -438,6 +439,7 @@ mod tests {
             assert_eq!(storage.arena.nodes.capacity(), 0);
             assert_eq!(storage.arena.links.capacity(), 0);
             assert_eq!(storage.arena.pending.capacity(), 0);
+            assert_eq!(storage.memo.frontier.capacity(), 0);
             assert_eq!(storage.memo.rules.entries.capacity(), 0);
             assert_eq!(storage.memo.applications.entries.capacity(), 0);
             assert_eq!(storage.memo.trivia.capacity(), 0);

@@ -9,6 +9,7 @@ mod analysis;
 mod composition;
 mod consumption;
 mod first;
+mod memo;
 pub(crate) mod program;
 pub(crate) use first::First;
 use program::Program;
@@ -516,6 +517,7 @@ struct RuleSlot<'g> {
     depth: u32,
     index: usize,
     first: First,
+    defer_memo: bool,
     trivia: TriviaMode,
 }
 
@@ -544,6 +546,7 @@ impl<'g> RuleSlot<'g> {
             depth: 0,
             index,
             first: First::ANY,
+            defer_memo: false,
             trivia: rule.trivia,
         }
     }
@@ -751,6 +754,7 @@ impl<'g> Grammar<'g> {
 
     fn link_rules(&mut self) {
         self.compute_first_sets();
+        self.select_memo();
         self.program = Program::compile(self);
     }
 
