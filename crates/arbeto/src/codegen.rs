@@ -1,27 +1,5 @@
 //! Generate a direct reducer for a fixed grammar at build time.
-//!
-//! Enable `codegen` on the build dependency and `generated` on the target
-//! dependency. Use the same Arbeto version for both. Generated source is
-//! build output and should be regenerated when the grammar or Arbeto changes.
-//!
-//! In a build script, compile the same grammar you use for diagnostics.
-//!
-//! ```no_run
-//! use arbeto::{Grammar, codegen};
-//!
-//! let grammar = Grammar::compile("
-//!     rule vector = number number number
-//!     rule number token = [0-9]+
-//! ")?;
-//! let dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-//! std::fs::write(dir.join("vector.rs"), codegen::reduce(&grammar, "vector")?)?;
-//! # Ok::<(), Box<dyn std::error::Error>>(())
-//! ```
-//!
-//! Include the file inside its own module. For example,
-//! `mod vector { include!(concat!(env!("OUT_DIR"), "/vector.rs")); }`
-//! makes `vector::reduce(source, offset, &mut reducer)` available.
-//! Pass the same input to [`crate::Parser::explain`] for detailed syntax errors.
+#![doc = include_str!("../doc/codegen.md")]
 
 mod driver;
 mod link;
