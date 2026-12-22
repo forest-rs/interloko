@@ -363,6 +363,9 @@ pub struct SourceAuthoredRule<'g> {
     pub annotations: Vec<RuleAnnotation<'g>>,
     /// Span of the entire `rule` declaration, excluding preceding annotations.
     pub source_span: Span,
+    // A direct declaration borrows its exact spelling. A synthesized
+    // choice spans layers and must consult each original declaration.
+    pub(crate) source: Option<&'g str>,
     /// Syntax contributed by this rule on a successful match.
     pub shape: RuleShape,
     /// Per-rule trivia policy. See [`TriviaMode`].
@@ -403,6 +406,7 @@ impl<'g> SourceAuthoredRule<'g> {
             excluded_text: Vec::new(),
             annotations: Vec::new(),
             source_span: Span::default(),
+            source: None,
             shape: RuleShape::Node,
             trivia: TriviaMode::Default,
             local: false,
@@ -421,6 +425,7 @@ impl<'g> SourceAuthoredRule<'g> {
             excluded_text: self.excluded_text.clone(),
             annotations: self.annotations.clone(),
             source_span: self.source_span,
+            source: None,
             shape: self.shape,
             trivia: self.trivia,
             local: self.local,
@@ -1469,6 +1474,7 @@ pub(crate) fn check_references<'g>(
             None if require_resolved => Code::UnknownRule,
             _ => return,
         };
-        diagnostics.push(GrammarSourceDiagnostic::new(rule.source_span, code).with_reference(name));
+        let span = rule.fragment_span(name).unwrap_or(rule.source_span);
+        diagnostics.push(GrammarSourceDiagnostic::new(span, code).with_reference(name));
     });
 }
