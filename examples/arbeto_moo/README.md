@@ -171,6 +171,44 @@ to retain a node. Compare the [base](lambdamoo/highlight.arbeto),
 [maps](maps/highlight.arbeto), [mooR](moor/highlight.arbeto) and
 [ToastStunt](toaststunt/highlight.arbeto) scopes.
 
+## Format a verb
+
+```sh
+printf 'return foo(a,b)+c;\n' | cargo run -q -p arbeto_moo -- --format --width 16 -
+```
+
+```text
+return foo(
+    a,
+    b
+) + c;
+```
+
+The call fits on the first line by itself. The trailing ` + c;` makes
+breaking the argument list a better fit. Try width 21 for the flat version.
+The default width is 80 Unicode scalar values, counting a tab as one.
+
+The formatter uses the same [selectors](src/rules.rs) as highlighting.
+The [base file](lambdamoo/format.arbeto) chooses infix operators and
+delimited groups. The [maps file](maps/format.arbeto) adds map brackets
+and the arrow bound by `entry`. [ToastStunt](toaststunt/format.arbeto) adds
+bitwise and shift operators. Try `--toaststunt --format` with
+`return [a->b[^]^2,c->d<<1];`.
+
+[Language code](src/format.rs) offers flat and indented alternatives for
+calls and collections. The [layout engine](src/layout.rs) considers the
+whole verb. It minimizes excess columns, then line breaks, then the ending
+column. Width is a preference. Long literals and existing statement breaks
+are preserved. A comment between arguments keeps that group verbatim.
+
+The command accepts syntactically valid verbs. It checks any changed output
+by parsing again, comparing syntax, spellings, comments, labels, bindings and
+branch origins while ignoring whitespace and relocated spans. It also checks
+that formatting again gives identical text. A failed check returns an error
+without printing a partial verb. Exhausting the layout search budget leaves
+the original verb intact. The [benchmark](../../benchmarks/arbeto_moo)
+compares whole-verb decisions with choosing each group locally.
+
 ## Dialect layers
 
 Select a verb dialect explicitly. Each example builds the same indexed AST.
