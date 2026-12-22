@@ -32,7 +32,8 @@ use crate::class::Class;
 use crate::error::{ExpectedFragment, ParseError};
 use crate::expr::RuleExpression;
 use crate::grammar::program::{
-    Application, Body, Call, CutTarget, Guard, Op, Program, Scope, Terminal, match_input,
+    Application, Body, Call, CutTarget, Guard, Op, Program, Scan, ScanMode, Scope, Terminal,
+    match_input,
 };
 use crate::grammar::{
     AlternativeId, DeclarationId, First, Grammar, ResolvedRule, RuleShape, TriviaMode, TriviaPolicy,
@@ -1639,13 +1640,6 @@ enum Return<'p, 'g> {
         rule: RuleFrame<'p, 'g>,
         is_super: bool,
     },
-    // A call-free scan has no memo slot, active-call guard or growth
-    // state. Its body can produce only the outer token.
-    Scan {
-        target: ResolvedRule<'p, 'g>,
-        start: usize,
-        outer_token: bool,
-    },
     Application,
     Argument(Scope),
 }
@@ -1688,34 +1682,6 @@ fn execute_body<'p, 'g, 's, O: Output<'g, 's>>(
                             continue 'run;
                         }
                     }
-                }
-                Return::Scan {
-                    target,
-                    start,
-                    outer_token,
-                } => {
-                    context.arena.in_token = outer_token;
-                    if let Some(reads) = &mut context.reads {
-                        reads.finish(target.id, result.as_ref().ok().map(|m| m.end), false);
-                    }
-                    result.map(|matched| {
-                        if !outer_token {
-                            let from = context.mark();
-                            if O::TREE {
-                                let node = context.arena.finish(
-                                    &target,
-                                    RuleShape::Token,
-                                    start,
-                                    from,
-                                    matched,
-                                );
-                                context.arena.push_child(node);
-                            } else {
-                                context.output.reduce_rule(&target, from, start, &matched);
-                            }
-                        }
-                        matched.end
-                    })
                 }
                 Return::Application => finish_application(context, result),
                 Return::Argument(scope) => active.receive_argument(context, result, scope),
@@ -1902,31 +1868,8 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                         && target.rule.shape == RuleShape::Token
                         && let Some((program, scan)) = scope.scan(index)
                     {
-                        context.metrics.rule_attempts += 1;
-                        if let Some(reads) = &mut context.reads {
-                            reads.begin(self.pos);
-                        }
-                        let start = context.rule_start(
-                            target.rule.trivia == TriviaMode::Raw,
-                            self.pos,
-                            prediction,
-                        );
-                        let outer_token = core::mem::replace(&mut context.arena.in_token, true);
-                        let env = Environment {
-                            owner: scope,
-                            program,
-                            bindings: None,
-                        };
-                        let child = Self::new(context, env, &scan.body, start, scan.raw);
-                        self.suspend(
-                            context,
-                            child,
-                            Return::Scan {
-                                target,
-                                start,
-                                outer_token,
-                            },
-                        );
+                        let next = context.scan_token(&target, program, scan, self.pos, prediction);
+                        self.resume(context, next)?;
                         continue;
                     }
                     let name = target.rule.name;
@@ -2025,14 +1968,7 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                         && let Some(class) =
                             program.run_class(self.pc, self.author, context.root_lookup)
                     {
-                        let next = self.pos
-                            + class.prefix_len(&context.scan_window(self.pos, 1)[self.pos..]);
-                        if !context.output.charge(self.pos, next - self.pos) {
-                            return Err(ParseFailure::rejected(self.pos));
-                        }
-                        if let Some(reads) = &mut context.reads {
-                            reads.through(next + 1);
-                        }
+                        let next = context.scan_class(self.pos, class)?;
                         if next != self.pos || matches!(on_failure, Guard::Optional(_)) {
                             self.pos = next;
                             self.pc += 2; // Skip the operand and Repeat.
@@ -2166,6 +2102,86 @@ fn unwind<'g, 's, O: Output<'g, 's>>(
     }
     context.rewind(from);
     Err(error)
+}
+
+impl<'p, 'g, 's, O: Output<'g, 's>> ParseContext<'_, 'p, 'g, 's, O> {
+    fn scan_class(&mut self, pos: usize, class: &Class) -> Result<usize, ParseFailure<'g>> {
+        let len = class.prefix_len(&self.scan_window(pos, 1)[pos..]);
+        if !self.output.charge(pos, len) {
+            return Err(ParseFailure::rejected(pos));
+        }
+        if let Some(reads) = &mut self.reads {
+            reads.through(pos + len + 1);
+        }
+        Ok(pos + len)
+    }
+
+    // Linked token parts cannot call another body or produce visible
+    // children. Keep the caller active throughout the entire scan.
+    fn scan_token(
+        &mut self,
+        target: &ResolvedRule<'p, 'g>,
+        program: &Program<'g>,
+        scan: &Scan,
+        pos: usize,
+        prediction: Option<usize>,
+    ) -> Result<usize, ParseFailure<'g>> {
+        self.metrics.rule_attempts += 1;
+        if let Some(reads) = &mut self.reads {
+            reads.begin(pos);
+        }
+        let start = self.rule_start(target.rule.trivia == TriviaMode::Raw, pos, prediction);
+        let outer = core::mem::replace(&mut self.arena.in_token, true);
+        let result = self.scan_parts(program, scan, start);
+        self.arena.in_token = outer;
+        if let Some(reads) = &mut self.reads {
+            reads.finish(target.id, result.as_ref().ok().copied(), false);
+        }
+        let end = result?;
+        if !outer {
+            let from = self.mark();
+            let matched = ExpressionMatch::at(end);
+            if O::TREE {
+                let node = self
+                    .arena
+                    .finish(target, RuleShape::Token, start, from, matched);
+                self.arena.push_child(node);
+            } else {
+                self.output.reduce_rule(target, from, start, &matched);
+            }
+        }
+        Ok(end)
+    }
+
+    fn scan_parts(
+        &mut self,
+        program: &Program<'g>,
+        scan: &Scan,
+        mut pos: usize,
+    ) -> Result<usize, ParseFailure<'g>> {
+        for part in program.parts(scan) {
+            if !self.output.charge(pos, 1) {
+                return Err(ParseFailure::rejected(pos));
+            }
+            let (terminal, class) = program.terminal(part.terminal);
+            if let ScanMode::Run { required } = part.mode {
+                let end = self.scan_class(pos, class.expect("class run"))?;
+                if required && pos == end {
+                    return Err(ParseFailure::rejected(pos));
+                }
+                pos = end;
+                continue;
+            }
+            match match_terminal(self, terminal, class, pos, scan.raw) {
+                Ok(matched) => pos = matched.end,
+                Err(error) if part.mode == ScanMode::Optional && !self.output.stopped() => {
+                    self.output.reject(error.position())
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(pos)
+    }
 }
 
 fn match_terminal<'g, 's, O: Output<'g, 's>>(

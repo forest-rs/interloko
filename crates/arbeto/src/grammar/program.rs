@@ -14,6 +14,7 @@ pub(crate) struct Program<'g> {
     // Call-free bodies linked against this entry grammar, including
     // inherited tokens whose helper definitions may have changed.
     scans: Vec<Option<Scan>>,
+    parts: Vec<ScanPart>,
     applications: Vec<Application>,
     parameters: Vec<(usize, Scope)>,
     code: Vec<Op<'g>>,
@@ -22,8 +23,21 @@ pub(crate) struct Program<'g> {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Scan {
-    pub body: Body,
+    parts: Range<usize>,
     pub raw: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ScanPart {
+    pub terminal: usize,
+    pub mode: ScanMode,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ScanMode {
+    One,
+    Optional,
+    Run { required: bool },
 }
 
 /// Contiguous instruction range in the owning program.
@@ -228,12 +242,13 @@ impl<'g> Program<'g> {
                     &mut parts,
                     &mut remaining,
                 ) {
-                let start = program.code.len();
-                for part in &parts {
-                    program.lower(grammar, part, &mut pool, Scope::RULE);
+                let start = program.parts.len();
+                for &(terminal, mode) in &parts {
+                    let terminal = program.intern(&mut pool, terminal);
+                    program.parts.push(ScanPart { terminal, mode });
                 }
                 Some(Scan {
-                    body: start..program.code.len(),
+                    parts: start..program.parts.len(),
                     raw,
                 })
             } else {
@@ -250,6 +265,10 @@ impl<'g> Program<'g> {
 
     pub(super) fn definition(&self, index: usize) -> &Definition<'g> {
         &self.definitions[index]
+    }
+
+    pub(crate) fn parts(&self, scan: &Scan) -> &[ScanPart] {
+        &self.parts[scan.parts.clone()]
     }
 
     pub(crate) fn application(&self, index: usize) -> &Application {
@@ -487,15 +506,19 @@ impl<'g> Program<'g> {
     }
 
     fn emit_terminal(&mut self, pool: &mut Pool<'_, 'g>, terminal: Terminal<'g>) {
-        let index = pool.terminals.entry(terminal).or_insert_with(|| {
+        let index = self.intern(pool, terminal);
+        self.code.push(Op::Match(index));
+    }
+
+    fn intern(&mut self, pool: &mut Pool<'_, 'g>, terminal: Terminal<'g>) -> usize {
+        *pool.terminals.entry(terminal).or_insert_with(|| {
             let compiled = match terminal {
                 Terminal::Class(class) => Some(Class::new(class)),
                 _ => None,
             };
             self.terminals.push((terminal, compiled));
             self.terminals.len() - 1
-        });
-        self.code.push(Op::Match(*index));
+        })
     }
 }
 
@@ -508,7 +531,7 @@ fn scan_parts<'a, 'g>(
     entry: &'a Grammar<'g>,
     owner: Option<&'a Grammar<'g>>,
     expr: &'a RuleExpression<'g>,
-    parts: &mut Vec<&'a RuleExpression<'g>>,
+    parts: &mut Vec<(Terminal<'g>, ScanMode)>,
     remaining: &mut usize,
 ) -> bool {
     use RuleExpression::*;
@@ -542,16 +565,25 @@ fn scan_parts<'a, 'g>(
                     remaining,
                 );
         }
-        Literal(_) | AsciiCaselessLiteral(_) | CharacterClass(_) => {}
-        Optional(inner)
-            if matches!(
-                **inner,
-                Literal(_) | AsciiCaselessLiteral(_) | CharacterClass(_)
-            ) => {}
-        ZeroOrMore(inner) | OneOrMore(inner) if matches!(**inner, CharacterClass(_)) => {}
-        _ => return false,
+        _ => {}
     }
-    parts.push(expr);
+    let (operand, mode) = match expr {
+        Optional(inner) => (&**inner, ScanMode::Optional),
+        ZeroOrMore(inner) | OneOrMore(inner) if matches!(**inner, CharacterClass(_)) => (
+            &**inner,
+            ScanMode::Run {
+                required: matches!(expr, OneOrMore(_)),
+            },
+        ),
+        _ => (expr, ScanMode::One),
+    };
+    let terminal = match operand {
+        Literal(text) => Terminal::Literal(text),
+        AsciiCaselessLiteral(text) => Terminal::Caseless(text),
+        CharacterClass(text) => Terminal::Class(text),
+        _ => return false,
+    };
+    parts.push((terminal, mode));
     true
 }
 
@@ -1047,6 +1079,44 @@ mod tests {
             let parsed_tree = g.parser().parse(name, "a", 0).unwrap();
             let node = parsed_tree.matched().unwrap();
             assert_eq!(node.element().alternative_name, Some("outer"), "{name}");
+        }
+    }
+
+    #[test]
+    fn linked_token_parts_match_the_general_interpreter() {
+        let fast = Grammar::compile(
+            "rule root = value:item `;`
+             rule item raw token = i`x`? [0-9]+ [λ-ω]* `!`?",
+        )
+        .unwrap();
+        assert!(fast.scan(fast.rule_id("item").unwrap()).is_some());
+        let mut general = fast.clone();
+        general.program.scans.fill(None);
+        for text in [
+            "X42λπ!;",
+            "1;",
+            "x2;",
+            "3λ; // ok",
+            "X;",
+            "x1λ?",
+            "x1λ",
+            "2💥;",
+        ] {
+            let a = fast.parser().inspect("root", text, 17);
+            let b = general.parser().inspect("root", text, 17);
+            assert_eq!(a.root(), b.root(), "{text}");
+            assert_eq!(a.errors, b.errors, "{text}");
+            let collect = |g: &Grammar<'_>| {
+                let mut spans = Vec::new();
+                let result = g.parser().reduce(
+                    "root",
+                    text,
+                    17,
+                    &mut crate::CollectInto::new(&mut spans, |m| Some(m.span)),
+                );
+                (result.map(|_| ()), spans)
+            };
+            assert_eq!(collect(&fast), collect(&general), "{text}");
         }
     }
 

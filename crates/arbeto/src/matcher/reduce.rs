@@ -464,6 +464,35 @@ mod tests {
     }
 
     #[test]
+    fn an_optional_token_part_cannot_swallow_budget_exhaustion() {
+        let grammar = Grammar::compile(
+            "
+            rule root = word
+            rule word raw token = [a] `long-suffix`?
+        ",
+        )
+        .unwrap();
+        let mut parser = grammar.parser();
+        let text = "along-suffix";
+        let work = parser.reduce("root", text, 0, &mut ()).unwrap();
+        for budget in 0..work {
+            parser.set_reduction_limit(Some(budget));
+            let mut log = Log {
+                reject: Some("word"),
+                ..Log::default()
+            };
+            assert!(
+                matches!(
+                    parser.reduce("root", text, 0, &mut log),
+                    Err(ReduceError::WorkLimit { .. })
+                ),
+                "budget {budget}"
+            );
+            assert!(log.items.is_empty());
+        }
+    }
+
+    #[test]
     fn only_the_winning_path_survives() {
         let g = Grammar::compile(
             "rule root = pair `!` | &pair pair `?` #chosen
