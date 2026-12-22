@@ -104,7 +104,6 @@ impl<'g, 's, O: Output<'g, 's>> ParseContext<'_, '_, 'g, 's, O> {
         for call in self.calls.iter() {
             let (target, start) = match &call.on_return {
                 Return::Rule { rule, .. } => (&rule.target, rule.start),
-                Return::Scan { target, start, .. } => (target, *start),
                 Return::Application => {
                     let frame = applications.next().expect("active application");
                     (&frame.resolved, frame.start)
