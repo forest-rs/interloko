@@ -5,7 +5,7 @@ use arbeto::{Grammar, Span, SyntaxKind, SyntaxNode};
 
 use crate::invalid_verb;
 use arbeto::Selectors;
-use arbeto_example_tools::{
+use arbeto::format::{
     layout::{Doc, Docs},
     whitespace,
 };
@@ -35,9 +35,10 @@ pub(super) fn format(
     let parsed = parser
         .parse("verb", source, 0)
         .map_err(|e| invalid_verb(grammar, source, e.span.start))?;
-    arbeto_example_tools::format_checked(&mut parser, "verb", &parsed, width, |root| {
+    arbeto::format::render(&mut parser, "verb", &parsed, width, |root| {
         document(rules, root)
     })
+    .map_err(|e| e.to_string())
 }
 
 // A flat parent needs the flat spelling of each nested call. A broken
@@ -226,7 +227,7 @@ mod tests {
         let mut parser = grammar.parser();
         let membership = parser.parse("verb", "return x in y;", 0).unwrap();
         let identifier = parser.parse("verb", "return xiny;", 0).unwrap();
-        assert!(!arbeto_example_tools::same_syntax(&membership, &identifier));
+        assert!(!arbeto::format::same_syntax(&membership, &identifier));
         assert_eq!(rendered(None, "return x  in\ty;", 80), "return x in y;");
     }
 
@@ -303,7 +304,7 @@ mod tests {
         let rules = rules(&grammar).unwrap();
         let source = format!(
             "return f(a,b)+\"{}\";",
-            "x".repeat(arbeto_example_tools::layout::DEFAULT_BUDGET)
+            "x".repeat(arbeto::format::layout::DEFAULT_BUDGET)
         );
         let parse = grammar.parser().parse("verb", &source, 0).unwrap();
         let (docs, root) = document(&rules, parse.root());

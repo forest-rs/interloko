@@ -1,13 +1,13 @@
 //! Resolve the layouts offered by a language. Only the caller knows which
 //! alternatives are legal or whether a comment forces a break.
 
-use std::collections::HashMap;
-use std::ops::Range;
+use alloc::{collections::BTreeMap, string::String, vec, vec::Vec};
+use core::ops::Range;
 
 /// Default work limit per formatted item.
 pub const DEFAULT_BUDGET: usize = 250_000;
 
-/// Handle to a layout in its originating [`Docs`] arena.
+/// Handle to a layout. Use only with the [`Docs`] that created it.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Doc(usize);
 
@@ -20,10 +20,16 @@ enum Node<'s> {
     Concat(Doc, Range<usize>),
 }
 
-/// Children always precede parents. Flat and broken layouts can share them.
+struct Entry<'s> {
+    node: Node<'s>,
+    references: u8,
+}
+
+/// Arena of alternative layouts for one formatting operation.
+/// Build a document from its leaves up. Multiple layouts may share children.
 #[derive(Default)]
 pub struct Docs<'s> {
-    nodes: Vec<Node<'s>>,
+    nodes: Vec<Entry<'s>>,
     children: Vec<Doc>,
 }
 
@@ -52,8 +58,16 @@ pub struct Report {
 impl<'s> Docs<'s> {
     fn push(&mut self, node: Node<'s>) -> Doc {
         let id = Doc(self.nodes.len());
-        self.nodes.push(node);
+        self.nodes.push(Entry {
+            node,
+            references: 0,
+        });
         id
+    }
+
+    fn refer(&mut self, doc: Doc) {
+        let entry = &mut self.nodes[doc.0];
+        entry.references = entry.references.saturating_add(1);
     }
 
     /// Insert text verbatim, preserving internal whitespace.
@@ -69,6 +83,7 @@ impl<'s> Docs<'s> {
     /// Indent line breaks introduced inside this body. Verbatim text keeps
     /// its own whitespace, including any internal newlines.
     pub fn nest(&mut self, spaces: usize, body: Doc) -> Doc {
+        self.refer(body);
         self.push(Node::Nest(spaces, body))
     }
 
@@ -83,28 +98,38 @@ impl<'s> Docs<'s> {
         if self.children.len() == start {
             return first;
         }
+        self.refer(first);
+        for i in start..self.children.len() {
+            self.refer(self.children[i]);
+        }
         self.push(Node::Concat(first, start..self.children.len()))
     }
 
     /// Offer two legal spellings, preferring the first in a tie.
     pub fn choice(&mut self, preferred: Doc, other: Doc) -> Doc {
+        self.refer(preferred);
+        self.refer(other);
         self.push(Node::Choice(preferred, other))
     }
 
-    /// Resolve the full item with the default budget, returning `None` on exhaustion.
+    /// Choose a layout within [`DEFAULT_BUDGET`] work units.
+    /// Width counts Unicode scalar values. A layout can overflow if
+    /// breaking the line would cost more overflow elsewhere.
+    /// Returns `None` on budget exhaustion or excessive nesting.
     pub fn render(&self, root: Doc, width: usize) -> Option<String> {
         self.resolve(root, width, Strategy::Optimal, DEFAULT_BUDGET)
             .text
     }
 
-    /// Choose a layout under an explicit work limit and report the search cost.
+    /// Resolve the whole document with an explicit search strategy and work budget.
+    /// An incomplete search produces a report with no text.
     pub fn resolve(&self, root: Doc, width: usize, strategy: Strategy, budget: usize) -> Report {
         let mut search = Search {
             docs: self,
             width,
             strategy,
             budget,
-            memo: HashMap::new(),
+            memo: BTreeMap::new(),
             results: Vec::new(),
             pending: Vec::new(),
             plans: Vec::new(),
@@ -136,7 +161,7 @@ struct Search<'a, 's> {
     width: usize,
     strategy: Strategy,
     budget: usize,
-    memo: HashMap<(Doc, usize, usize), Range<usize>>,
+    memo: BTreeMap<(usize, usize, usize), Range<usize>>,
     results: Vec<Candidate>,
     // Each unfinished combination owns a suffix until its candidates are pruned.
     pending: Vec<Candidate>,
@@ -186,9 +211,11 @@ impl<'s> Search<'_, 's> {
 
     fn solve(&mut self, doc: Doc, col: usize, indent: usize, depth: usize) -> Option<Range<usize>> {
         self.spend(1)?;
-        let key = (doc, col, indent);
-        // A short leaf costs less to measure again than to index in the cache.
-        let cache = !matches!(self.docs.nodes[doc.0], Node::Line | Node::Text(_));
+        let key = (doc.0, col, indent);
+        // Cache shared layouts, leaving single-use sequences and cheap
+        // leaves out of the search table.
+        let cache = self.docs.nodes[doc.0].references > 1
+            && !matches!(self.docs.nodes[doc.0].node, Node::Line | Node::Text(_));
         if cache && let Some(range) = self.memo.get(&key) {
             self.report.hits += 1;
             return Some(range.clone());
@@ -198,7 +225,7 @@ impl<'s> Search<'_, 's> {
             return None;
         }
         let docs = self.docs;
-        let result = match docs.nodes[doc.0].clone() {
+        let result = match docs.nodes[doc.0].node.clone() {
             Node::Text(text) => {
                 self.spend(text.len())?;
                 let mut c = Candidate {
@@ -207,7 +234,7 @@ impl<'s> Search<'_, 's> {
                     column: col,
                     plan: self.plan(Plan::Text(text)),
                 };
-                // Use Unicode scalar columns for this experiment. Keep byte
+                // Count Unicode scalar columns. Keep byte
                 // offsets and the original spelling independent of width.
                 for ch in text.chars() {
                     match ch {
@@ -290,7 +317,7 @@ impl<'s> Search<'_, 's> {
                 Plan::Line(indent) => {
                     self.spend(indent)?;
                     output.push('\n');
-                    output.extend(std::iter::repeat_n(' ', indent));
+                    output.extend(core::iter::repeat_n(' ', indent));
                 }
                 Plan::Pair(a, b) => pending.extend([b, a]),
             }
@@ -302,6 +329,7 @@ impl<'s> Search<'_, 's> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::borrow::ToOwned;
 
     #[test]
     fn a_suffix_can_change_the_best_call_layout() {
@@ -384,7 +412,7 @@ mod tests {
     fn bound_depth_and_output_even_for_shared_documents() {
         let mut docs = Docs::default();
         let x = docs.text("x");
-        let wide = docs.concat(std::iter::repeat_n(x, 10_000));
+        let wide = docs.concat(core::iter::repeat_n(x, 10_000));
         assert_eq!(docs.render(wide, 20).unwrap().len(), 10_000);
         let mut deep = x;
         for _ in 0..10_000 {

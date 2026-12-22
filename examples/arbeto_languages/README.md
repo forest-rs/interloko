@@ -1,6 +1,6 @@
 # Arbeto language examples
 
-Both hosts use Arbeto and the [shared example tools](../arbeto_tools).
+Both hosts use Arbeto’s [highlighting](../../crates/arbeto/src/highlight.rs) and [checked formatting](../../crates/arbeto/src/format.rs).
 Each parses the entire input before
 interpreting the selected actions. Run a bundled sample from the workspace
 root, append a file name, or pass `-` for standard input.
@@ -116,7 +116,7 @@ in place. The test checks selectors against the headers, checks borrowed
 and owned spans against the original files, and compares the AST's
 messages and arguments with the matched actions. It checks all 6,275 highlighted
 selector parts against the AST in file coordinates. It also formats at widths
-40 and 80. The test applies all [whitespace edits](../arbeto_tools/src/edits.rs)
+40 and 80. The test applies all [whitespace edits](../../crates/arbeto/src/format/edits.rs)
 for each class file together, then reparses it and compares selectors,
 argument counts and the mapped byte range of each selector part.
 It does not run Pharo.
@@ -194,7 +194,7 @@ measurement. Directives and gaps between statements stay intact.
 Add `--edits` to print original byte ranges and escaped replacements in
 source order. For example, `13..13 " "` inserts a space before `<p>`.
 Apply edits in reverse order to mutate a buffer in place. The
-[edit API](../arbeto_tools/src/edits.rs) can also map a cursor through
+[edit API](../../crates/arbeto/src/format/edits.rs) can also map a cursor through
 the changes. At an insertion, `Before` keeps it with the preceding token
 and `After` keeps it with the following token.
 

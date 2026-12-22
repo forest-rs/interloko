@@ -2,11 +2,11 @@
 //! The method header, existing line breaks, comments and literals stay intact.
 
 use arbeto::Selectors;
-use arbeto::{Grammar, Span, SyntaxKind, SyntaxNode};
-use arbeto_example_tools::{
+use arbeto::format::{
     layout::{Doc, Docs},
     whitespace,
 };
+use arbeto::{Grammar, Span, SyntaxKind, SyntaxNode};
 
 pub(super) fn rules(grammar: &Grammar<'_>) -> Result<Selectors<'static>, String> {
     Selectors::compile(

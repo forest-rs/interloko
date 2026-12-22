@@ -25,18 +25,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "arbeto_example_tools"
-version = "0.1.0"
-dependencies = [
- "arbeto",
-]
-
-[[package]]
 name = "arbeto_languages"
 version = "0.1.0"
 dependencies = [
  "arbeto",
- "arbeto_example_tools",
 ]
 
 [[package]]
@@ -44,7 +36,6 @@ name = "arbeto_moo"
 version = "0.1.0"
 dependencies = [
  "arbeto",
- "arbeto_example_tools",
 ]
 
 [[package]]

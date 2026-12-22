@@ -8,8 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-arbeto.workspace = true
-arbeto_example_tools = { path = "../arbeto_tools" }
+arbeto = { workspace = true, features = ["format"] }
 
 [lints]
 workspace = true

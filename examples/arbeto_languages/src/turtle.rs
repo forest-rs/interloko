@@ -21,7 +21,7 @@ pub fn format_edits(
     source: &str,
     width: usize,
     range: Option<Span>,
-) -> Result<arbeto_example_tools::FormatEdits<'_>, String> {
+) -> Result<arbeto::format::FormatEdits<'_>, String> {
     let grammar = grammar();
     let tree = if range.is_some() {
         recover(source)
@@ -392,7 +392,7 @@ fn damaged_triple_does_not_end_at_a_dot_inside_a_literal() {
 
 #[test]
 fn editing_one_framed_statement_relocates_the_next_highlights() {
-    use arbeto_example_tools::FormatEdits;
+    use arbeto::format::FormatEdits;
     let grammar = grammar();
     let colors = highlight_rules(&grammar).unwrap();
     let layouts = format::rules(&grammar).unwrap();

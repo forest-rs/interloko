@@ -83,6 +83,14 @@ of the same identifier rule. [`highlight::visit`] streams spans from
 a successful parse. [`highlight::visit_tree`] also works on recovered
 syntax and subtrees. Both report byte offsets in the original file.
 
+### Formatting
+
+Enable the `format` feature to build layouts with line breaks, indentation
+and alternatives. `arbeto::format::render` checks that changes preserve
+syntax and a second pass leaves the result unchanged. Use
+`arbeto::format::FormatEdits` for range edits and cursor mapping.
+Formatting works with `no_std` and `alloc`.
+
 ### Parsing multiple regions
 
 When the host already knows the boundaries of independent records, use
