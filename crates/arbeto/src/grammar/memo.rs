@@ -50,6 +50,18 @@ impl Grammar<'_> {
         self.slots[id.0].defer_memo.then_some(id.0)
     }
 
+    // Reuse the same prefix proof for generated calls, independently
+    // of whether caching the result would be profitable.
+    #[cfg(feature = "codegen")]
+    pub(crate) fn cycle_free_prefixes(&self) -> impl Iterator<Item = super::DeclarationId> + '_ {
+        let mut candidates = vec![Candidate::default(); self.slots.len()];
+        (0..self.slots.len()).filter_map(move |index| {
+            let id = RuleId(index);
+            self.prefix(id, &mut candidates, 0)?;
+            Some(self.resolve_call(id)?.id)
+        })
+    }
+
     // Some(true) guarantees progress, Some(false) allows empty success.
     // None means the prefix might re-enter a rule before consuming input.
     fn prefix(&self, id: RuleId, candidates: &mut [Candidate], depth: usize) -> Option<bool> {
@@ -154,6 +166,12 @@ mod tests {
         let layered = Grammar::compose(base, [extension]).unwrap();
         assert!(!deferred(&layered, "inner"));
         assert!(!deferred(&layered, "outer"));
+        #[cfg(feature = "codegen")]
+        for name in ["outer", "inner"] {
+            let id = g.resolve_rule(name).unwrap().id;
+            assert!(g.cycle_free_prefixes().any(|rule| rule == id));
+            assert!(!layered.cycle_free_prefixes().any(|rule| rule == id));
+        }
         assert!(layered.parser().parse("outer", "x", 0).is_ok());
     }
 

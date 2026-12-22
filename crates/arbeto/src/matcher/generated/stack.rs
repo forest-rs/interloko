@@ -46,7 +46,7 @@ impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
         stack.retries.clear();
         stack.origin = None;
         stack.label = None;
-        let mut pc = stack.call(self, entry, DONE, emit)?;
+        let mut pc = stack.call::<_, false>(self, entry, DONE, emit)?;
         while pc != DONE {
             pc = match step(self, stack, pc) {
                 Ok(next) => next,
@@ -59,7 +59,7 @@ impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
 }
 
 impl Stack {
-    pub fn call<'s, R: Reducer<'static, 's>>(
+    pub fn call<'s, R: Reducer<'static, 's>, const CHECK: bool>(
         &mut self,
         s: &mut State<'_, 's, R>,
         entry: usize,
@@ -69,14 +69,16 @@ impl Stack {
         s.charge(1)?;
         // Active starts are monotone. Only a suffix can have entered at
         // this position. An unproductive cycle must not grow the stack.
-        for caller in self.calls.iter().rev() {
-            if caller.start.pos != s.pos {
-                break;
-            }
-            if caller.entry == entry {
-                return Err(ReduceError::Cycle {
-                    offset: s.offset + s.pos,
-                });
+        if CHECK {
+            for caller in self.calls.iter().rev() {
+                if caller.start.pos != s.pos {
+                    break;
+                }
+                if caller.entry == entry {
+                    return Err(ReduceError::Cycle {
+                        offset: s.offset + s.pos,
+                    });
+                }
             }
         }
         self.calls.push(Call {

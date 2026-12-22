@@ -69,7 +69,8 @@ fn emit_rule(code: &mut Body, rules: &Rules<'_, '_>, rule: &Rule<'_, '_>, base: 
                 let child = &rules[&rule.calls[&(pc - 1)].id];
                 let emit = rule.visible();
                 code.line(format_args!(
-                    "stack.call(s, {}, {}, {emit})",
+                    "stack.call::<_, {}>(s, {}, {}, {emit})",
+                    child.check_cycle,
                     child.entry.unwrap(),
                     addr(pc)
                 ));

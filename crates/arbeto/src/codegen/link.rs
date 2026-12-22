@@ -14,6 +14,7 @@ pub(super) struct Site {
 pub(super) struct Rule<'a, 'g> {
     pub target: ResolvedRule<'a, 'g>,
     pub skip: bool,
+    pub check_cycle: bool,
     pub calls: BTreeMap<usize, Site>,
     // Generated block number for the start of a resumable rule.
     pub entry: Option<usize>,
@@ -90,6 +91,7 @@ pub(super) fn link<'a, 'g>(
             Rule {
                 target,
                 skip,
+                check_cycle: true,
                 calls,
                 entry: None,
             },
@@ -110,6 +112,13 @@ pub(super) fn link<'a, 'g>(
                 if *count == 0 {
                     ready.push(caller);
                 }
+            }
+        }
+    }
+    if !remaining.is_empty() {
+        for id in grammar.cycle_free_prefixes() {
+            if let Some(rule) = rules.get_mut(&id) {
+                rule.check_cycle = false;
             }
         }
     }
