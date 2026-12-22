@@ -169,3 +169,21 @@ The `CollectInto` adapter truncates provisional output on backtracking. The even
 visitor receives the winning syntax after recognition. Both measurements
 include the returned vector's growth. The allocation rows report cumulative
 requests, including growth of parser scratch space.
+
+## Resolving layouts
+
+```sh
+LAMBDACORE_DB="$db/core.db" benchmarks/arbeto_moo/run.sh layouts
+```
+
+Build layout documents from already parsed verbs. Then resolve the same
+documents at widths 40 and 80. Local commits to each choice before seeing
+what follows. Optimal keeps alternatives that leave more room for later
+text. Both count overflow in Unicode scalar columns. A fallback preserves
+the input verb and makes no optimality claim.
+
+The driver measures construction and resolution separately. It reports
+allocation events and bytes, work charged to the search budget, cache hits,
+the largest number of candidates retained for a subproblem, fallbacks and
+total columns beyond the target width. Reparse and idempotence checks run
+outside the timing loop.
