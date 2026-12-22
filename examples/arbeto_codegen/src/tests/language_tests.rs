@@ -1,4 +1,6 @@
 //! Compare complete postorder output, including spans around custom trivia.
+extern crate alloc;
+
 use super::{Trace, compare};
 use crate::languages;
 use arbeto::ReduceError;
@@ -56,4 +58,68 @@ fn a_budget_exhausted_inside_trivia_rolls_back_the_record() {
     }
     parser.reduce_with_limit(text, 0, &mut out, work).unwrap();
     assert!(out.0.iter().all(|(item, _)| item.rule != "trivia"));
+}
+
+#[test]
+fn generated_syntax_resolves_smalltalk_actions_and_bindings() {
+    let source = include_str!("../../../arbeto_languages/select.st");
+    let grammar = languages::smalltalk();
+    let parsed = smalltalk::parse(source, 20).unwrap();
+    let expected = grammar.parser().parse("method", source, 20).unwrap();
+    assert_eq!(parsed.root(), expected.root());
+    let header = parsed.root().find_rule("keyword-pattern").unwrap();
+    let action = header.action(&grammar).unwrap();
+    let parts = header
+        .captures(action, "selector")
+        .unwrap()
+        .map(|n| n.text())
+        .collect::<alloc::vec::Vec<_>>();
+    assert_eq!(parts, ["select:", "thenCollect:"]);
+}
+
+#[test]
+fn generated_syntax_omits_speculative_inline_and_collapsed_nodes() {
+    let grammar = languages::moo();
+    let mut parser = moo::Parser::default();
+    let mut interpreter = grammar.parser();
+    for source in [
+        include_str!("../../../arbeto_moo/sample.moo"),
+        "/*λ*/ return /*x*/ ((1 + 2) * 3); /**/",
+        "if (a) return #1; else return b:call(2); endif",
+        "returning = 1; return returning;",
+        "/* empty */",
+        "",
+    ] {
+        let offset = usize::MAX - source.len();
+        let tree = parser.parse(source, offset).unwrap();
+        let expected = interpreter.parse("verb", source, offset).unwrap();
+        assert_eq!(tree.root(), expected.root());
+        let text: alloc::string::String = tree.root().leaves().map(|n| n.text()).collect();
+        assert_eq!(text, source);
+    }
+}
+
+#[test]
+fn generated_tree_survives_parser_reuse_and_failures() {
+    let mut parser = moo::Parser::default();
+    let retained = parser.parse("return #42;", 10).unwrap();
+    assert!(matches!(
+        parser.parse("return +;", 0),
+        Err(ReduceError::NoMatch { .. })
+    ));
+    assert!(matches!(
+        parser.parse(";", usize::MAX),
+        Err(ReduceError::OffsetOverflow)
+    ));
+    let source = "return /* multi-byte λ */ 3;";
+    let work = parser.reduce(source, 0, &mut ()).unwrap();
+    for limit in 0..work {
+        assert!(matches!(
+            parser.parse_with_limit(source, 0, limit),
+            Err(ReduceError::WorkLimit { .. })
+        ));
+    }
+    let next = parser.parse_with_limit(source, 0, work).unwrap();
+    assert_eq!(next.root().find_rule("number").unwrap().text(), "3");
+    assert_eq!(retained.root().find_rule("object").unwrap().text(), "#42");
 }

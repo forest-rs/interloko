@@ -17,7 +17,7 @@ arbeto = { version = "0.1", features = ["generated"] }
 
 **build.rs** compiles the grammar and chooses one entry rule. A build
 error identifies the first unsupported construct reachable from that rule.
-See [`reduce`] for supported grammar features.
+See [`parser`] for supported grammar features.
 
 ```rust,no_run
 use arbeto::{Grammar, codegen};
@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rule number token = [0-9]+
     ")?;
     let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    fs::write(dir.join("vector.rs"), codegen::reduce(&grammar, "vector")?)?;
+    fs::write(dir.join("vector.rs"), codegen::parser(&grammar, "vector")?)?;
     Ok(())
 }
 ```
@@ -46,6 +46,9 @@ mod vector {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let parsed = vector::parse("1 23 4", 20)?;
+    assert_eq!(parsed.root().find_rule("number").unwrap().text(), "1");
+
     let mut numbers = Vec::new();
     let mut out = CollectInto::new(&mut numbers, |item| {
         (item.rule == "number").then_some((item.text, item.span))
@@ -58,16 +61,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Choose a generated entry point
 
+- Use `vector::parse(source, offset)` for a lossless [`Parse`](crate::Parse).
+  The tree works with the same cursors, bindings and highlighting as
+  [`Parser::parse`](crate::Parser::parse). Keep the original grammar
+  composition to resolve actions or compile selectors. A generated parser
+  returns a [`ReduceError`](crate::ReduceError) on failure. Use the
+  interpreter for recovery, detailed diagnostics and incremental edits.
 - Use `vector::reduce(source, offset, &mut ())` to check a complete input.
   Supply a [`Reducer`](crate::Reducer) to build values instead.
 - Use `vector::reduce_prefix(&mut rest, offset, &mut out)` to consume
   one nonempty match. Advance the offset by the change in `rest.len()`.
   A failed match leaves both the slice and the output unchanged.
 - For repeated inputs, keep a `vector::Parser::default()` and call
-  the same methods on it to reuse stack capacity.
-- For a work budget, use `reduce_with_limit` or `reduce_prefix_with_limit`.
-  Success returns the work spent. A [`ReduceError`](crate::ReduceError)
-  distinguishes a mismatch from a work limit or cancellation.
+  the same methods on it to reuse stack and syntax scratch space.
+- For a work budget, use `parse_with_limit`, `reduce_with_limit` or
+  `reduce_prefix_with_limit`. Successful reductions return the work spent.
+  [`ReduceError`](crate::ReduceError) distinguishes a mismatch from a work
+  limit or cancellation.
 
 Generate a separate module for each entry point. Keep the grammar source
 available to [`Parser::explain`](crate::Parser::explain) if you want

@@ -2,7 +2,7 @@
 //! Only jumps, calls and retry targets need a resume point. Straight-line
 //! code and calls to bounded leaves execute directly in the generated block.
 
-use super::{Mark, ReduceError, Reducer, State, Step};
+use super::{Mark, Origin, Output, ReduceError, State, Step};
 use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
@@ -28,11 +28,11 @@ pub struct Stack {
     retries: Vec<Retry>,
     // The compiler only forwards labels through the final, infallible
     // suffix of a rule. No child call can intervene before finish.
-    origin: Option<(usize, usize)>,
+    origin: Option<Origin>,
     label: Option<&'static str>,
 }
 
-impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
+impl<'s, R: Output<'s>> State<'_, 's, R> {
     pub fn drive(
         &mut self,
         stack: &mut Stack,
@@ -59,7 +59,7 @@ impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
 }
 
 impl Stack {
-    pub fn call<'s, R: Reducer<'static, 's>, const CHECK: bool>(
+    pub fn call<'s, R: Output<'s>, const CHECK: bool>(
         &mut self,
         s: &mut State<'_, 's, R>,
         entry: usize,
@@ -84,7 +84,7 @@ impl Stack {
         self.calls.push(Call {
             entry,
             resume,
-            start: s.mark(),
+            start: s.open(emit),
             emit,
         });
         Ok(entry)
@@ -96,7 +96,7 @@ impl Stack {
     }
 
     #[inline]
-    pub fn origin(&mut self, origin: (usize, usize)) {
+    pub fn origin(&mut self, origin: Origin) {
         self.origin = Some(origin);
     }
 
@@ -106,17 +106,17 @@ impl Stack {
     }
 
     #[inline]
-    pub fn finish<'s, R: Reducer<'static, 's>>(
+    pub fn finish<'s, R: Output<'s>>(
         &mut self,
         s: &mut State<'_, 's, R>,
         name: &'static str,
-        default: (usize, usize),
+        default: Origin,
     ) -> Result<usize, ReduceError<R::Error>> {
         let frame = self.calls.pop().unwrap();
         let origin = self.origin.take().unwrap_or(default);
         let label = self.label.take();
         if frame.emit {
-            s.finish(frame.start, name, origin, label)?;
+            s.finish(frame.start, name, origin, label, false)?;
         }
         Ok(frame.resume)
     }
@@ -131,11 +131,16 @@ impl Stack {
     }
 
     #[inline]
+    pub fn bind<'s, R: Output<'s>>(&mut self, s: &mut State<'_, 's, R>, name: &'static str) {
+        s.bind(self.retries.pop().unwrap().mark, name);
+    }
+
+    #[inline]
     pub fn accept(&mut self) {
         self.retries.pop().unwrap();
     }
 
-    fn retry<'s, R: Reducer<'static, 's>>(&mut self, s: &mut State<'_, 's, R>) -> Option<usize> {
+    fn retry<'s, R: Output<'s>>(&mut self, s: &mut State<'_, 's, R>) -> Option<usize> {
         while let Some(retry) = self.retries.pop() {
             if let Some(target) = retry.target {
                 self.calls.truncate(retry.depth);
@@ -146,7 +151,7 @@ impl Stack {
         None
     }
 
-    pub fn test<'s, R: Reducer<'static, 's>>(
+    pub fn test<'s, R: Output<'s>>(
         &mut self,
         s: &mut State<'_, 's, R>,
         positive: bool,
@@ -155,7 +160,7 @@ impl Stack {
         if positive { Ok(()) } else { Err(s.miss()) }
     }
 
-    pub fn repeat<'s, R: Reducer<'static, 's>>(
+    pub fn repeat<'s, R: Output<'s>>(
         &mut self,
         s: &mut State<'_, 's, R>,
         operand: usize,

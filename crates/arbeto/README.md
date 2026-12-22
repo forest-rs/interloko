@@ -66,9 +66,9 @@ them.
   `AppendSession` for a growing buffer. Both report subtree reuse.
 
 For a fixed grammar, the optional `codegen` feature can generate
-Rust for one root rule in your build script. Recursive rules use an
-explicit stack. Enable
-`generated` on the target dependency and use the same reducer. See the
+Rust for one root rule in your build script. Enable `generated` on the
+target dependency. Use `parse` for a lossless tree or `reduce` with the
+same reducer you use in the interpreter. See the
 [build script and example](https://github.com/forest-rs/interloko/tree/main/examples/arbeto_codegen).
 
 ## Build language tools

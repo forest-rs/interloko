@@ -20,6 +20,9 @@ fn json_matches_the_interpreter_including_labels_spans_and_parent_marks() {
         r#"{"x":1,"x":2}"#,
     ] {
         json::reduce(text, 0, &mut ()).unwrap();
+        let tree = json::parse(text, 10).unwrap();
+        let expected = grammar.parser().parse("document", text, 10).unwrap();
+        assert_eq!(tree.root(), expected.root());
         for (i, ch) in text.char_indices() {
             compare(&grammar, "document", &text[..i], json::reduce);
             let mut changed = String::from(text);
@@ -100,6 +103,11 @@ fn depth_is_independent_of_the_rust_call_stack() {
             let depth = 10_000;
             let mut input = format!("{}true{}", "[".repeat(depth), "]".repeat(depth));
             json::reduce(&input, 0, &mut ()).unwrap();
+            let tree = json::parse(&input, 0).unwrap();
+            assert_eq!(
+                tree.root().walk().filter(|n| n.is_rule("array")).count(),
+                depth
+            );
             input.pop();
             assert!(matches!(
                 json::reduce(&input, 0, &mut ()),
