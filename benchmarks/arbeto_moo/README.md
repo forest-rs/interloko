@@ -35,6 +35,10 @@ growth and final destruction in the measurement. Each verb starts with
 empty memo tables. The runner checks equality of the fresh and reused Rowan
 trees before timing.
 
+The generated syntax and indexed AST rows reuse one generated parser per
+corpus pass. The driver compares every generated tree at a nonzero offset
+with the interpreter before timing. Both use the same AST builder.
+
 The syntax row builds Arbeto's flat lossless tree. Before timing, the runner
 checks every byte against the original source and relocates a cursor.
 The relocated tree must match a fresh parse at the target offset.
