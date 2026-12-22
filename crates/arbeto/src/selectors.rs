@@ -1,7 +1,7 @@
 //! Bind tool-specific roles to retained syntax once per grammar composition.
 //! Grammar and syntax stay read-only. The consumer defines the vocabulary.
 
-use alloc::{collections::BTreeMap, format, string::String};
+use alloc::{collections::BTreeMap, string::String};
 
 use crate::{AlternativeId, Grammar, RuleExpression, RuleShape, SyntaxElement};
 
@@ -9,23 +9,57 @@ use crate::{AlternativeId, Grammar, RuleExpression, RuleShape, SyntaxElement};
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct SelectorError {
-    /// Grammar layer that supplied the file.
+    /// Zero-based index in the supplied `files` slice.
+    pub file_index: usize,
+    /// Grammar layer that supplied the file, empty for a headerless grammar.
     pub layer: String,
     /// Tool name supplied to [`Selectors::compile`].
     pub tool: String,
     /// One-based line number in the selector file.
     pub line: usize,
     /// What failed on this line.
-    pub message: String,
+    pub kind: SelectorErrorKind,
+}
+
+/// Reason a selector could not be applied, with the offending text.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum SelectorErrorKind {
+    /// A line did not contain a selector and one `@role`.
+    InvalidLine(String),
+    /// The role was rejected by the tool.
+    UnknownRole(String),
+    /// A qualified selector named a grammar outside the active composition.
+    UnknownGrammar(String),
+    /// The target rule was absent from the selected grammar.
+    UnknownRule(String),
+    /// An inline target has no retained syntax to select.
+    InlineRule(String),
+    /// No alternative or binding matched the selector.
+    NoMatch(String),
+}
+
+impl core::fmt::Display for SelectorErrorKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidLine(line) => write!(f, "expected SELECTOR @role, got {line:?}"),
+            Self::UnknownRole(role) => write!(f, "unknown role @{role}"),
+            Self::UnknownGrammar(layer) => write!(f, "unknown grammar {layer:?}"),
+            Self::UnknownRule(name) => write!(f, "unknown rule {name:?}"),
+            Self::InlineRule(name) => write!(f, "{name} is inline, select retained syntax"),
+            Self::NoMatch(selector) => {
+                write!(f, "no matching alternative or binding for {selector:?}")
+            }
+        }
+    }
 }
 
 impl core::fmt::Display for SelectorError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
-            f,
-            "{}/{}.arbeto:{}: {}",
-            self.layer, self.tool, self.line, self.message
-        )
+        if !self.layer.is_empty() {
+            write!(f, "{}/", self.layer)?;
+        }
+        write!(f, "{}.arbeto:{}: {}", self.tool, self.line, self.kind)
     }
 }
 
@@ -36,6 +70,8 @@ impl core::error::Error for SelectorError {}
 /// Each selector line is `[grammar.]rule[#alternative][:binding] @role`.
 /// Blank lines and lines starting with `//` are ignored. A grammar prefix
 /// selects that ancestor's view of the rule, even under an override.
+/// Bindings refer to the selected branch's own expression. To target a
+/// parameterized helper, give it a label or bind its call in the caller.
 /// Compile once per grammar. Alternative IDs only have meaning in the
 /// composition that produced them. Rebuild the selectors when it changes.
 #[derive(Default)]
@@ -52,6 +88,17 @@ struct Roles<'r> {
 
 impl<'r> Selectors<'r> {
     /// Compile highlighting files whose scopes are dot-separated names.
+    /// See [`Self::compile`] for file ordering and layer names.
+    ///
+    /// ```
+    /// use arbeto::{Grammar, Selectors};
+    ///
+    /// let grammar = Grammar::compile("rule name token = [a-z]+")?;
+    /// let rules = Selectors::highlights(&grammar, &[("", "name @variable")])?;
+    /// let parsed = grammar.parser().parse("name", "oak", 0)?;
+    /// assert_eq!(rules.get(parsed.matched().unwrap().element()), Some("variable"));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn highlights(
         grammar: &Grammar<'_>,
         files: &[(&str, &'r str)],
@@ -64,11 +111,13 @@ impl<'r> Selectors<'r> {
     }
 
     /// Each pair names a grammar layer and supplies its selector file.
-    /// Layers outside the active composition are ignored. The tool name
+    /// Use `""` for a headerless grammar. Layers outside the active
+    /// composition are ignored. The tool name
     /// identifies the file in errors. The predicate validates each role.
     ///
-    /// Apply files in grammar inheritance order. Later assignments replace only the addressed
-    /// branch or binding. Discard the whole table if any selector is stale.
+    /// Files apply in grammar inheritance order, then in input order within
+    /// each layer. Later assignments replace only the addressed branch or
+    /// binding. A stale selector in any active file fails compilation.
     pub fn compile(
         grammar: &Grammar<'_>,
         tool: &str,
@@ -76,23 +125,27 @@ impl<'r> Selectors<'r> {
         accepts: impl Fn(&str) -> bool,
     ) -> Result<Self, SelectorError> {
         let mut rules = Self::default();
-        for name in grammar.inheritance_chain().iter().filter_map(|g| g.name()) {
-            let Some(&(_, source)) = files.iter().find(|(layer, _)| *layer == name) else {
-                continue;
-            };
-            for (i, line) in source.lines().enumerate() {
-                let line = line.trim();
-                if line.is_empty() || line.starts_with("//") {
+        for layer in grammar.inheritance_chain() {
+            let name = layer.name().unwrap_or_default();
+            for (file_index, &(file_layer, source)) in files.iter().enumerate() {
+                if file_layer != name {
                     continue;
                 }
-                rules
-                    .assign(grammar, line, &accepts)
-                    .map_err(|message| SelectorError {
-                        layer: name.into(),
-                        tool: tool.into(),
-                        line: i + 1,
-                        message,
-                    })?;
+                for (i, line) in source.lines().enumerate() {
+                    let line = line.trim();
+                    if line.is_empty() || line.starts_with("//") {
+                        continue;
+                    }
+                    rules
+                        .assign(grammar, line, &accepts)
+                        .map_err(|kind| SelectorError {
+                            file_index,
+                            layer: name.into(),
+                            tool: tool.into(),
+                            line: i + 1,
+                            kind,
+                        })?;
+                }
             }
         }
         Ok(rules)
@@ -103,7 +156,8 @@ impl<'r> Selectors<'r> {
         grammar: &Grammar<'_>,
         line: &'r str,
         accepts: impl Fn(&str) -> bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), SelectorErrorKind> {
+        use SelectorErrorKind::*;
         let mut words = line.split_whitespace();
         let selector = words.next().unwrap();
         let Some(role) = words
@@ -111,10 +165,10 @@ impl<'r> Selectors<'r> {
             .and_then(|s| s.strip_prefix('@'))
             .filter(|role| !role.is_empty() && words.next().is_none())
         else {
-            return Err(format!("expected SELECTOR @role, got {line:?}"));
+            return Err(InvalidLine(line.into()));
         };
         if !accepts(role) {
-            return Err(format!("unknown role @{role}"));
+            return Err(UnknownRole(role.into()));
         }
         let (target, binding) = split(selector, ':');
         let (target, label) = split(target, '#');
@@ -125,14 +179,14 @@ impl<'r> Selectors<'r> {
                 .inheritance_chain()
                 .into_iter()
                 .find(|g| g.name() == Some(layer))
-                .ok_or_else(|| format!("unknown grammar {layer:?}"))?;
+                .ok_or_else(|| UnknownGrammar(layer.into()))?;
             (ancestor, name)
         } else {
             (grammar, target)
         };
         let rule = scope
             .effective_rule(name)
-            .ok_or_else(|| format!("unknown rule {name:?}"))?;
+            .ok_or_else(|| UnknownRule(name.into()))?;
         let mut selected = false;
         for (id, branch) in scope
             .alternative_ids(rule.id)
@@ -149,12 +203,14 @@ impl<'r> Selectors<'r> {
             let author = scope
                 .declaration(id.declaration)
                 .expect("grammar owns branch");
-            if rule.rule.shape == RuleShape::Inline
+            let spliced = rule.rule.shape == RuleShape::Inline
+                || (rule.rule.shape == RuleShape::Node && !rule.rule.params.is_empty());
+            if spliced
                 && branch.alternative_name().is_none()
                 && author.action.is_none()
                 && author.annotations.is_empty()
             {
-                return Err(format!("{target} is inline, select retained syntax"));
+                return Err(InlineRule(target.into()));
             }
             if let Some(binding) = binding {
                 self.branches
@@ -168,9 +224,7 @@ impl<'r> Selectors<'r> {
             selected = true;
         }
         if !selected {
-            return Err(format!(
-                "no matching alternative or binding for {selector:?}"
-            ));
+            return Err(NoMatch(selector.into()));
         }
         Ok(())
     }
@@ -231,6 +285,25 @@ fn binds(branch: &RuleExpression<'_>, binding: &str) -> bool {
 mod tests {
     use super::*;
     use crate::parse_grammar_source;
+    use alloc::format;
+
+    #[test]
+    fn all_files_in_an_active_layer_are_checked_and_applied_in_order() {
+        let grammar = Grammar::compile("rule key = [a-z]+").unwrap();
+        let mut files = [("other", "ignored"), ("", "key @old"), ("", "key @new")];
+        let rules = Selectors::highlights(&grammar, &files).unwrap();
+        let tree = grammar.parser().parse("key", "oak", 0).unwrap();
+        assert_eq!(rules.get(tree.matched().unwrap().element()), Some("new"));
+        files[2].1 = "// comment\ntypo @new";
+        let error = Selectors::highlights(&grammar, &files).err().unwrap();
+        assert_eq!(error.file_index, 2);
+        assert_eq!(error.line, 2);
+        assert_eq!(error.kind, SelectorErrorKind::UnknownRule("typo".into()));
+        assert_eq!(
+            format!("{error}"),
+            "highlight.arbeto:2: unknown rule \"typo\""
+        );
+    }
 
     #[test]
     fn a_dialect_can_specialize_one_branch_and_target_a_shadowed_token() {
@@ -281,6 +354,27 @@ mod tests {
         let item = tree.root().find_rule("item").unwrap();
         let child = item.child_by_binding("x").unwrap();
         assert_eq!(rules.child(item.element(), child.element()), Some("value"));
+    }
+
+    #[test]
+    fn selectors_require_a_retained_parameterized_branch() {
+        let g = Grammar::compile(
+            "
+            rule call = arg:wrap<name>
+            rule wrap<t> = arg:t
+            rule name token = [a-z]+
+        ",
+        )
+        .unwrap();
+        let error = Selectors::highlights(&g, &[("", "wrap:arg @value")])
+            .err()
+            .unwrap();
+        assert_eq!(error.kind, SelectorErrorKind::InlineRule("wrap".into()));
+        let rules = Selectors::highlights(&g, &[("", "call:arg @value")]).unwrap();
+        let parsed = g.parser().parse("call", "oak", 0).unwrap();
+        let call = parsed.matched().unwrap();
+        let child = call.child_by_binding("arg").unwrap();
+        assert_eq!(rules.child(call.element(), child.element()), Some("value"));
     }
 
     #[test]
