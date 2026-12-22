@@ -97,6 +97,11 @@ impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
     }
 
     #[inline]
+    pub fn allows(&self, mask: u128) -> bool {
+        crate::grammar::First(mask).allows(&self.source.as_bytes()[self.pos..])
+    }
+
+    #[inline]
     pub fn skip(&mut self) -> Step<R::Error> {
         let window = scan_window(self.source, self.pos, self.remaining, 2);
         let next = skip_default_trivia(window, self.pos);

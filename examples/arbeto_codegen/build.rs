@@ -17,7 +17,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Exercise nullable roots and speculative callbacks in the prefix tests.
     let probe = Grammar::compile(
         "
-        rule record = `(` nested:record `)` | (&word !reserved word `;`)?
+        rule record = symbol | `(` nested:record `)` | (&word !reserved word `;`)?
+        rule symbol raw = [λ]
         rule word token = [a-z]+
         rule reserved = `end`
     ",

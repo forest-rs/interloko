@@ -111,6 +111,16 @@ fn depth_is_independent_of_the_rust_call_stack() {
         .unwrap();
 }
 
+#[test]
+fn a_non_ascii_start_still_tries_the_first_arm() {
+    let mut out = Trace::default();
+    super::probe::reduce("( λ )", 10, &mut out).unwrap();
+    assert_eq!(out.0[0].0.rule, "symbol");
+    assert_eq!(out.0[0].0.span, Span::new(12, 14));
+    assert_eq!(out.0[1].0.origin.index, 0);
+    assert_eq!(out.0[2].0.origin.index, 1);
+}
+
 mod cycle {
     include!(concat!(env!("OUT_DIR"), "/cycle.rs"));
 }

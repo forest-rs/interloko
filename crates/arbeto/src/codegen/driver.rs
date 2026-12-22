@@ -66,7 +66,7 @@ fn emit_rule(code: &mut Body, rules: &Rules<'_, '_>, rule: &Rule<'_, '_>, base: 
         pc += 1;
         match op {
             Op::Call(_) => {
-                let child = &rules[&rule.calls[&(pc - 1)]];
+                let child = &rules[&rule.calls[&(pc - 1)].id];
                 let emit = rule.visible();
                 code.line(format_args!(
                     "stack.call(s, {}, {}, {emit})",
@@ -95,6 +95,18 @@ fn emit_rule(code: &mut Body, rules: &Rules<'_, '_>, rule: &Rule<'_, '_>, base: 
             | Op::Try(Guard::Retry(retry) | Guard::Optional(retry) | Guard::Negative(retry))
             | Op::Run(Guard::Optional(retry)) => {
                 code.line("s.charge(1)?;");
+                // The fused TryCall is followed by its original call.
+                // Unknown starts keep the normal ordered retry path.
+                if matches!(op, Op::TryCall { .. }) {
+                    let first = rule.calls[&pc].first;
+                    if first != crate::grammar::First::ANY {
+                        code.line(format_args!(
+                            "if !s.allows({}) {{ return Ok({}); }}",
+                            first.0,
+                            addr(retry)
+                        ));
+                    }
+                }
                 code.line(format_args!("stack.save(s.mark(), Some({}));", addr(retry)));
                 continue;
             }
