@@ -51,3 +51,21 @@ fn format_a_pair() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(out, "hello, world");
     Ok(())
 }
+
+#[test]
+fn underline_an_embedded_error_in_utf16() -> Result<(), Box<dyn std::error::Error>> {
+    use arbeto::{LineIndex, Position, PositionEncoding::Utf16};
+    let source = "file\r\n🦀 量";
+    let start = source.find('量').unwrap();
+    let grammar = Grammar::compile("rule number = [0-9]+")?;
+    let error = grammar
+        .parser()
+        .parse("number", &source[start..], start)
+        .unwrap_err();
+    let index = LineIndex::new(source);
+    let range = index.range(error.span, Utf16).unwrap();
+    assert_eq!(range.start, Position { line: 1, column: 3 });
+    assert_eq!(range.end, Position { line: 1, column: 4 });
+    assert_eq!(index.span(range, Utf16), Some(error.span));
+    Ok(())
+}
