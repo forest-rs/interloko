@@ -3,6 +3,12 @@
 
 pub mod stl;
 
+/// Recursive JSON syntax. The reducer receives annotated values with
+/// original source spans. Decoding escapes and numbers is up to the caller.
+pub mod json {
+    include!(concat!(env!("OUT_DIR"), "/json.rs"));
+}
+
 /// One ASCII STL facet. The reducer must validate the numeric lexemes.
 pub mod facet {
     include!(concat!(env!("OUT_DIR"), "/facet.rs"));
@@ -133,6 +139,8 @@ mod tests {
             assert_eq!(expected, actual, "{text:?} at {offset}");
         }
     }
+
+    mod recursive_tests;
 
     mod probe {
         include!(concat!(env!("OUT_DIR"), "/probe.rs"));

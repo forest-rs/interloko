@@ -12,14 +12,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out.join("messages.rs"),
         codegen::reduce(&messages::grammar(), "file")?,
     )?;
+    let json = Grammar::compile(include_str!("json.arbeto"))?;
+    fs::write(out.join("json.rs"), codegen::reduce(&json, "document")?)?;
     // Exercise nullable roots and speculative callbacks in the prefix tests.
     let probe = Grammar::compile(
         "
-        rule record = (&word !reserved word `;`)?
+        rule record = `(` nested:record `)` | (&word !reserved word `;`)?
         rule word token = [a-z]+
         rule reserved = `end`
     ",
     )?;
     fs::write(out.join("probe.rs"), codegen::reduce(&probe, "record")?)?;
+    let cycle = Grammar::compile(
+        "
+        rule root = prefix x
+        rule prefix = [a]
+        rule x = y [x] | [z]
+        rule y = x [y] | [z]
+    ",
+    )?;
+    fs::write(out.join("cycle.rs"), codegen::reduce(&cycle, "root")?)?;
     Ok(())
 }

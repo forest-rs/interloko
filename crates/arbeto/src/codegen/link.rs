@@ -1,0 +1,106 @@
+//! Resolve each reachable call site once. Peeling off bounded leaves
+//! separates ordinary Rust calls from rules that need a continuation.
+
+use super::*;
+
+pub(super) type Rules<'a, 'g> = BTreeMap<DeclarationId, Rule<'a, 'g>>;
+
+pub(super) struct Rule<'a, 'g> {
+    pub target: ResolvedRule<'a, 'g>,
+    pub skip: bool,
+    pub calls: BTreeMap<usize, DeclarationId>,
+    // Generated block number for the start of a resumable rule.
+    pub entry: Option<usize>,
+}
+
+pub(super) fn link<'a, 'g>(
+    grammar: &'a Grammar<'g>,
+    root: ResolvedRule<'a, 'g>,
+) -> Result<Rules<'a, 'g>, GenerateError> {
+    let mut pending = alloc::vec![root];
+    let mut rules = Rules::new();
+    let mut callers: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    let mut remaining = BTreeMap::new();
+    let mut ready = Vec::new();
+    while let Some(target) = pending.pop() {
+        let id = target.id;
+        if rules.contains_key(&id) {
+            continue;
+        }
+        let fail = |kind| unsupported(target.rule.name, kind);
+        let (program, def) = target.program();
+        if def.growth.is_some() {
+            return Err(fail("left recursion"));
+        }
+        if !target.rule.params.is_empty() {
+            return Err(fail("parameters"));
+        }
+        if !target.rule.excluded_text.is_empty() {
+            return Err(fail("excluded text"));
+        }
+        let mut author = target.owner;
+        let mut calls = BTreeMap::new();
+        for pc in def.body.clone() {
+            match program.op(pc) {
+                Op::Branch(distance) => author = target.owner.author(distance),
+                Op::Call(call) => {
+                    let child = call
+                        .target(grammar, author)
+                        .and_then(|(scope, slot)| scope.resolve_call(slot))
+                        .ok_or_else(|| fail("unresolved call"))?;
+                    calls.insert(pc, child.id);
+                    callers.entry(child.id).or_default().push(id);
+                    pending.push(child);
+                }
+                Op::Cut(_) => return Err(fail("cuts")),
+                Op::Apply(_) | Op::Parameter(_) => return Err(fail("applications")),
+                Op::Missing(_) | Op::MissingOperand(_) | Op::Fail => {
+                    return Err(fail("unresolved operands"));
+                }
+                Op::Match(i) if matches!(program.terminal(i).0, Terminal::Until(_)) => {
+                    return Err(fail("until"));
+                }
+                _ => {}
+            }
+        }
+        remaining.insert(id, calls.len());
+        if calls.is_empty() {
+            ready.push(id);
+        }
+        let skip = skips(grammar, &target);
+        rules.insert(
+            id,
+            Rule {
+                target,
+                skip,
+                calls,
+                entry: None,
+            },
+        );
+    }
+
+    // Each round removes one level of the call graph. What remains
+    // includes cycles, their callers, and excessively deep static chains.
+    for _ in 0..64 {
+        if ready.is_empty() {
+            break;
+        }
+        for id in core::mem::take(&mut ready) {
+            remaining.remove(&id);
+            for caller in callers.remove(&id).unwrap_or_default() {
+                let count = remaining.get_mut(&caller).unwrap();
+                *count -= 1;
+                if *count == 0 {
+                    ready.push(caller);
+                }
+            }
+        }
+    }
+    let mut next = 0;
+    for id in remaining.keys() {
+        let rule = rules.get_mut(id).unwrap();
+        rule.entry = Some(next);
+        next += rule.target.program().1.body.len() + 1;
+    }
+    Ok(rules)
+}

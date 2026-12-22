@@ -65,8 +65,9 @@ them.
 - **Keep syntax across changes** with `Document` for edits or
   `AppendSession` for a growing buffer. Both report subtree reuse.
 
-For a fixed, acyclic grammar, the optional `codegen` feature can generate
-Rust for a single `reduce` entry point in your build script. Enable
+For a fixed grammar, the optional `codegen` feature can generate
+Rust for one root rule in your build script. Recursive rules use an
+explicit stack. Enable
 `generated` on the target dependency and use the same reducer. See the
 [build script and example](https://github.com/forest-rs/interloko/tree/main/examples/arbeto_codegen).
 
