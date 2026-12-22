@@ -2,6 +2,8 @@
 //! and subtree lengths let a cursor skip descendants in constant time.
 
 mod batch;
+#[cfg(feature = "generated")]
+pub(super) mod generated;
 use batch::BATCH_SIZE;
 pub(super) use batch::{Batch, BatchRoot};
 pub(crate) mod reuse;

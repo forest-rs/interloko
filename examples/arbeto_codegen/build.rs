@@ -8,20 +8,20 @@ mod messages;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let grammar = Grammar::compile(include_str!("facet.arbeto"))?;
-    fs::write(out.join("facet.rs"), codegen::reduce(&grammar, "facet")?)?;
+    fs::write(out.join("facet.rs"), codegen::parser(&grammar, "facet")?)?;
     fs::write(
         out.join("messages.rs"),
-        codegen::reduce(&messages::grammar(), "file")?,
+        codegen::parser(&messages::grammar(), "file")?,
     )?;
     let json = Grammar::compile(include_str!("json.arbeto"))?;
-    fs::write(out.join("json.rs"), codegen::reduce(&json, "document")?)?;
+    fs::write(out.join("json.rs"), codegen::parser(&json, "document")?)?;
     for (name, grammar, root) in [
         ("smalltalk", languages::smalltalk(), "method"),
         ("moo", languages::moo(), "verb"),
     ] {
         fs::write(
             out.join(format!("{name}.rs")),
-            codegen::reduce(&grammar, root)?,
+            codegen::parser(&grammar, root)?,
         )?;
     }
     // Exercise nullable roots and speculative callbacks in the prefix tests.
@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rule reserved = `end`
     ",
     )?;
-    fs::write(out.join("probe.rs"), codegen::reduce(&probe, "record")?)?;
+    fs::write(out.join("probe.rs"), codegen::parser(&probe, "record")?)?;
     let cycle = Grammar::compile(
         "
         rule root = prefix x
@@ -44,6 +44,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rule y = x [y] | [z]
     ",
     )?;
-    fs::write(out.join("cycle.rs"), codegen::reduce(&cycle, "root")?)?;
+    fs::write(out.join("cycle.rs"), codegen::parser(&cycle, "root")?)?;
     Ok(())
 }

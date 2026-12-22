@@ -2,10 +2,82 @@
 //! Kept out of the public guide because the emitter owns this interface.
 use super::{matches_literal, reduction_budget, scan_window, skip_default_trivia};
 use crate::class::ClassRef;
-use crate::{AlternativeId, DeclarationId, ReduceError, Reducer, Reduction, Span};
+use crate::{
+    AlternativeId, DeclarationId, ReduceError, Reducer, Reduction, RuleShape, Span, SyntaxKind,
+};
 
 mod stack;
 pub use stack::Stack;
+
+pub use super::syntax::generated::Tree;
+
+pub type Origin = (usize, usize, RuleShape);
+
+// The generated grammar is shared by the two destinations. Ordinary
+// reducers never record syntax, even speculatively.
+pub trait Output<'s> {
+    type Error;
+    fn mark(&self) -> usize;
+    fn rollback(&mut self, from: usize);
+    fn tree(&mut self) -> Option<&mut Tree>;
+    fn complete(
+        &mut self,
+        item: Reduction<'static, 's>,
+        from: usize,
+        shape: RuleShape,
+    ) -> Result<(), Self::Error>;
+}
+
+impl<'s, R: Reducer<'static, 's>> Output<'s> for R {
+    type Error = R::Error;
+    #[inline]
+    fn mark(&self) -> usize {
+        Reducer::mark(self)
+    }
+    #[inline]
+    fn rollback(&mut self, from: usize) {
+        Reducer::rollback(self, from);
+    }
+    #[inline]
+    fn tree(&mut self) -> Option<&mut Tree> {
+        None
+    }
+    #[inline]
+    fn complete(
+        &mut self,
+        item: Reduction<'static, 's>,
+        from: usize,
+        _: RuleShape,
+    ) -> Result<(), Self::Error> {
+        self.finish(item, from)
+    }
+}
+
+impl<'s> Output<'s> for Tree {
+    type Error = core::convert::Infallible;
+    #[inline]
+    fn mark(&self) -> usize {
+        self.len()
+    }
+    #[inline]
+    fn rollback(&mut self, from: usize) {
+        self.rollback(from);
+    }
+    #[inline]
+    fn tree(&mut self) -> Option<&mut Tree> {
+        Some(self)
+    }
+    #[inline]
+    fn complete(
+        &mut self,
+        item: Reduction<'static, 's>,
+        from: usize,
+        shape: RuleShape,
+    ) -> Result<(), Self::Error> {
+        self.close(from, item, shape);
+        Ok(())
+    }
+}
 
 pub type Step<E> = Result<(), ReduceError<E>>;
 
@@ -24,7 +96,7 @@ pub struct Mark {
     output: usize,
 }
 
-impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
+impl<'s, R: Output<'s>> State<'_, 's, R> {
     #[inline]
     pub fn run<const PREFIX: bool>(
         cursor: &mut &'s str,
@@ -51,6 +123,9 @@ impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
         let result = (|| {
             skip(&mut s)?;
             let start = s.pos;
+            if let Some(tree) = s.out.tree() {
+                tree.root = tree.len();
+            }
             root(&mut s)?;
             if PREFIX {
                 // Only commit a record that made progress beyond leading
@@ -102,6 +177,13 @@ impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
         let window = scan_window(self.source, self.pos, self.remaining, 2);
         let next = skip_default_trivia(window, self.pos);
         self.charge(next - self.pos)?;
+        if let Some(tree) = self.out.tree() {
+            let mut rest = &self.source[self.pos..next];
+            while let Some((width, label)) = super::default_trivia_piece(rest) {
+                tree.leaf(SyntaxKind::Trivia { rule: None }, width, Some(label));
+                rest = &rest[width..];
+            }
+        }
         self.pos = next;
         Ok(())
     }
@@ -126,7 +208,7 @@ impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
     }
 
     #[inline]
-    pub fn until(&mut self, delimiter: &str) -> Step<R::Error> {
+    pub fn until(&mut self, delimiter: &'static str, emit: bool) -> Step<R::Error> {
         let window = scan_window(
             self.source,
             self.pos,
@@ -135,15 +217,25 @@ impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
         );
         let next = super::find_delimiter(window, self.pos, delimiter).unwrap_or(self.source.len());
         self.charge(next - self.pos)?;
+        if emit && let Some(tree) = self.out.tree() {
+            tree.leaf(
+                SyntaxKind::OpaqueRegion { delimiter },
+                next - self.pos,
+                None,
+            );
+        }
         self.pos = next;
         Ok(())
     }
 
     #[inline]
-    pub fn literal(&mut self, value: &str, caseless: bool) -> Step<R::Error> {
+    pub fn literal(&mut self, value: &'static str, caseless: bool, emit: bool) -> Step<R::Error> {
         self.charge(1 + value.len())?;
         if !matches_literal(self.source, self.pos, value, caseless) {
             return Err(self.miss());
+        }
+        if emit && let Some(tree) = self.out.tree() {
+            tree.leaf(SyntaxKind::Literal { value }, value.len(), None);
         }
         self.pos += value.len();
         Ok(())
@@ -155,6 +247,8 @@ impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
         unicode: &[(char, char)],
         run: bool,
         required: bool,
+        value: &'static str,
+        emit: bool,
     ) -> Step<R::Error> {
         self.charge(1)?;
         let class = ClassRef {
@@ -194,8 +288,29 @@ impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
         if len == 0 && required {
             return Err(self.miss());
         }
+        if emit && let Some(tree) = self.out.tree() {
+            for ch in self.source[self.pos..self.pos + len].chars() {
+                tree.leaf(SyntaxKind::CharacterClass { value }, ch.len_utf8(), None);
+            }
+        }
         self.pos += len;
         Ok(())
+    }
+
+    #[inline]
+    pub fn open(&mut self, emit: bool) -> Mark {
+        let mark = self.mark();
+        if let Some(tree) = self.out.tree() {
+            tree.open(emit);
+        }
+        mark
+    }
+
+    #[inline]
+    pub fn bind(&mut self, from: Mark, name: &'static str) {
+        if let Some(tree) = self.out.tree() {
+            tree.bind(from.output, name);
+        }
     }
 
     #[inline]
@@ -276,8 +391,9 @@ impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
         &mut self,
         mark: Mark,
         rule: &'static str,
-        origin: (usize, usize),
+        origin: Origin,
         label: Option<&'static str>,
+        trivia: bool,
     ) -> Step<R::Error> {
         let span = Span::new(self.offset + mark.pos, self.offset + self.pos);
         let matched = Reduction {
@@ -290,8 +406,16 @@ impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
             },
             alternative_name: label,
         };
+        if trivia {
+            if self.pos > mark.pos
+                && let Some(tree) = self.out.tree()
+            {
+                tree.trivia(matched);
+            }
+            return Ok(());
+        }
         self.out
-            .finish(matched, mark.output)
+            .complete(matched, mark.output, origin.2)
             .map_err(|error| ReduceError::Output { span, error })
     }
 }
@@ -318,7 +442,7 @@ mod tests {
                     &mut (),
                     None,
                     |_| Ok(()),
-                    |s| s.class::<MASK, NEGATED>(&[], true, true),
+                    |s| s.class::<MASK, NEGATED>(&[], true, true, "", false),
                 );
                 assert_eq!(result.is_ok(), expected > 0);
                 assert_eq!(cursor, &rest[expected..]);

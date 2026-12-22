@@ -44,7 +44,7 @@ mod fixture;
 
 fn main() {
     let path = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    let source = arbeto::codegen::reduce(&fixture::grammar(), "verb").unwrap();
+    let source = arbeto::codegen::parser(&fixture::grammar(), "verb").unwrap();
     std::fs::write(path.join("verb.rs"), source).unwrap();
 }
 EOF

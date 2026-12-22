@@ -7,7 +7,7 @@ pub(super) fn emit(output: &mut String, rules: &Rules<'_, '_>, root: Declaration
     let mut code = Body::default();
     let id = root.0;
     code.open(format_args!(
-        "\nfn rule_{id}<'s, R: Reducer<'static, 's>>(s: &mut State<'_, 's, R>, emit: bool, stack: &mut ::arbeto::__generated::Stack) -> Step<R::Error> {{"
+        "\nfn rule_{id}<'s, R: Output<'s>>(s: &mut State<'_, 's, R>, emit: bool, stack: &mut ::arbeto::__generated::Stack) -> Step<R::Error> {{"
     ));
     code.open(format_args!(
         "s.drive(stack, {entry}, emit, |s, stack, pc| match pc {{"
@@ -51,10 +51,10 @@ fn emit_rule(code: &mut Body, rules: &Rules<'_, '_>, rule: &Rule<'_, '_>, base: 
             open = true;
         }
         if pc == def.body.end {
-            let origin = target.branch(0).0;
             code.line(format_args!(
-                "stack.finish(s, {:?}, ({}, {}))",
-                target.rule.name, origin.declaration.0, origin.index
+                "stack.finish(s, {:?}, {})",
+                target.rule.name,
+                rule.origin(0)
             ));
             code.close("}");
             break;
@@ -78,11 +78,7 @@ fn emit_rule(code: &mut Body, rules: &Rules<'_, '_>, rule: &Rule<'_, '_>, base: 
             Op::Commit { end, branch } => {
                 code.line("stack.accept();");
                 if let Some(branch) = branch {
-                    let origin = target.branch(branch).0;
-                    code.line(format_args!(
-                        "stack.origin(({}, {}));",
-                        origin.declaration.0, origin.index
-                    ));
+                    code.line(format_args!("stack.origin({});", rule.origin(branch)));
                 }
                 code.line(format_args!("Ok({})", addr(end)));
             }
@@ -116,7 +112,11 @@ fn emit_rule(code: &mut Body, rules: &Rules<'_, '_>, rule: &Rule<'_, '_>, base: 
                 code.line("stack.save(s.mark(), None);");
                 continue;
             }
-            Op::Bind(_) | Op::Accept => {
+            Op::Bind(name) => {
+                code.line(format_args!("stack.bind(s, {name:?});"));
+                continue;
+            }
+            Op::Accept => {
                 code.line("stack.accept();");
                 continue;
             }

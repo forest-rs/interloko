@@ -1,4 +1,4 @@
-//! Reduce fixed input formats without compiling a grammar at runtime.
+//! Parse or reduce fixed input formats without compiling a grammar at runtime.
 #![no_std]
 
 pub mod stl;
@@ -266,6 +266,16 @@ mod tests {
         assert_eq!(out.0[2].0.alternative_name, Some("period"));
         assert_eq!(out.0[4].0.alternative_name, Some("bang"));
         assert_ne!(out.0[2].0.origin.declaration, out.0[4].0.origin.declaration);
+    }
+
+    #[test]
+    fn generated_syntax_keeps_outer_trivia_and_dialect_origins() {
+        let grammar = dialect::grammar();
+        for text in ["// header\n αβ, hi. OK! // note\n", "a; ok?", "αβ!"] {
+            let tree = messages::parse(text, 20).unwrap();
+            let expected = grammar.parser().parse("file", text, 20).unwrap();
+            assert_eq!(tree.root(), expected.root());
+        }
     }
 
     #[test]
