@@ -48,6 +48,7 @@ fn highlight_rules(grammar: &arbeto::Grammar<'_>) -> Result<arbeto::Selectors<'s
             ),
         ],
     )
+    .map_err(|error| error.to_string())
 }
 
 /// Show RDF terms and directives before expanding the graph.

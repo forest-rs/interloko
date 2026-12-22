@@ -20,6 +20,7 @@ pub(super) fn rules(grammar: &Grammar<'_>) -> Result<Selectors<'static>, String>
             )
         },
     )
+    .map_err(|error| error.to_string())
 }
 
 pub(super) fn document<'s>(rules: &Selectors<'_>, root: SyntaxNode<'_, '_, 's>) -> (Docs<'s>, Doc) {

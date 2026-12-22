@@ -184,6 +184,7 @@ fn highlight_rules(grammar: &Grammar<'_>) -> Result<Selectors<'static>, String> 
             ("toaststunt", include_str!("../toaststunt/highlight.arbeto")),
         ],
     )
+    .map_err(|error| error.to_string())
 }
 
 fn run() -> Result<(), String> {
