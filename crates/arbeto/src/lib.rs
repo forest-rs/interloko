@@ -1,5 +1,15 @@
 #![no_std]
 #![doc = include_str!("../README.md")]
+//!
+//! ## Guides
+//!
+//! - [Grammar syntax and actions](ParsedGrammarSource)
+//! - [Composition, overrides and alternative history](Grammar)
+//! - [Choosing an output and managing parser storage](Parser)
+//! - [Walking trees and retaining syntax](SyntaxNode)
+//! - [Diagnostics and recovery](Parse)
+//! - [Editing a document](Document) and [appending chunks](AppendSession)
+//! - [Selectors] and [highlighting](highlight)
 
 extern crate alloc;
 

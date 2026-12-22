@@ -213,11 +213,11 @@ impl fmt::Display for GrammarSourceDiagnosticCode {
 
 /// Structural diagnostic produced by [`parse_grammar_source`](crate::parse_grammar_source).
 ///
-/// Each diagnostic carries the span of the offending grammar-source line and a
+/// Each diagnostic carries the span of the offending declaration or line and a
 /// stable [`GrammarSourceDiagnosticCode`]. Use the accessors rather than the
 /// fields so the in-memory layout can evolve later.
 ///
-/// Diagnostics now borrow the referenced name from grammar source. Use
+/// Diagnostics borrow the referenced name from grammar source. Use
 /// `GrammarSourceDiagnostic<'g>` when storing a diagnostic alongside its source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GrammarSourceDiagnostic<'g> {
