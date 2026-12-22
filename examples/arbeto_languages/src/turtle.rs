@@ -79,11 +79,11 @@ pub fn format_edits(
     Ok(edits)
 }
 
-/// Show RDF terms and directives before expanding the graph.
-pub fn highlight(source: &str) -> Result<String, String> {
-    let grammar = grammar();
-    let rules = arbeto_example_tools::Rules::highlights(
-        &grammar,
+fn highlight_rules(
+    grammar: &arbeto::Grammar<'_>,
+) -> Result<arbeto_example_tools::Rules<'static>, String> {
+    arbeto_example_tools::Rules::highlights(
+        grammar,
         &[
             ("turtle", include_str!("../turtle/highlight.arbeto")),
             (
@@ -91,9 +91,21 @@ pub fn highlight(source: &str) -> Result<String, String> {
                 include_str!("../sparql/highlight.arbeto"),
             ),
         ],
-    )?;
-    arbeto_example_tools::highlight(&grammar, "document", source, &rules)
-        .map_err(|error| super::diagnostic(source, &error, None))
+    )
+}
+
+/// Show RDF terms and directives before expanding the graph.
+pub fn highlight(source: &str) -> Result<String, String> {
+    let grammar = grammar();
+    if let Ok(scopes) =
+        arbeto_example_tools::highlight(&grammar, "document", source, &highlight_rules(&grammar)?)
+    {
+        return Ok(scopes);
+    }
+    let grammar = editing_grammar();
+    let rules = highlight_rules(&grammar)?;
+    let tree = grammar.parser().parse_recovering("document", source, 0);
+    Ok(arbeto_example_tools::highlight_tree(tree.root(), &rules))
 }
 
 // Preserve the relationship between expanded triples and their shared
@@ -394,13 +406,19 @@ fn expanded_triples_share_source_locations_and_keep_comments() {
     assert_eq!(round_trip(input).unwrap(), input);
 }
 
-pub fn recover(source: &str) -> Parse<'static, '_> {
+fn editing_grammar() -> arbeto::Grammar<'static> {
     let mut g = grammar();
     g.push_layer(arbeto::parse_grammar_source(include_str!(
         "../turtle-recover.arbeto"
     )))
     .expect("valid editing layer");
-    g.parser().parse_recovering("document", source, 0)
+    g
+}
+
+pub fn recover(source: &str) -> Parse<'static, '_> {
+    editing_grammar()
+        .parser()
+        .parse_recovering("document", source, 0)
 }
 
 #[test]

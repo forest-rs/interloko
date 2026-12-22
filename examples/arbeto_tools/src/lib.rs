@@ -20,34 +20,72 @@ pub fn visit_highlights<'g, 's>(
     source: &'s str,
     offset: usize,
     rules: &Rules<'_>,
-    mut emit: impl FnMut(SyntaxElement<'g, 's>, &str),
+    emit: impl FnMut(SyntaxElement<'g, 's>, &str),
 ) -> Result<(), ParseError<'g>> {
-    let mut parents = Vec::new();
-    let mut covered_until = offset;
+    let mut select = scopes(rules, emit);
     grammar.parser().visit(rule, source, offset, |event| {
-        let element = match event {
-            SyntaxEvent::Finish => {
-                parents.pop();
-                return;
-            }
-            SyntaxEvent::Start(e) | SyntaxEvent::Token(e) => e,
-        };
-        let span = element.span;
-        if span.start >= covered_until && span.start < span.end {
-            let scope = match parents.last() {
-                Some(&parent) => rules.child(parent, element),
-                None => rules.get(element),
-            };
-            if let Some(scope) = scope {
-                emit(element, scope);
-                covered_until = span.end;
-            }
-        }
-        if matches!(event, SyntaxEvent::Start(_)) {
-            parents.push(element);
+        if let SyntaxEvent::Start(e) | SyntaxEvent::Token(e) = event {
+            select(e);
         }
     })?;
     Ok(())
+}
+
+/// Highlight retained syntax in place, including a recovered tree or one
+/// independent statement. Skipped bytes get `error`. Missing tokens have
+/// no spelling and remain visible through the parser's diagnostics.
+pub fn visit_tree_highlights<'g, 's>(
+    root: SyntaxNode<'_, 'g, 's>,
+    rules: &Rules<'_>,
+    emit: impl FnMut(SyntaxElement<'g, 's>, &str),
+) {
+    let mut select = scopes(rules, emit);
+    for node in root.walk() {
+        select(node.element());
+    }
+}
+
+// Both sources visit elements in preorder. Nonempty siblings are disjoint,
+// so the next byte offset tells us which parents are still open.
+fn scopes<'a, 'g, 's>(
+    rules: &'a Rules<'_>,
+    mut emit: impl FnMut(SyntaxElement<'g, 's>, &str) + 'a,
+) -> impl FnMut(SyntaxElement<'g, 's>) + 'a
+where
+    'g: 'a,
+    's: 'a,
+{
+    let mut parents: Vec<SyntaxElement<'g, 's>> = Vec::new();
+    let mut covered_until = 0;
+    move |element| {
+        let span = element.span;
+        if span.is_empty() || span.start < covered_until {
+            return;
+        }
+        while parents.last().is_some_and(|e| e.span.end <= span.start) {
+            parents.pop();
+        }
+        let scope = match (element.kind, parents.last()) {
+            (SyntaxKind::RecoveryError, _) => Some("error"),
+            (_, Some(&parent)) => rules.child(parent, element),
+            (_, None) => rules.get(element),
+        };
+        if let Some(scope) = scope {
+            emit(element, scope);
+            covered_until = span.end;
+        } else if matches!(element.kind, SyntaxKind::Region | SyntaxKind::Rule { .. }) {
+            parents.push(element);
+        }
+    }
+}
+
+fn write_scope(output: &mut String, element: SyntaxElement<'_, '_>, scope: &str) {
+    writeln!(
+        output,
+        "{}..{} {scope} {:?}",
+        element.span.start, element.span.end, element.text
+    )
+    .unwrap();
 }
 
 /// Render highlights as byte ranges, scope names and escaped source text.
@@ -59,14 +97,16 @@ pub fn highlight<'g>(
 ) -> Result<String, ParseError<'g>> {
     let mut output = String::new();
     visit_highlights(grammar, rule, source, 0, rules, |e, scope| {
-        writeln!(
-            output,
-            "{}..{} {scope} {:?}",
-            e.span.start, e.span.end, e.text
-        )
-        .unwrap();
+        write_scope(&mut output, e, scope)
     })?;
     Ok(output)
+}
+
+/// Render highlights directly from a retained syntax tree.
+pub fn highlight_tree(root: SyntaxNode<'_, '_, '_>, rules: &Rules<'_>) -> String {
+    let mut output = String::new();
+    visit_tree_highlights(root, rules, |e, scope| write_scope(&mut output, e, scope));
+    output
 }
 
 /// Render a complete parse. Reject edits that change syntax or fail to stabilize.

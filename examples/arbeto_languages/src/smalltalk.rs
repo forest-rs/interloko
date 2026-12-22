@@ -45,8 +45,15 @@ fn highlight_rules(grammar: &Grammar<'_>) -> Result<arbeto_example_tools::Rules<
 /// Mark declarations and sends one selector part at a time.
 pub fn highlight(source: &str) -> Result<String, String> {
     let grammar = super::compile(GRAMMAR, &[]);
-    arbeto_example_tools::highlight(&grammar, "method", source, &highlight_rules(&grammar)?)
-        .map_err(|error| method_error(&grammar, source, error))
+    if let Ok(scopes) =
+        arbeto_example_tools::highlight(&grammar, "method", source, &highlight_rules(&grammar)?)
+    {
+        return Ok(scopes);
+    }
+    let grammar = super::compile(GRAMMAR, &[EDITING]);
+    let rules = highlight_rules(&grammar)?;
+    let tree = grammar.parser().parse_recovering("method", source, 0);
+    Ok(arbeto_example_tools::highlight_tree(tree.root(), &rules))
 }
 
 /// Format sends and cascades in a complete method, preserving token spellings.

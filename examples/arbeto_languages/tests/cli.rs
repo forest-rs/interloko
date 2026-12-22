@@ -101,3 +101,31 @@ fn collections_and_property_lists_keep_nested_comments_and_terms_visible() {
     assert!(text.contains("26..30 string \"\\\"è\\\"\""));
     assert!(text.contains("30..33 string.language \"@fr\""));
 }
+
+#[test]
+fn retain_scopes_on_both_sides_of_a_broken_triple() {
+    let output = highlight("turtle", "<π><p>1. <x><p>\"a.b\", . # here\n<y><q>2.");
+    assert_eq!(
+        output,
+        r##"0..4 subject "<π>"
+4..7 predicate "<p>"
+7..8 number "1"
+10..24 error "<x><p>\"a.b\", ."
+25..31 comment "# here"
+32..35 subject "<y>"
+35..38 predicate "<q>"
+38..39 number "2"
+"##
+    );
+}
+
+#[test]
+fn multiple_damaged_statements_keep_later_sends_and_skip_zero_width_holes() {
+    let output = highlight("smalltalk", include_str!("../recover.st"));
+    assert_eq!(output.matches(" error ").count(), 3);
+    assert!(output.contains("method.send \"price\""));
+    assert!(output.contains("method.send \"flush\""));
+    let missing = highlight("smalltalk", "m ^(self size");
+    assert!(missing.contains("9..13 method.send \"size\""));
+    assert!(!missing.contains(" error "));
+}
