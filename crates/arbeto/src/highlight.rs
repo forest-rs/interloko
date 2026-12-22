@@ -29,6 +29,10 @@ use core::fmt::Write;
 
 /// Emit non-overlapping scopes in file coordinates. A binding takes precedence
 /// over the child's own role. Selecting a branch covers its entire spelling.
+///
+/// # Panics
+///
+/// Panics if `offset + source.len()` exceeds [`usize::MAX`].
 pub fn visit<'g, 's, 'r>(
     grammar: &Grammar<'g>,
     rule: &'g str,
