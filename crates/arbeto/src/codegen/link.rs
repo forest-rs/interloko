@@ -56,13 +56,12 @@ pub(super) fn link<'a, 'g>(
                     let child = scope
                         .resolve_call(slot)
                         .ok_or_else(|| fail("unresolved call"))?;
-                    // The retry guard sees the current cursor before the
-                    // callee skips trivia. Only predict on that same byte.
-                    let first = if skips(grammar, &child) {
-                        First::ANY
-                    } else {
-                        scope.prediction(slot, grammar).0
-                    };
+                    // The retry guard runs before the callee skips trivia.
+                    // A possible trivia byte must always try the call.
+                    let mut first = scope.prediction(slot, grammar).0;
+                    if skips(grammar, &child) {
+                        first.0 |= grammar.trivia_first().0;
+                    }
                     calls.insert(
                         pc,
                         Site {

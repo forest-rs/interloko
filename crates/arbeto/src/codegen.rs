@@ -341,7 +341,14 @@ fn rule_{id}<'s, R: Reducer<'static, 's>>(s: &mut State<'_, 's, R>, emit: bool) 
                     // The fused instruction is followed by its original
                     // call. Emit it once, inside the speculative arm.
                     choices.last_mut().unwrap().1 = true;
-                    code.open("if s.attempt(|s| {");
+                    if matches!(op, Op::TryCall { .. })
+                        && let first = self.calls[&pc].first
+                        && first != crate::grammar::First::ANY
+                    {
+                        code.open(format_args!("if s.allows({}) && s.attempt(|s| {{", first.0));
+                    } else {
+                        code.open("if s.attempt(|s| {");
+                    }
                 }
                 Op::Try(Guard::Last) => choices.last_mut().unwrap().1 = false,
                 Op::Commit { branch, .. } => {
@@ -459,6 +466,30 @@ mod tests {
             reduce(&grammar, "item"),
             Err(unsupported("trivia", "recursive or deeply nested trivia"))
         );
+    }
+
+    #[test]
+    fn predictions_before_a_call_include_only_trivia_the_callee_can_skip() {
+        let grammar = Grammar::compile(
+            "
+            rule trivia raw = [_]+
+            rule choice raw = word | digit | `!`
+            rule word = [a-z]+
+            rule digit raw = [0-9]
+        ",
+        )
+        .unwrap();
+        let root = grammar.resolve_rule("choice").unwrap();
+        let id = root.id;
+        let rules = link::link(&grammar, root).unwrap();
+        let mut sites = rules[&id].calls.values();
+        let word = sites.next().unwrap().first;
+        let digit = sites.next().unwrap().first;
+        assert!(word.allows(b"_abc"));
+        assert!(word.allows(b"abc"));
+        assert!(!word.allows(b"1"));
+        assert!(digit.allows(b"1"));
+        assert!(!digit.allows(b"_1"));
     }
 
     #[test]
