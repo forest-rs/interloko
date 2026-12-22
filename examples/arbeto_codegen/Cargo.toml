@@ -1,0 +1,16 @@
+[package]
+name = "arbeto_codegen_example"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[build-dependencies]
+arbeto = { workspace = true, features = ["codegen"] }
+
+[dependencies]
+arbeto = { workspace = true, features = ["generated"] }
+
+[lints]
+workspace = true

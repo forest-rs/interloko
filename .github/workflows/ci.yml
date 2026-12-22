@@ -11,6 +11,7 @@ env:
   RUST_NO_STD_PKGS: >-
     -p interloko_model
     -p arbeto
+    -p arbeto_codegen_example
     -p interloko_runtime
     -p interloko_compiler
   # A bare-metal target with no `std`, so an accidental `std` dependency fails the build.

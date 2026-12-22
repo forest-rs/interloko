@@ -1,0 +1,228 @@
+//! Reduce fixed input formats without compiling a grammar at runtime.
+#![no_std]
+
+/// One ASCII STL facet. The reducer must validate the numeric lexemes.
+pub mod facet {
+    include!(concat!(env!("OUT_DIR"), "/facet.rs"));
+}
+
+/// Decode the normal and three vertices of one facet in source order.
+///
+/// The grammar locates each number. This reducer validates its value and
+/// writes to a fixed-size buffer. Only the prefix ending at the current
+/// mark is live, so rollback just restores the length.
+///
+/// ```
+/// let source = "facet normal 0 0 1
+///     outer loop
+///         vertex 0 0 0
+///         vertex 1 0 0
+///         vertex 0 1 0
+///     endloop
+/// endfacet";
+/// let values = arbeto_codegen_example::coordinates(source, 0).unwrap();
+/// assert_eq!(&values[..3], &[0.0, 0.0, 1.0]);
+/// ```
+pub fn coordinates(
+    text: &str,
+    offset: usize,
+) -> Result<[f32; 12], arbeto::ReduceError<&'static str>> {
+    let mut out = Coordinates::default();
+    facet::reduce(text, offset, &mut out)?;
+    Ok(out.values)
+}
+
+#[derive(Default)]
+struct Coordinates {
+    values: [f32; 12],
+    len: usize,
+}
+
+impl arbeto::Reducer<'_, '_> for Coordinates {
+    type Error = &'static str;
+
+    fn mark(&self) -> usize {
+        self.len
+    }
+
+    fn rollback(&mut self, mark: usize) {
+        self.len = mark;
+    }
+
+    fn finish(&mut self, item: arbeto::Reduction<'_, '_>, _: usize) -> Result<(), Self::Error> {
+        if item.rule == "number" {
+            let value = item.text.parse::<f32>().map_err(|_| "invalid coordinate")?;
+            if !value.is_finite() {
+                return Err("non-finite coordinate");
+            }
+            self.values[self.len] = value;
+            self.len += 1;
+        }
+        Ok(())
+    }
+}
+
+/// A sequence of punctuated messages, including a dialect extension.
+pub mod messages {
+    include!(concat!(env!("OUT_DIR"), "/messages.rs"));
+}
+
+#[cfg(test)]
+#[path = "../messages.rs"]
+mod dialect;
+
+#[cfg(test)]
+mod tests {
+    extern crate alloc;
+
+    use super::{dialect, facet, messages};
+    use alloc::vec::Vec;
+    use arbeto::{Grammar, ReduceError, Reducer, Reduction, Span};
+
+    #[derive(Default, Debug, PartialEq)]
+    struct Trace<'s>(Vec<(Reduction<'static, 's>, usize)>);
+
+    impl<'s> Reducer<'static, 's> for Trace<'s> {
+        type Error = &'static str;
+
+        fn mark(&self) -> usize {
+            self.0.len()
+        }
+
+        fn rollback(&mut self, mark: usize) {
+            self.0.truncate(mark);
+        }
+
+        fn finish(&mut self, item: Reduction<'static, 's>, from: usize) -> Result<(), Self::Error> {
+            self.0.push((item, from));
+            if item.text == "stop" {
+                return Err("cancel");
+            }
+            Ok(())
+        }
+    }
+
+    fn compare<'s>(
+        grammar: &Grammar<'static>,
+        root: &'static str,
+        text: &'s str,
+        generated: fn(&'s str, usize, &mut Trace<'s>) -> Result<usize, ReduceError<&'static str>>,
+    ) {
+        let mut parser = grammar.parser();
+        for offset in [0, 20, usize::MAX - text.len()] {
+            let mut expected = Trace::default();
+            let mut actual = Trace::default();
+            let result = parser.reduce(root, text, offset, &mut expected);
+            let direct = generated(text, offset, &mut actual);
+            match (result, direct) {
+                (Ok(_), Ok(_))
+                | (Err(ReduceError::NoMatch { .. }), Err(ReduceError::NoMatch { .. })) => {}
+                (a, b) => panic!("unexpected results for {text:?} at {offset}: {a:?}, {b:?}"),
+            }
+            assert_eq!(expected, actual, "{text:?} at {offset}");
+        }
+    }
+
+    #[test]
+    fn coordinates_and_truncated_facets() {
+        let grammar = Grammar::compile(include_str!("../facet.arbeto")).unwrap();
+        let input = "facet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\n";
+        for (value, error) in [
+            ("1.2.3", "invalid coordinate"),
+            ("1e999", "non-finite coordinate"),
+        ] {
+            let edited = input.replacen('1', value, 1);
+            let start = input.find('1').unwrap() + 20;
+            assert_eq!(
+                super::coordinates(&edited, 20),
+                Err(ReduceError::Output {
+                    span: Span::new(start, start + value.len()),
+                    error
+                })
+            );
+        }
+        for i in 0..=input.len() {
+            compare(&grammar, "facet", &input[..i], facet::reduce);
+            if i < input.len() {
+                let mut edited = alloc::string::String::from(input);
+                edited.replace_range(i..i + 1, "?");
+                compare(&grammar, "facet", &edited, facet::reduce);
+            }
+        }
+        for number in ["-1.2e3", "// y\r\n1", "\u{a0}1"] {
+            compare(
+                &grammar,
+                "facet",
+                &input.replacen('1', number, 1),
+                facet::reduce,
+            );
+        }
+    }
+
+    #[test]
+    fn speculative_rows_keep_only_winning_origins_and_children() {
+        let grammar = dialect::grammar();
+        for text in [
+            "",
+            "!",
+            "a",
+            "a!",
+            "αβ?",
+            "OK! Ok? OK, hi.",
+            "a, b.! cat; δ!",
+            "b! x,",
+            "a! // ok\r\n  b.  ",
+            "a ! ?",
+        ] {
+            compare(&grammar, "file", text, messages::reduce);
+        }
+        let mut out = Trace::default();
+        messages::reduce("α, b. hi!", 20, &mut out).unwrap();
+        assert_eq!(out.0.len(), 6);
+        assert_eq!(out.0[2].0.alternative_name, Some("period"));
+        assert_eq!(out.0[4].0.alternative_name, Some("bang"));
+        assert_ne!(out.0[2].0.origin.declaration, out.0[4].0.origin.declaration);
+    }
+
+    #[test]
+    fn every_failure_restores_preexisting_output() {
+        let mut out = Trace::default();
+        messages::reduce("hi?", 0, &mut out).unwrap();
+        let saved = out.0.clone();
+        assert_eq!(
+            messages::reduce("ok! stop?", 20, &mut out),
+            Err(ReduceError::Output {
+                span: Span::new(24, 28),
+                error: "cancel"
+            })
+        );
+        assert_eq!(out.0, saved);
+        assert_eq!(
+            messages::reduce("a!", usize::MAX, &mut out),
+            Err(ReduceError::OffsetOverflow)
+        );
+        assert_eq!(out.0, saved);
+        assert!(matches!(
+            messages::reduce("a! b", 20, &mut out),
+            Err(ReduceError::NoMatch { .. })
+        ));
+        assert_eq!(out.0, saved);
+
+        let text = "αβ, γ.! // comment\n hi?";
+        let work = messages::reduce(text, 20, &mut ()).unwrap();
+        for limit in 0..work {
+            assert!(
+                matches!(
+                    messages::reduce_with_limit(text, 20, &mut out, limit),
+                    Err(ReduceError::WorkLimit { .. })
+                ),
+                "limit {limit}"
+            );
+            assert_eq!(out.0, saved);
+        }
+        assert_eq!(
+            messages::reduce_with_limit(text, 20, &mut out, work),
+            Ok(work)
+        );
+    }
+}
