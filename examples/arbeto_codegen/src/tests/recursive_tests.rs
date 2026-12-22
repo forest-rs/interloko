@@ -1,0 +1,131 @@
+extern crate std;
+
+use super::{Trace, compare};
+use crate::json;
+use arbeto::{Grammar, ReduceError, Span};
+use std::{format, string::String, vec::Vec};
+
+#[test]
+fn json_matches_the_interpreter_including_labels_spans_and_parent_marks() {
+    let grammar = Grammar::compile(include_str!("../../json.arbeto")).unwrap();
+    for text in [
+        "true",
+        "false",
+        "null",
+        " [ ] ",
+        "{}",
+        "-1.234E+56",
+        r#"["α🌲",{"a":true,"b":[12,0,-7.1e-8,null,false]}]"#,
+        r#"{"quote":"\"","esc":"\b\n\t\/\\\f\r\u00A0"}"#,
+        r#"{"x":1,"x":2}"#,
+    ] {
+        json::reduce(text, 0, &mut ()).unwrap();
+        for (i, ch) in text.char_indices() {
+            compare(&grammar, "document", &text[..i], json::reduce);
+            let mut changed = String::from(text);
+            changed.replace_range(i..i + ch.len_utf8(), "?");
+            compare(&grammar, "document", &changed, json::reduce);
+        }
+        compare(&grammar, "document", text, json::reduce);
+    }
+    for text in [
+        "[1,]",
+        "{1:2}",
+        "{\"a\":}",
+        "01",
+        "1.",
+        "1E",
+        "+2",
+        "null true",
+        "true//",
+        "\x0c[]",
+        r#""\u1AF""#,
+        r#""\q""#,
+        "\"a\nb\"",
+    ] {
+        assert!(
+            matches!(
+                json::reduce(text, 0, &mut ()),
+                Err(ReduceError::NoMatch { .. })
+            ),
+            "{text:?}"
+        );
+        compare(&grammar, "document", text, json::reduce);
+    }
+}
+
+#[test]
+fn recursive_prefix_keeps_the_previous_record_on_failure() {
+    let mut trace = Trace::default();
+    let mut rest = r#"[{}] {"items":[true,false,0.25]} tail"#;
+    json::reduce_prefix(&mut rest, 100, &mut trace).unwrap();
+    assert_eq!(rest, r#"{"items":[true,false,0.25]} tail"#);
+    let saved = trace.0.clone();
+    let mut copy = rest;
+    let work = json::reduce_prefix(&mut copy, 105, &mut ()).unwrap();
+    assert_eq!(copy, "tail");
+    for limit in 0..work {
+        let mut cursor = rest;
+        let result = json::reduce_prefix_with_limit(&mut cursor, 105, &mut trace, limit);
+        assert!(
+            matches!(result, Err(ReduceError::WorkLimit { .. })),
+            "{limit}: {result:?}"
+        );
+        assert_eq!(cursor, rest);
+        assert_eq!(trace.0, saved);
+    }
+    json::reduce_prefix_with_limit(&mut rest, 105, &mut trace, work).unwrap();
+    assert_eq!(rest, "tail");
+    let labels: Vec<_> = trace
+        .0
+        .iter()
+        .filter_map(|(r, _)| r.alternative_name)
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "object", "array", "true", "false", "number", "array", "object"
+        ]
+    );
+}
+
+#[test]
+fn depth_is_independent_of_the_rust_call_stack() {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            let depth = 10_000;
+            let mut input = format!("{}true{}", "[".repeat(depth), "]".repeat(depth));
+            json::reduce(&input, 0, &mut ()).unwrap();
+            input.pop();
+            assert!(matches!(
+                json::reduce(&input, 0, &mut ()),
+                Err(ReduceError::NoMatch { .. })
+            ));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+mod cycle {
+    include!(concat!(env!("OUT_DIR"), "/cycle.rs"));
+}
+
+#[test]
+fn non_consuming_cycles_and_reducer_errors_cancel_the_whole_parse() {
+    let mut out = Trace::default();
+    assert_eq!(
+        cycle::reduce("a zx", 12, &mut out),
+        Err(ReduceError::Cycle { offset: 14 })
+    );
+    assert!(out.0.is_empty());
+    assert_eq!(
+        super::probe::reduce("( ( stop; ) )", 30, &mut out),
+        Err(ReduceError::Output {
+            span: Span::new(34, 38),
+            error: "cancel"
+        })
+    );
+    assert!(out.0.is_empty());
+}

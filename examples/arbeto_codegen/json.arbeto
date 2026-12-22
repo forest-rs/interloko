@@ -1,0 +1,22 @@
+// JSON syntax. Preserve the original spelling of numbers and string escapes.
+// JSON admits four whitespace characters, so use explicit raw rules.
+rule document raw = ws value ws
+rule ws raw = [ \t\n\r]*
+rule value raw =
+    object #object
+    | array #array
+    | string #string
+    | number #number
+    | `true` #true
+    | `false` #false
+    | `null` #null
+
+rule object raw = `{` ws (member (`,` ws member)*)? `}`
+rule member raw = string ws `:` ws value ws
+rule array raw = `[` ws (value ws (`,` ws value ws)*)? `]`
+
+rule string raw token = ["] ([^"\\\u{0}-\u{1f}]+ | escape)* ["]
+rule escape raw = [\\] (["\\/bfnrt] | [u] hex hex hex hex)
+rule hex raw = [a-fA-F0-9]
+rule number raw token =
+    [-]? ([0] | [1-9] [0-9]*) ([.] [0-9]+)? ([eE] [+-]? [0-9]+)?

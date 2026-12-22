@@ -4,6 +4,9 @@ use super::{matches_literal, reduction_budget, scan_window, skip_default_trivia}
 use crate::class::ClassRef;
 use crate::{AlternativeId, DeclarationId, ReduceError, Reducer, Reduction, Span};
 
+mod stack;
+pub use stack::Stack;
+
 pub type Step<E> = Result<(), ReduceError<E>>;
 
 pub struct State<'a, 's, R> {
