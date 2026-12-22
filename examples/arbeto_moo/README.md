@@ -145,11 +145,11 @@ printf 'return a[^] ^ -b;' | cargo run -q -p arbeto_moo -- --toaststunt --highli
 Each line gives the half-open UTF-8 byte range, scope and exact spelling
 with escapes. The two carets have different scopes because the grammar
 matched different tokens. Highlighting uses the event visitor and keeps a
-stack of enclosing rules to identify bound tokens. Highlight selectors
-apply to leaves, including comments and bound punctuation. Selecting an
-enclosing branch does not color its descendants.
+stack of enclosing rules to identify bindings. A scope covers the entire
+selected branch or token. A more specific binding overrides the child's
+own scope, and nested scopes never overlap.
 
-[Selectors](src/rules.rs) compile against the composed grammar before
+[Selectors](../arbeto_tools/src/rules.rs) compile against the composed grammar before
 reading syntax. Each tool supplies its own vocabulary. Its files apply in
 grammar inheritance order. A later assignment replaces the role for just
 the selected branches or bindings.
@@ -188,7 +188,7 @@ The call fits on the first line by itself. The trailing ` + c;` makes
 breaking the argument list a better fit. Try width 21 for the flat version.
 The default width is 80 Unicode scalar values, counting a tab as one.
 
-The formatter uses the same [selectors](src/rules.rs) as highlighting.
+The formatter uses the same [selectors](../arbeto_tools/src/rules.rs) as highlighting.
 The [base file](lambdamoo/format.arbeto) chooses infix operators and
 delimited groups. The [maps file](maps/format.arbeto) adds map brackets
 and the arrow bound by `entry`. [ToastStunt](toaststunt/format.arbeto) adds
@@ -196,7 +196,7 @@ bitwise and shift operators. Try `--toaststunt --format` with
 `return [a->b[^]^2,c->d<<1];`.
 
 [Language code](src/format.rs) offers flat and indented alternatives for
-calls and collections. The [layout engine](src/layout.rs) considers the
+calls and collections. The [layout engine](../arbeto_tools/src/layout.rs) considers the
 whole verb. It minimizes excess columns, then line breaks, then the ending
 column. Width is a preference. Long literals and existing statement breaks
 are preserved. A comment between arguments keeps that group verbatim.

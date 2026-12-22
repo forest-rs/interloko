@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 
 use arbeto::{AlternativeId, Grammar, RuleExpression, RuleShape, SyntaxElement};
 
+/// Roles for one tool and one composed grammar, indexed by alternative identity.
 #[derive(Default)]
-pub(super) struct Rules<'r>(BTreeMap<AlternativeId, Roles<'r>>);
+pub struct Rules<'r>(BTreeMap<AlternativeId, Roles<'r>>);
 
 #[derive(Default)]
 struct Roles<'r> {
@@ -15,6 +16,15 @@ struct Roles<'r> {
 }
 
 impl<'r> Rules<'r> {
+    /// Compile highlighting files whose scopes are dot-separated names.
+    pub fn highlights(grammar: &Grammar<'_>, files: &[(&str, &'r str)]) -> Result<Self, String> {
+        Self::compile(grammar, "highlight", files, |scope| {
+            scope.split('.').all(|part| {
+                !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            })
+        })
+    }
+
     /// Apply files in grammar inheritance order. Later assignments replace only the addressed
     /// branch or binding. Discard the whole table if any selector is stale.
     pub fn compile(
@@ -114,6 +124,7 @@ impl<'r> Rules<'r> {
         Ok(())
     }
 
+    /// Look up the role of a branch without consulting its parent.
     pub fn get(&self, element: SyntaxElement<'_, '_>) -> Option<&str> {
         self.0.get(&element.origin?)?.node
     }

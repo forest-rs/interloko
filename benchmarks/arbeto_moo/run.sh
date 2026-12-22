@@ -30,6 +30,11 @@ path = "$root/benchmarks/arbeto_moo/$driver.rs"
 arbeto = { path = "$root/crates/arbeto" }
 stats_alloc = { version = "0.1.10", optional = true }
 EOF
+if [ "$driver" = layouts ]; then
+    cat >> "$work/Cargo.toml" <<EOF
+arbeto_example_tools = { path = "$root/examples/arbeto_tools" }
+EOF
+fi
 if [ "$driver" = main ]; then
     moor=$(cd "${MOOR:-$root/../../custodian/moor}" && pwd)
     git -C "$moor" rev-parse HEAD

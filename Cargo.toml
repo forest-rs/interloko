@@ -6,6 +6,7 @@ members = [
     "crates/interloko_runtime",
     "examples/arbeto_languages",
     "examples/arbeto_moo",
+    "examples/arbeto_tools",
     "examples/forty_two",
     "examples/float_calculator",
     "examples/generic_area",

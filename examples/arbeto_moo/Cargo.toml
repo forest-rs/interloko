@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 arbeto.workspace = true
+arbeto_example_tools = { path = "../arbeto_tools" }
 
 [lints]
 workspace = true
