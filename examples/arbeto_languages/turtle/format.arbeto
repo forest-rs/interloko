@@ -6,7 +6,6 @@ properties @predicates
 pair @objects
 property-list @brackets
 collection @collection
-directive @verbatim
 iri @verbatim
 literal @verbatim
 blank @verbatim

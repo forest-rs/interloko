@@ -1,11 +1,12 @@
-//! Exercise the bundled selectors through the public command line.
+//! Exercise the bundled syntax tools through the public command line.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-fn highlight(language: &str, source: &str) -> String {
+fn run(args: &[&str], source: &str) -> String {
     let mut child = Command::new(env!("CARGO_BIN_EXE_arbeto_languages"))
-        .args([language, "--highlight", "-"])
+        .args(args)
+        .arg("-")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -24,6 +25,26 @@ fn highlight(language: &str, source: &str) -> String {
         String::from_utf8_lossy(&result.stderr)
     );
     String::from_utf8(result.stdout).unwrap()
+}
+
+fn highlight(language: &str, source: &str) -> String {
+    run(&[language, "--highlight"], source)
+}
+
+#[test]
+fn preview_edits_only_in_the_selected_intact_statement() {
+    let file = "<a><b>, .\n<s><p>1,2.\n<x><y>3.\n";
+    assert_eq!(
+        run(
+            &["turtle", "--format", "--edits", "--range", "13..13"],
+            file
+        ),
+        "13..13 \" \"\n16..16 \" \"\n18..18 \" \"\n19..19 \" \"\n"
+    );
+    assert_eq!(
+        run(&["turtle", "--format", "--range", "13..13"], file),
+        "<a><b>, .\n<s> <p> 1, 2 .\n<x><y>3.\n"
+    );
 }
 
 #[test]

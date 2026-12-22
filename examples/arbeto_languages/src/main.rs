@@ -8,13 +8,58 @@ use arbeto::{Grammar, Parse, parse_grammar_source};
 mod smalltalk;
 mod turtle;
 
-const USAGE: &str = "usage: arbeto_languages smalltalk [--format [--width N]|--rename OLD NEW|--round-trip|--highlight|--recover] [file|-]\n       arbeto_languages turtle [--format [--width N]|--round-trip|--highlight|--recover] [file|-]";
+const USAGE: &str = "usage: arbeto_languages smalltalk [--format [--width N]|--rename OLD NEW|--round-trip|--highlight|--recover] [file|-]\n       arbeto_languages turtle [--format [--width N] [--range START..END] [--edits]|--round-trip|--highlight|--recover] [file|-]";
 
 enum Command {
     Run(fn(&str) -> Result<String, String>),
     Recover,
     Rename(String, String),
-    Format(usize),
+    FormatSmalltalk(usize),
+    FormatTurtle {
+        width: usize,
+        range: Option<arbeto::Span>,
+        edits: bool,
+    },
+}
+
+fn format_command(
+    language: &str,
+    args: &mut std::iter::Peekable<impl Iterator<Item = String>>,
+) -> Result<Command, String> {
+    let mut width = None;
+    let mut range = None;
+    let mut edits = false;
+    while let Some(flag) = args.next_if(|s| s.starts_with("--")) {
+        match flag.as_str() {
+            "--width" if width.is_none() => {
+                width = Some(
+                    args.next()
+                        .and_then(|s| s.parse().ok())
+                        .filter(|&w| w > 0)
+                        .ok_or("expected a positive width")?,
+                );
+            }
+            "--range" if language == "turtle" && range.is_none() => {
+                let value = args.next().ok_or(USAGE)?;
+                let (start, end) = value.split_once("..").ok_or(USAGE)?;
+                range = Some(arbeto::Span::new(
+                    start.parse().map_err(|_| USAGE)?,
+                    end.parse().map_err(|_| USAGE)?,
+                ));
+            }
+            "--edits" if language == "turtle" && !edits => edits = true,
+            _ => return Err(USAGE.into()),
+        }
+    }
+    let width = width.unwrap_or(80);
+    Ok(match language {
+        "smalltalk" => Command::FormatSmalltalk(width),
+        _ => Command::FormatTurtle {
+            width,
+            range,
+            edits,
+        },
+    })
 }
 
 fn run() -> Result<(), String> {
@@ -33,17 +78,7 @@ fn run() -> Result<(), String> {
         ("turtle", Some("--round-trip")) => Command::Run(turtle::round_trip),
         ("smalltalk", Some("--highlight")) => Command::Run(smalltalk::highlight),
         ("turtle", Some("--highlight")) => Command::Run(turtle::highlight),
-        (_, Some("--format")) => {
-            let width = if args.next_if(|s| s == "--width").is_some() {
-                args.next()
-                    .and_then(|s| s.parse().ok())
-                    .filter(|&w| w > 0)
-                    .ok_or("expected a positive width")?
-            } else {
-                80
-            };
-            Command::Format(width)
-        }
+        (_, Some("--format")) => format_command(&language, &mut args)?,
         ("smalltalk", Some("--rename")) => {
             Command::Rename(args.next().ok_or(USAGE)?, args.next().ok_or(USAGE)?)
         }
@@ -69,10 +104,21 @@ fn run() -> Result<(), String> {
         Some(path) => fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?,
     };
     let output = match command {
-        Command::Format(width) => match language.as_str() {
-            "smalltalk" => smalltalk::format(&input, width)?,
-            _ => turtle::format(&input, width)?,
-        },
+        Command::FormatSmalltalk(width) => smalltalk::format(&input, width)?,
+        Command::FormatTurtle {
+            width,
+            range,
+            edits,
+        } => {
+            let changes = turtle::format_edits(&input, width, range)?;
+            if edits {
+                for (span, replacement) in changes.edits() {
+                    println!("{}..{} {replacement:?}", span.start, span.end);
+                }
+                return Ok(());
+            }
+            changes.apply()
+        }
         Command::Run(run) => run(&input)?,
         Command::Rename(old, new) => smalltalk::rename(&input, &old, &new)?,
         Command::Recover => return recover(&language, &input),
