@@ -23,14 +23,15 @@ pub struct Mark {
 
 impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
     #[inline]
-    pub fn run(
-        source: &'s str,
+    pub fn run<const PREFIX: bool>(
+        cursor: &mut &'s str,
         offset: usize,
         out: &mut R,
         limit: Option<usize>,
         skip: bool,
         root: impl FnOnce(&mut State<'_, 's, R>) -> Step<R::Error>,
     ) -> Result<usize, ReduceError<R::Error>> {
+        let source = *cursor;
         offset
             .checked_add(source.len())
             .ok_or(ReduceError::OffsetOverflow)?;
@@ -48,12 +49,22 @@ impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
             if skip {
                 s.skip()?;
             }
+            let start = s.pos;
             root(&mut s)?;
-            if skip {
-                s.skip()?;
-            }
-            if s.pos != source.len() {
-                return Err(s.miss());
+            if PREFIX {
+                // Only commit a record that made progress beyond leading
+                // trivia. Leave separators for the next consumer.
+                if s.pos == start {
+                    return Err(s.miss());
+                }
+                *cursor = &source[s.pos..];
+            } else {
+                if skip {
+                    s.skip()?;
+                }
+                if s.pos != source.len() {
+                    return Err(s.miss());
+                }
             }
             Ok(budget - s.remaining)
         })();
@@ -165,6 +176,24 @@ impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
                 Ok(false)
             }
             Err(error) => Err(error),
+        }
+    }
+
+    #[inline]
+    pub fn test(
+        &mut self,
+        positive: bool,
+        body: impl FnOnce(&mut Self) -> Step<R::Error>,
+    ) -> Step<R::Error> {
+        let mark = self.mark();
+        let matched = self.attempt(body)?;
+        if matched {
+            self.rewind(mark);
+        }
+        if matched == positive {
+            Ok(())
+        } else {
+            Err(self.miss())
         }
     }
 

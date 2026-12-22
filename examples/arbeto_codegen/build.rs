@@ -12,5 +12,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out.join("messages.rs"),
         codegen::reduce(&messages::grammar(), "file")?,
     )?;
+    // Exercise nullable roots and speculative callbacks in the prefix tests.
+    let probe = Grammar::compile(
+        "
+        rule record = (&word !reserved word `;`)?
+        rule word token = [a-z]+
+        rule reserved = `end`
+    ",
+    )?;
+    fs::write(out.join("probe.rs"), codegen::reduce(&probe, "record")?)?;
     Ok(())
 }

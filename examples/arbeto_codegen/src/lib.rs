@@ -123,6 +123,46 @@ mod tests {
         }
     }
 
+    mod probe {
+        include!(concat!(env!("OUT_DIR"), "/probe.rs"));
+    }
+
+    #[test]
+    fn prefixes_commit_only_nonempty_records_and_rewind_lookahead() {
+        let mut trace = Trace::default();
+        let mut rest = " a; b; end;";
+        probe::reduce_prefix(&mut rest, 20, &mut trace).unwrap();
+        assert_eq!(rest, " b; end;");
+        assert_eq!(trace.0.len(), 2);
+        assert_eq!(trace.0[0].0.span, Span::new(21, 22));
+        let saved = trace.0.clone();
+        let mut copy = rest;
+        let work = probe::reduce_prefix(&mut copy, 23, &mut ()).unwrap();
+        for limit in 0..work {
+            assert!(matches!(
+                probe::reduce_prefix_with_limit(&mut rest, 23, &mut trace, limit),
+                Err(ReduceError::WorkLimit { .. })
+            ));
+            assert_eq!(rest, " b; end;");
+            assert_eq!(trace.0, saved);
+        }
+        probe::reduce_prefix_with_limit(&mut rest, 23, &mut trace, work).unwrap();
+        assert_eq!(rest, " end;");
+        assert_eq!(trace.0[2].0.span, Span::new(24, 25));
+        let saved = trace.0.clone();
+        for input in [rest, "", "  ", "broken", "stop;"] {
+            let mut cursor = input;
+            let error = probe::reduce_prefix(&mut cursor, 26, &mut trace).unwrap_err();
+            if input == "stop;" {
+                assert!(matches!(error, ReduceError::Output { .. }));
+            } else {
+                assert!(matches!(error, ReduceError::NoMatch { .. }));
+            }
+            assert_eq!(trace.0, saved);
+            assert_eq!(cursor, input);
+        }
+    }
+
     #[test]
     fn coordinates_and_truncated_facets() {
         let grammar = Grammar::compile(include_str!("../facet.arbeto")).unwrap();
