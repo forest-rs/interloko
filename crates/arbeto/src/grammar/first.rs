@@ -9,7 +9,7 @@ use super::{Grammar, RuleExpression, TriviaMode};
 /// Conservative set of possible leading ASCII characters. A full set
 /// also covers nullable expressions. Non-ASCII input uses normal matching.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct First(u128);
+pub(crate) struct First(pub(crate) u128);
 
 impl First {
     pub const ANY: Self = Self(u128::MAX);
@@ -48,6 +48,7 @@ impl First {
         }
     }
 
+    #[inline]
     pub fn allows(self, input: &[u8]) -> bool {
         self == Self::ANY
             || input

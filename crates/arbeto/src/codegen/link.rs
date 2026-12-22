@@ -2,13 +2,19 @@
 //! separates ordinary Rust calls from rules that need a continuation.
 
 use super::*;
+use crate::grammar::First;
 
 pub(super) type Rules<'a, 'g> = BTreeMap<DeclarationId, Rule<'a, 'g>>;
+
+pub(super) struct Site {
+    pub id: DeclarationId,
+    pub first: First,
+}
 
 pub(super) struct Rule<'a, 'g> {
     pub target: ResolvedRule<'a, 'g>,
     pub skip: bool,
-    pub calls: BTreeMap<usize, DeclarationId>,
+    pub calls: BTreeMap<usize, Site>,
     // Generated block number for the start of a resumable rule.
     pub entry: Option<usize>,
 }
@@ -44,11 +50,26 @@ pub(super) fn link<'a, 'g>(
             match program.op(pc) {
                 Op::Branch(distance) => author = target.owner.author(distance),
                 Op::Call(call) => {
-                    let child = call
+                    let (scope, slot) = call
                         .target(grammar, author)
-                        .and_then(|(scope, slot)| scope.resolve_call(slot))
                         .ok_or_else(|| fail("unresolved call"))?;
-                    calls.insert(pc, child.id);
+                    let child = scope
+                        .resolve_call(slot)
+                        .ok_or_else(|| fail("unresolved call"))?;
+                    // The retry guard sees the current cursor before the
+                    // callee skips trivia. Only predict on that same byte.
+                    let first = if skips(grammar, &child) {
+                        First::ANY
+                    } else {
+                        scope.prediction(slot, grammar).0
+                    };
+                    calls.insert(
+                        pc,
+                        Site {
+                            id: child.id,
+                            first,
+                        },
+                    );
                     callers.entry(child.id).or_default().push(id);
                     pending.push(child);
                 }

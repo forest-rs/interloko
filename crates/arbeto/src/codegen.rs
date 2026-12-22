@@ -209,7 +209,7 @@ impl Rule<'_, '_> {
         match program.op(*pc) {
             Op::Branch(_) => {}
             Op::Call(_) => {
-                let id = self.calls[pc];
+                let id = self.calls[pc].id;
                 let child = &rules[&id];
                 if !clean && child.skip {
                     code.line("s.skip()?;");
