@@ -7,10 +7,10 @@ pub(super) fn emit(output: &mut String, rules: &Rules<'_, '_>, root: Declaration
     let mut code = Body::default();
     let id = root.0;
     code.open(format_args!(
-        "\nfn rule_{id}<'s, R: Reducer<'static, 's>>(s: &mut State<'_, 's, R>, emit: bool) -> Step<R::Error> {{"
+        "\nfn rule_{id}<'s, R: Reducer<'static, 's>>(s: &mut State<'_, 's, R>, emit: bool, stack: &mut ::arbeto::__generated::Stack) -> Step<R::Error> {{"
     ));
     code.open(format_args!(
-        "s.drive({entry}, emit, |s, stack, pc| match pc {{"
+        "s.drive(stack, {entry}, emit, |s, stack, pc| match pc {{"
     ));
     for rule in rules.values() {
         if let Some(base) = rule.entry {

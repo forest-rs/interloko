@@ -4,6 +4,7 @@
 
 use super::{Mark, ReduceError, Reducer, State, Step};
 use alloc::vec::Vec;
+use core::num::NonZeroUsize;
 
 const DONE: usize = usize::MAX;
 
@@ -12,33 +13,42 @@ struct Call {
     resume: usize,
     start: Mark,
     emit: bool,
-    origin: Option<(usize, usize)>,
-    label: Option<&'static str>,
 }
 
 struct Retry {
     depth: usize,
     mark: Mark,
-    target: Option<usize>,
+    // Every retry jumps forward, so block zero cannot be a target.
+    target: Option<NonZeroUsize>,
 }
 
 #[derive(Default)]
 pub struct Stack {
     calls: Vec<Call>,
     retries: Vec<Retry>,
+    // The compiler only forwards labels through the final, infallible
+    // suffix of a rule. No child call can intervene before finish.
+    origin: Option<(usize, usize)>,
+    label: Option<&'static str>,
 }
 
 impl<'s, R: Reducer<'static, 's>> State<'_, 's, R> {
     pub fn drive(
         &mut self,
+        stack: &mut Stack,
         entry: usize,
         emit: bool,
         step: impl Fn(&mut Self, &mut Stack, usize) -> Result<usize, ReduceError<R::Error>>,
     ) -> Step<R::Error> {
-        let mut stack = Stack::default();
+        // A failed parse may have exited with calls and retries pending.
+        // The stacks only hold marks, offsets and static grammar metadata.
+        stack.calls.clear();
+        stack.retries.clear();
+        stack.origin = None;
+        stack.label = None;
         let mut pc = stack.call(self, entry, DONE, emit)?;
         while pc != DONE {
-            pc = match step(self, &mut stack, pc) {
+            pc = match step(self, stack, pc) {
                 Ok(next) => next,
                 Err(error @ ReduceError::NoMatch { .. }) => stack.retry(self).ok_or(error)?,
                 Err(error) => return Err(error),
@@ -74,8 +84,6 @@ impl Stack {
             resume,
             start: s.mark(),
             emit,
-            origin: None,
-            label: None,
         });
         Ok(entry)
     }
@@ -87,12 +95,12 @@ impl Stack {
 
     #[inline]
     pub fn origin(&mut self, origin: (usize, usize)) {
-        self.calls.last_mut().unwrap().origin = Some(origin);
+        self.origin = Some(origin);
     }
 
     #[inline]
     pub fn label(&mut self, label: &'static str) {
-        self.calls.last_mut().unwrap().label = Some(label);
+        self.label = Some(label);
     }
 
     #[inline]
@@ -103,13 +111,10 @@ impl Stack {
         default: (usize, usize),
     ) -> Result<usize, ReduceError<R::Error>> {
         let frame = self.calls.pop().unwrap();
+        let origin = self.origin.take().unwrap_or(default);
+        let label = self.label.take();
         if frame.emit {
-            s.finish(
-                frame.start,
-                name,
-                frame.origin.unwrap_or(default),
-                frame.label,
-            )?;
+            s.finish(frame.start, name, origin, label)?;
         }
         Ok(frame.resume)
     }
@@ -119,7 +124,7 @@ impl Stack {
         self.retries.push(Retry {
             depth: self.calls.len(),
             mark,
-            target,
+            target: target.map(|pc| NonZeroUsize::new(pc).unwrap()),
         });
     }
 
@@ -133,7 +138,7 @@ impl Stack {
             if let Some(target) = retry.target {
                 self.calls.truncate(retry.depth);
                 s.rewind(retry.mark);
-                return Some(target);
+                return Some(target.get());
             }
         }
         None
@@ -165,7 +170,7 @@ impl Stack {
         }
         s.charge(1)?;
         retry.mark = s.mark();
-        retry.target = Some(after);
+        retry.target = NonZeroUsize::new(after);
         Ok(operand)
     }
 }

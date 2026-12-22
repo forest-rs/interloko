@@ -57,6 +57,7 @@ fn json_matches_the_interpreter_including_labels_spans_and_parent_marks() {
 #[test]
 fn recursive_prefix_keeps_the_previous_record_on_failure() {
     let mut trace = Trace::default();
+    let mut parser = json::Parser::default();
     let mut rest = r#"[{}] {"items":[true,false,0.25]} tail"#;
     json::reduce_prefix(&mut rest, 100, &mut trace).unwrap();
     assert_eq!(rest, r#"{"items":[true,false,0.25]} tail"#);
@@ -66,7 +67,7 @@ fn recursive_prefix_keeps_the_previous_record_on_failure() {
     assert_eq!(copy, "tail");
     for limit in 0..work {
         let mut cursor = rest;
-        let result = json::reduce_prefix_with_limit(&mut cursor, 105, &mut trace, limit);
+        let result = parser.reduce_prefix_with_limit(&mut cursor, 105, &mut trace, limit);
         assert!(
             matches!(result, Err(ReduceError::WorkLimit { .. })),
             "{limit}: {result:?}"
@@ -74,7 +75,9 @@ fn recursive_prefix_keeps_the_previous_record_on_failure() {
         assert_eq!(cursor, rest);
         assert_eq!(trace.0, saved);
     }
-    json::reduce_prefix_with_limit(&mut rest, 105, &mut trace, work).unwrap();
+    parser
+        .reduce_prefix_with_limit(&mut rest, 105, &mut trace, work)
+        .unwrap();
     assert_eq!(rest, "tail");
     let labels: Vec<_> = trace
         .0
