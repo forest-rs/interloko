@@ -11,6 +11,13 @@ const TONEL: &str = "grammar tonel extends smalltalk\nrule in-file = pattern `[`
 const REVISION: &str = "ca6890ad99ddd74af1bedb47d648ac645a0188e5";
 
 fn fetch(package: &str, class: &str) -> String {
+    if let Some(src) = std::env::var_os("PHARO_SOURCE_DIR") {
+        let path = std::path::PathBuf::from(src)
+            .join(package)
+            .join(format!("{class}.class.st"));
+        return std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    }
     let url = format!(
         "https://raw.githubusercontent.com/pharo-project/pharo/{REVISION}/src/{package}/{class}.class.st"
     );
@@ -30,6 +37,7 @@ fn fetch(package: &str, class: &str) -> String {
 #[ignore = "downloads pinned Pharo 15 sources with curl"]
 fn pharo_methods_keep_file_coordinates() {
     let grammar = crate::compile(GRAMMAR, &[TONEL]);
+    let scopes = super::highlight_rules(&grammar).unwrap();
     let mut parser = grammar.parser();
     let editing = crate::compile(GRAMMAR, &[TONEL, super::EDITING]);
     let mut editor = editing.parser();
@@ -108,6 +116,10 @@ fn pharo_methods_keep_file_coordinates() {
                     assert_eq!(next, node.span().end);
                 }
             }
+            // Nested sends can separate two parts of the outer selector.
+            // Match the visitor's source order against the semantic messages.
+            let mut expected_parts = Vec::new();
+            let mut declaration = true;
             let mut actions = tree
                 .walk()
                 .filter_map(|node| node.action(&grammar).map(|a| (node, a)));
@@ -130,10 +142,29 @@ fn pharo_methods_keep_file_coordinates() {
                 );
                 for part in &message.selector {
                     assert!(tree.path_to_offset(part.start).any(|n| n.span() == *part));
+                    expected_parts.push((*part, declaration));
                     parts += 1;
                 }
                 messages += 1;
+                declaration = false;
             });
+            expected_parts.sort_by_key(|(span, _)| span.start);
+            let mut highlighted = Vec::new();
+            arbeto_example_tools::visit_highlights(
+                &grammar,
+                "in-file",
+                input,
+                start,
+                &scopes,
+                |e, scope| {
+                    assert_eq!(e.text, &file[e.span.start..e.span.end]);
+                    if matches!(scope, "method.declaration" | "method.send") {
+                        highlighted.push((e.span, scope == "method.declaration"));
+                    }
+                },
+            )
+            .unwrap();
+            assert_eq!(highlighted, expected_parts, "{class} >> {header}");
             assert!(actions.next().is_none());
             count += 1;
         }

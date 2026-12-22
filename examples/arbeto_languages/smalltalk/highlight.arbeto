@@ -1,0 +1,18 @@
+// A keyword selector can have several parts separated by arguments.
+unary-pattern:selector @method.declaration
+binary-pattern:selector @method.declaration
+keyword-pattern:part @method.declaration
+unary-send:selector @method.send
+binary-send:selector @method.send
+keyword-send:part @method.send
+
+trivia#comment @comment
+variable @variable
+identifier @identifier
+keyword @keyword
+number @number
+byte @number
+string @string
+character @character
+symbol @symbol
+bare-symbol @symbol

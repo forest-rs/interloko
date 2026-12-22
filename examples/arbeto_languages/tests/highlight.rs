@@ -1,0 +1,82 @@
+//! Exercise the bundled selectors through the public command line.
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+fn highlight(language: &str, source: &str) -> String {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_arbeto_languages"))
+        .args([language, "--highlight", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(source.as_bytes())
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    String::from_utf8(result.stdout).unwrap()
+}
+
+#[test]
+fn keyword_parts_have_separate_declaration_and_send_spans() {
+    let source = r#"at: i put: v "π" ^ self at: i put: v"#;
+    assert_eq!(
+        highlight("smalltalk", source),
+        r#"0..3 method.declaration "at:"
+4..5 variable "i"
+6..10 method.declaration "put:"
+11..12 variable "v"
+13..17 comment "\"π\""
+20..24 variable "self"
+25..28 method.send "at:"
+29..30 variable "i"
+31..35 method.send "put:"
+36..37 variable "v"
+"#
+    );
+}
+
+#[test]
+fn smalltalk_literals_and_sends_keep_their_complete_spelling() {
+    let text = highlight("smalltalk", "size ^ self size + 12");
+    assert!(text.contains("0..4 method.declaration \"size\""));
+    assert!(text.contains("12..16 method.send \"size\""));
+    assert!(text.contains("17..18 method.send \"+\""));
+    assert!(text.contains("19..21 number \"12\""));
+}
+
+#[test]
+fn turtle_and_sparql_directives_share_term_scopes() {
+    let source = "@prefix x: <x> .\nPREFIX y: <y>\nx:a x:a x:a .";
+    assert_eq!(
+        highlight("turtle", source),
+        r#"0..7 keyword.directive "@prefix"
+8..10 namespace "x:"
+11..14 iri "<x>"
+17..23 keyword.sparql "PREFIX"
+24..26 namespace "y:"
+27..30 iri "<y>"
+31..34 subject "x:a"
+35..38 predicate "x:a"
+39..42 iri "x:a"
+"#
+    );
+}
+
+#[test]
+fn collections_and_property_lists_keep_nested_comments_and_terms_visible() {
+    let text = highlight("turtle", "(<a> # π\n <b>) <p> [ <q> \"è\"@fr ] .");
+    assert!(text.contains("5..9 comment \"# π\""));
+    assert!(text.contains("22..25 predicate \"<q>\""));
+    assert!(text.contains("26..30 string \"\\\"è\\\"\""));
+    assert!(text.contains("30..33 string.language \"@fr\""));
+}

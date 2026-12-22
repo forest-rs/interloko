@@ -12,27 +12,47 @@ pub const DAMAGED: &str = include_str!("../recover.st");
 const GRAMMAR: &str = include_str!("../smalltalk.arbeto");
 const EDITING: &str = include_str!("../smalltalk-recover.arbeto");
 
+fn method_error(
+    grammar: &Grammar<'static>,
+    source: &str,
+    error: arbeto::ParseError<'static>,
+) -> String {
+    // Only pay for farthest-failure tracking after an unsuccessful parse.
+    let detail = grammar.diagnose("method", source, 0, 0);
+    let error = if detail.span.start > error.span.start {
+        detail
+    } else {
+        error
+    };
+    let label = if error.expected.contains(&ExpectedFragment::Rule("primary")) {
+        Some("an expression")
+    } else if error.expected == [ExpectedFragment::NegativeLookahead] {
+        Some("end of method")
+    } else {
+        None
+    };
+    super::diagnostic(source, &error, label)
+}
+
+fn highlight_rules(grammar: &Grammar<'_>) -> Result<arbeto_example_tools::Rules<'static>, String> {
+    arbeto_example_tools::Rules::highlights(
+        grammar,
+        &[("smalltalk", include_str!("../smalltalk/highlight.arbeto"))],
+    )
+}
+
+/// Mark declarations and sends one selector part at a time.
+pub fn highlight(source: &str) -> Result<String, String> {
+    let grammar = super::compile(GRAMMAR, &[]);
+    arbeto_example_tools::highlight(&grammar, "method", source, &highlight_rules(&grammar)?)
+        .map_err(|error| method_error(&grammar, source, error))
+}
+
 fn method<'s>(grammar: &Grammar<'static>, source: &'s str) -> Result<Method<'s>, String> {
     let tree = grammar
         .parser()
         .parse("method", source, 0)
-        .map_err(|error| {
-            // Only pay for farthest-failure tracking after an unsuccessful parse.
-            let detail = grammar.diagnose("method", source, 0, 0);
-            let error = if detail.span.start > error.span.start {
-                detail
-            } else {
-                error
-            };
-            let label = if error.expected.contains(&ExpectedFragment::Rule("primary")) {
-                Some("an expression")
-            } else if error.expected == [ExpectedFragment::NegativeLookahead] {
-                Some("end of method")
-            } else {
-                None
-            };
-            super::diagnostic(source, &error, label)
-        })?;
+        .map_err(|error| method_error(grammar, source, error))?;
     Method::lower(grammar, tree)
 }
 

@@ -1,6 +1,7 @@
 # Arbeto language examples
 
-Both hosts depend only on Arbeto. Each parses the entire input before
+Both hosts use Arbeto and the [shared example tools](../arbeto_tools).
+Each parses the entire input before
 interpreting the selected actions. Run a bundled sample from the workspace
 root, append a file name, or pass `-` for standard input.
 
@@ -19,6 +20,19 @@ these comparisons should produce no output.
 ```sh
 cargo run -q -p arbeto_languages -- smalltalk --round-trip | cmp - examples/arbeto_languages/select.st
 cargo run -q -p arbeto_languages -- turtle --round-trip | cmp - examples/arbeto_languages/garden.ttl
+```
+
+## Highlighting
+
+`--highlight` prints half-open UTF-8 byte ranges, scopes and escaped text.
+The [Smalltalk selectors](smalltalk/highlight.arbeto) distinguish a method
+declaration from a send, even when both spell the selector the same way.
+The [Turtle selectors](turtle/highlight.arbeto) distinguish subjects and
+predicates. A [SPARQL layer](sparql/highlight.arbeto) specializes directives.
+
+```sh
+printf 'size ^ self size' | cargo run -q -p arbeto_languages -- smalltalk --highlight -
+printf '<x> <x> <x> .' | cargo run -q -p arbeto_languages -- turtle --highlight -
 ```
 
 ## Smalltalk
@@ -64,10 +78,12 @@ receiver's class. It does not follow dynamic dispatch or reflective uses.
 
 The [opt-in test](src/smalltalk/pharo.rs) uses `curl` to read six class
 files at a [pinned Pharo 15 revision](https://github.com/pharo-project/pharo/tree/ca6890ad99ddd74af1bedb47d648ac645a0188e5/src).
+Set `PHARO_SOURCE_DIR` to the revision's `src` directory for an offline run.
 It adds a grammar layer for the method brackets and parses 806 methods
 in place. The test checks selectors against the headers, checks borrowed
 and owned spans against the original files, and compares the AST's
-messages and arguments with the matched actions. It does not run Pharo.
+messages and arguments with the matched actions. It checks all 6,275 highlighted
+selector parts against the AST in file coordinates. It does not run Pharo.
 
 ```sh
 cargo test -p arbeto_languages pharo_methods -- --ignored --nocapture

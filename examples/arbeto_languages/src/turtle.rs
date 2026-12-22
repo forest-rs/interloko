@@ -13,6 +13,23 @@ fn grammar() -> arbeto::Grammar<'static> {
     )
 }
 
+/// Show RDF terms and directives before expanding the graph.
+pub fn highlight(source: &str) -> Result<String, String> {
+    let grammar = grammar();
+    let rules = arbeto_example_tools::Rules::highlights(
+        &grammar,
+        &[
+            ("turtle", include_str!("../turtle/highlight.arbeto")),
+            (
+                "sparql-directives",
+                include_str!("../sparql/highlight.arbeto"),
+            ),
+        ],
+    )?;
+    arbeto_example_tools::highlight(&grammar, "document", source, &rules)
+        .map_err(|error| super::diagnostic(source, &error, None))
+}
+
 // Preserve the relationship between expanded triples and their shared
 // source statement. A term points to its complete original spelling.
 struct Document<'s> {
