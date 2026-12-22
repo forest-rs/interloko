@@ -3,10 +3,14 @@
 mod fixture;
 mod measure;
 
-use arbeto::{CollectInto, Grammar, SyntaxEvent, parse_grammar_source};
+mod verb {
+    include!(concat!(env!("OUT_DIR"), "/verb.rs"));
+}
+
+use arbeto::{CollectInto, Grammar, Span, SyntaxEvent, parse_grammar_source};
 use std::hint::black_box;
 
-fn compare(grammar: &Grammar<'static>, root: &'static str, inputs: &[(&str, &str)]) -> usize {
+fn compare(grammar: &Grammar<'static>, root: &'static str, inputs: &[(&str, &str)]) -> Vec<Span> {
     let collect = |direct: bool| {
         let mut parser = grammar.parser();
         let mut refs = Vec::new();
@@ -39,13 +43,44 @@ fn compare(grammar: &Grammar<'static>, root: &'static str, inputs: &[(&str, &str
             black_box(collect(direct));
         });
     }
-    expected.len()
+    expected
+}
+
+fn generated(inputs: &[(&str, &str)]) -> Vec<Span> {
+    let mut parser = verb::Parser::default();
+    let mut refs = Vec::new();
+    let mut offset = 0;
+    for &(_, body) in inputs {
+        let mut objects = CollectInto::new(&mut refs, |m| (m.rule == "object").then_some(m.span));
+        parser.reduce(body, offset, &mut objects).unwrap();
+        offset += body.len();
+    }
+    refs
 }
 
 fn main() {
     let file = std::fs::read_to_string(std::env::args().nth(1).unwrap()).unwrap();
     let mut grammar = fixture::grammar();
-    compare(&grammar, "verb", &fixture::verbs(&file));
+    let inputs = fixture::verbs(&file);
+    let expected = compare(&grammar, "verb", &inputs);
+    assert_eq!(expected, generated(&inputs));
+    measure::measure_batch("verb generated", || {
+        black_box(generated(&inputs));
+    });
+
+    // Recognition isolates the cost of the grammar from the reducer.
+    measure::measure_batch("verb recognize (interpreter)", || {
+        let mut parser = grammar.parser();
+        for &(_, body) in &inputs {
+            parser.reduce("verb", black_box(body), 0, &mut ()).unwrap();
+        }
+    });
+    measure::measure_batch("verb recognize (generated)", || {
+        let mut parser = verb::Parser::default();
+        for &(_, body) in &inputs {
+            parser.reduce(black_box(body), 0, &mut ()).unwrap();
+        }
+    });
 
     // One large record stresses storage within a region. Use the same
     // object rule without parsing every item as a general expression.
@@ -59,5 +94,8 @@ fn main() {
         ))
         .unwrap();
     let list = format!("{{{}#2}}", "#2,".repeat(99_999));
-    assert_eq!(compare(&grammar, "objects", &[("list", &list)]), 100_000);
+    assert_eq!(
+        compare(&grammar, "objects", &[("list", &list)]).len(),
+        100_000
+    );
 }
