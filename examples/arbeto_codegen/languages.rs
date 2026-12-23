@@ -1,23 +1,43 @@
 //! Grammars shared by the build script and interpreter comparisons.
 use arbeto::{Grammar, parse_grammar_source};
 
+#[path = "../../crates/interloko_compiler/src/grammar_frontend/source_rules.rs"]
+mod source_rules;
+
+pub fn interloko() -> Grammar<'static> {
+    Grammar::from_source(source_rules::parse_source_rules(include_str!(
+        "../../crates/interloko_compiler/grammars/base_loko.arbeto"
+    )))
+    .unwrap()
+}
+
 pub fn smalltalk() -> Grammar<'static> {
     Grammar::compile(include_str!("../arbeto_languages/smalltalk.arbeto")).unwrap()
 }
 
 pub fn shapes() -> Grammar<'static> {
-    Grammar::compile(
+    let mut source = parse_grammar_source(
         "
         rule root inline = value:item
         rule item inline = `(` item `)` | leaf
-        rule leaf inline = keyword | word | marked | action
+        rule leaf inline = keyword | word | marked | action | digits
+        rule digits token = digit+
+        rule digit raw = [0-9]
         rule keyword token = `new`
         rule word token = [a-z]+
         rule marked inline = [!] #bang | [?]
         rule action inline = [+] => add()
     ",
-    )
-    .unwrap()
+    );
+    for rule in &mut source.rules {
+        match rule.name {
+            "digit" => rule.excluded_text.push("0"),
+            "word" => rule.excluded_text.push("for"),
+            "item" => rule.excluded_text.push("(blocked)"),
+            _ => {}
+        }
+    }
+    Grammar::from_source(source).unwrap()
 }
 
 pub fn moo() -> Grammar<'static> {
@@ -26,6 +46,17 @@ pub fn moo() -> Grammar<'static> {
         [parse_grammar_source(include_str!(
             "../arbeto_moo/verb.arbeto"
         ))],
+    )
+    .unwrap()
+}
+
+pub fn forwarded() -> Grammar<'static> {
+    Grammar::compile(
+        "
+        rule root = wrap<word> | wrap<`+`> | wrap<[0-9]>
+        rule wrap<x> = x | `(` wrap<x> `)`
+        rule word token = [a-z]+
+        ",
     )
     .unwrap()
 }

@@ -24,8 +24,7 @@ struct Retry {
 pub struct Stack {
     calls: Vec<Call>,
     retries: Vec<Retry>,
-    // The compiler only forwards labels through the final, infallible
-    // suffix of a rule. No child call can intervene before finish.
+    // No child call can intervene between selecting a label and finish.
     label: Option<&'static str>,
 }
 
@@ -86,6 +85,10 @@ impl Stack {
         Ok(entry)
     }
 
+    pub fn start(&self) -> Mark {
+        self.calls.last().unwrap().start
+    }
+
     #[inline]
     pub fn emit(&self) -> bool {
         self.calls.last().unwrap().emit
@@ -131,6 +134,8 @@ impl Stack {
     }
 
     fn retry<'s, R: Output<'s>>(&mut self, s: &mut State<'_, 's, R>) -> Option<usize> {
+        // A text exclusion can reject a branch after it selected a label.
+        self.label = None;
         while let Some(retry) = self.retries.pop() {
             if let Some(target) = retry.target {
                 self.calls.truncate(retry.depth);

@@ -5,6 +5,32 @@ use super::{Trace, compare};
 use crate::languages;
 use arbeto::ReduceError;
 
+mod interloko {
+    include!(concat!(env!("OUT_DIR"), "/interloko.rs"));
+}
+
+#[test]
+fn interloko_lists_and_reserved_words() {
+    let grammar = languages::interloko();
+    let mut parser = interloko::Parser::default();
+    for source in [
+        "define function f(a, b) g(a, b,) end;",
+        "define constant x = #[a, b, c];",
+        "define function f(if) end;",
+        "define constant end = 1;",
+        "define function f(a,,b) end;",
+    ] {
+        let expected = grammar.parser().parse("source-file", source, 19);
+        let generated = parser.parse(source, 19);
+        assert_eq!(
+            expected.as_ref().ok().map(|t| t.root()),
+            generated.as_ref().ok().map(|t| t.root()),
+            "{source}"
+        );
+        compare(&grammar, "source-file", source, interloko::reduce);
+    }
+}
+
 mod moo {
     include!(concat!(env!("OUT_DIR"), "/moo.rs"));
 }

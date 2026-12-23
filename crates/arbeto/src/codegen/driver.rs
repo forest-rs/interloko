@@ -7,7 +7,7 @@ use super::*;
 pub(super) fn emit(output: &mut String, rules: &Rules<'_, '_>, root: DeclarationId, entry: usize) {
     let mut code = Body::default();
     let id = root.0;
-    let branch = rules[&root].opening == RuleShape::Node;
+    let branch = rules[&Key::Plain(root)].opening == RuleShape::Node;
     code.open(format_args!(
         "\nfn rule_{id}<'s, R: Output<'s>>(s: &mut State<'_, 's, R>, emit: bool, stack: &mut ::arbeto::__generated::Stack) -> Step<R::Error> {{"
     ));
@@ -35,6 +35,12 @@ fn emit_rule(code: &mut Body, rules: &Rules<'_, '_>, rule: &Rule<'_, '_>, base: 
     let (program, def) = target.program();
     let addr = |pc| base + (pc - def.body.start);
     let finish = |code: &mut Body, branch| {
+        if !target.rule.excluded_text.is_empty() {
+            code.line(format_args!(
+                "s.exclude(stack.start(), &{:?})?;",
+                target.rule.excluded_text
+            ));
+        }
         code.line(format_args!(
             "stack.finish::<_, {}>(s, {:?}, {})?",
             rule.opening == RuleShape::Inline,
@@ -74,10 +80,11 @@ fn emit_rule(code: &mut Body, rules: &Rules<'_, '_>, rule: &Rule<'_, '_>, base: 
         if rule.operand(code, rules, &mut pc) {
             continue;
         }
-        pc += 1;
+        let at = pc;
+        pc = rule.next(pc);
         match op {
-            Op::Call(_) => {
-                let child = &rules[&rule.calls[&(pc - 1)].id];
+            Op::Call(_) | Op::Apply(_) | Op::Parameter(_) => {
+                let child = &rules[&rule.calls[&at].id];
                 let emit = rule.visible();
                 code.line(format_args!(
                     "stack.call::<_, {}, {}>(s, {}, {}, {emit})?",

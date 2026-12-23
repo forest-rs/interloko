@@ -390,6 +390,15 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
         }
     }
 
+    // Compare the entire match before publishing a callback, including
+    // when this rule is hidden inside an enclosing token.
+    pub fn exclude(&mut self, mark: Mark, excluded: &[&str]) -> Step<R::Error> {
+        if excluded.contains(&&self.source[mark.pos..self.pos]) {
+            return Err(self.miss());
+        }
+        Ok(())
+    }
+
     #[inline]
     pub fn finish(
         &mut self,

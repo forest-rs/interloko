@@ -10,7 +10,7 @@ use alloc::{
     vec::Vec,
 };
 use core::fmt::{self, Write};
-use link::{Rule, Rules};
+use link::{Key, Rule, Rules};
 
 use crate::grammar::{
     ResolvedRule,
@@ -51,6 +51,10 @@ impl core::error::Error for GenerateError {}
 ///
 /// Supports consuming recursion, literals, classes, sequences, ordered
 /// choices, labels, bindings, lookahead, optional operands and repetitions.
+/// Rule applications can pass rule names, literal or class terminals and
+/// forwarded parameters. The entry rule itself must take no arguments.
+/// Generation stops after 4096 distinct specializations.
+///
 /// Custom trivia rules can use helpers and `until` delimiters. The trivia
 /// call graph must fit the direct call limit below. Direct left recursion
 /// and other unsupported constructs fail generation. Re-entering an active
@@ -103,7 +107,7 @@ pub fn parser(grammar: &Grammar<'_>, root: &str) -> Result<String, GenerateError
     if rules.values().any(|rule| rule.skip) {
         emit_skip(&mut output, grammar)?;
     }
-    let (fields, stack) = if rules[&root].entry.is_some() {
+    let (fields, stack) = if rules[&Key::Plain(root)].entry.is_some() {
         ("stack: ::arbeto::__generated::Stack", ", &mut self.stack")
     } else {
         ("", "")
@@ -187,7 +191,7 @@ impl Parser {{
     for rule in rules.values().filter(|rule| rule.entry.is_none()) {
         rule.direct(&mut output, &rules, false);
     }
-    if let Some(entry) = rules[&root].entry {
+    if let Some(entry) = rules[&Key::Plain(root)].entry {
         driver::emit(&mut output, &rules, root, entry);
     }
     Ok(output)
@@ -242,7 +246,7 @@ fn skip<'s, R: Output<'s>>(s: &mut State<'_, 's, R>) -> Step<R::Error> {{"
 impl Rule<'_, '_> {
     fn origin(&self, index: usize) -> String {
         let (id, needs_node) = self.target.branch(index);
-        let shape = match self.target.rule.shape {
+        let shape = match link::shape(self.key, &self.target) {
             RuleShape::Token => RuleShape::Token,
             _ if needs_node => RuleShape::Node,
             shape => shape,
@@ -267,11 +271,12 @@ impl Rule<'_, '_> {
     // Both backends emit identical terminals and calls to bounded leaves.
     // A suspended call delegates only the transfer of control to the driver.
     fn operand(&self, code: &mut Body, rules: &Rules<'_, '_>, pc: &mut usize) -> bool {
-        let (program, def) = self.target.program();
+        let (_, def) = self.target.program();
+        let (program, op) = self.instruction(*pc);
         let clean = *pc == def.body.start && self.skip;
-        match program.op(*pc) {
+        match op {
             Op::Branch(_) => {}
-            Op::Call(_) => {
+            Op::Call(_) | Op::Apply(_) => {
                 let id = self.calls[pc].id;
                 let child = &rules[&id];
                 if !clean && child.skip {
@@ -280,7 +285,7 @@ impl Rule<'_, '_> {
                 if child.entry.is_some() {
                     return false;
                 }
-                code.line(format_args!("rule_{}(s, {})?;", id.0, self.visible()));
+                code.line(format_args!("rule_{id}(s, {})?;", self.visible()));
             }
             Op::Match(index) => {
                 let (terminal, class) = program.terminal(index);
@@ -307,7 +312,10 @@ impl Rule<'_, '_> {
                     Op::Call(_) if self.target.rule.shape == RuleShape::Token => {
                         let child = &rules[&self.calls[&(*pc + 1)].id];
                         let (program, def) = child.target.program();
-                        if child.skip || def.body.len() != 1 {
+                        if child.skip
+                            || !child.target.rule.excluded_text.is_empty()
+                            || def.body.len() != 1
+                        {
                             return false;
                         }
                         let Op::Match(i) = program.op(def.body.start) else {
@@ -331,7 +339,7 @@ impl Rule<'_, '_> {
             }
             _ => return false,
         }
-        *pc += 1;
+        *pc = self.next(*pc);
         true
     }
 
@@ -339,7 +347,7 @@ impl Rule<'_, '_> {
         let target = &self.target;
         let name = target.rule.name;
         let (program, def) = target.program();
-        let id = target.id.0;
+        let id = self.key;
         let initial = self.origin(0);
         let open = if self.opening == RuleShape::Node {
             "emit"
@@ -441,6 +449,12 @@ fn rule_{id}<'s, R: Output<'s>>(s: &mut State<'_, 's, R>, emit: bool) -> Step<R:
                 _ => unreachable!("unsupported operations rejected by linking"),
             }
         }
+        if !target.rule.excluded_text.is_empty() {
+            code.line(format_args!(
+                "s.exclude(mark, &{:?})?;",
+                target.rule.excluded_text
+            ));
+        }
         if trivia {
             code.line(format_args!(
                 "s.finish(mark, {name:?}, origin, label, true)?;"
@@ -520,6 +534,23 @@ mod tests {
     }
 
     #[test]
+    fn specialization_needs_concrete_arguments() {
+        let grammar = Grammar::compile(
+            "rule root = pair<(`a` `b`)>
+             rule pair<item> = item item",
+        )
+        .unwrap();
+        assert_eq!(
+            parser(&grammar, "root"),
+            Err(unsupported("root", "compound application arguments"))
+        );
+        assert_eq!(
+            parser(&grammar, "pair"),
+            Err(unsupported("pair", "parameters"))
+        );
+    }
+
+    #[test]
     fn recursive_trivia_is_rejected_only_when_skipping_is_needed() {
         let grammar = Grammar::compile(
             "
@@ -550,7 +581,7 @@ mod tests {
         let root = grammar.resolve_rule("choice").unwrap();
         let id = root.id;
         let rules = link::link(&grammar, root).unwrap();
-        let mut sites = rules[&id].calls.values();
+        let mut sites = rules[&Key::Plain(id)].calls.values();
         let word = sites.next().unwrap().first;
         let digit = sites.next().unwrap().first;
         assert!(word.allows(b"_abc"));
@@ -573,7 +604,7 @@ mod tests {
         let rules = link::link(&grammar, grammar.resolve_rule("root").unwrap()).unwrap();
         for (name, resumable) in [("root", true), ("nested", true), ("word", false)] {
             let id = grammar.resolve_rule(name).unwrap().id;
-            assert_eq!(rules[&id].entry.is_some(), resumable);
+            assert_eq!(rules[&Key::Plain(id)].entry.is_some(), resumable);
         }
     }
 
