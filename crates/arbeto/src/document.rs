@@ -6,7 +6,7 @@ pub use append::{AppendChange, AppendSession};
 use alloc::vec::Vec;
 use core::{fmt, ops::Range};
 
-use crate::matcher::{SubtreeIndex, SubtreeWork};
+use crate::matcher::{IndexedRule, SubtreeIndex, SubtreeWork};
 use crate::{
     Parse, ParseError, ParseMetrics, Parser, RecoveryReport, Span, SyntaxNode, SyntaxTree,
 };
@@ -53,7 +53,7 @@ pub struct Document<'a, 'g> {
 enum Mode {
     Inspect,
     Recover,
-    Subtrees(crate::DeclarationId),
+    Subtrees(IndexedRule),
 }
 
 /// A region in the current revision. Syntax and errors share file coordinates.
@@ -203,12 +203,35 @@ impl<'a, 'g> Document<'a, 'g> {
     /// inspection and discards the region's index.
     #[must_use]
     pub fn with_subtrees(parser: Parser<'a, 'g>, rule: &'g str, item: &str) -> Option<Self> {
+        Self::indexed(parser, rule, item, false)
+    }
+
+    /// Recover incomplete input while reusing intact calls to `item`.
+    ///
+    /// This combines [subtree indexing](Self::with_subtrees) with
+    /// [recovery](Self::recovering). The parser revisits any enclosing
+    /// subtree containing a missing or skipped token, even when its text
+    /// is unchanged. Each revision therefore diagnoses it with the current
+    /// offsets and the same per-region allowance as a fresh parse.
+    #[must_use]
+    pub fn recovering_with_subtrees(
+        parser: Parser<'a, 'g>,
+        rule: &'g str,
+        item: &str,
+    ) -> Option<Self> {
+        Self::indexed(parser, rule, item, true)
+    }
+
+    fn indexed(parser: Parser<'a, 'g>, rule: &'g str, item: &str, recover: bool) -> Option<Self> {
         let target = parser.grammar().effective_rule(item)?;
         if !target.rule.params.is_empty() {
             return None;
         }
         Some(Self {
-            mode: Mode::Subtrees(target.declaration_id),
+            mode: Mode::Subtrees(IndexedRule {
+                id: target.declaration_id,
+                recover,
+            }),
             ..Self::new(parser, rule)
         })
     }
@@ -486,7 +509,10 @@ mod tests {
         for (region, span) in doc.regions().iter().zip(spans) {
             let input = &source[span.start..span.end];
             fresh.set_recovery_limit(region.recovery.limit);
-            let expected = if matches!(doc.mode, Mode::Recover) {
+            let expected = if matches!(
+                doc.mode,
+                Mode::Recover | Mode::Subtrees(IndexedRule { recover: true, .. })
+            ) {
                 fresh.parse_recovering(doc.rule, input, span.start)
             } else {
                 fresh.inspect(doc.rule, input, span.start)
@@ -779,7 +805,14 @@ mod tests {
         let grammar = Grammar::compile("rule root = word+\nrule word = [a-z]+ `;`").unwrap();
         for mode in [
             Mode::Inspect,
-            Mode::Subtrees(grammar.effective_rule("word").unwrap().declaration_id),
+            Mode::Subtrees(IndexedRule {
+                id: grammar.effective_rule("word").unwrap().declaration_id,
+                recover: false,
+            }),
+            Mode::Subtrees(IndexedRule {
+                id: grammar.effective_rule("word").unwrap().declaration_id,
+                recover: true,
+            }),
             Mode::Recover,
         ] {
             let make = || Document {
@@ -853,6 +886,45 @@ mod tests {
             Err(DocumentError::RevisionExhausted)
         );
         compare(&doc, "a", &[Span::new(0, 1)]);
+    }
+
+    #[test]
+    fn indexed_recovery_follows_typing_relocation_and_undo() {
+        let grammar = Grammar::compile(
+            "rule file = pair+
+             rule pair = `(` (pair | [a-zλ]) (close | bad | missing)
+             rule close = `)`
+             rule bad @recover=close = `?`
+             rule missing @recover=close = ![a-z]",
+        )
+        .unwrap();
+        for limit in [0, 1, 8] {
+            let mut parser = grammar.parser();
+            parser.set_recovery_limit(limit);
+            let mut doc = Document::recovering_with_subtrees(parser, "file", "pair").unwrap();
+            let mut previous = "";
+            for text in [
+                "(a)(b)(c)(d)",
+                "(a)(b(c)(d)",
+                "(a)(b(c?(d)",
+                "(λ)(b(c?(d)",
+                "(λ)(b)(c?(d)",
+                "(λ)(b)(c)(d)",
+                "(a)(b)(c)(d)",
+                "(a)((b?)(c)(d)",
+                "(λ)((b?)(c)(d)",
+                "(λ)((b))(c)(d)",
+            ] {
+                let file = alloc::format!("π {text}");
+                let spans = [Span::new(3, file.len())];
+                let change = doc.update(doc.revision(), &file, &spans).unwrap();
+                if !previous.is_empty() {
+                    assert!(change.reused_subtrees > 0, "{previous} -> {text}");
+                }
+                compare(&doc, &file, &spans);
+                previous = text;
+            }
+        }
     }
 
     #[test]

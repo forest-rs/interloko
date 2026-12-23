@@ -42,4 +42,37 @@ A length change shifts later spans and diagnostics automatically. Continue
 using [`Document::update`](crate::Document::update) when inserting or removing records, changing
 gaps, or when an edit might change where the next record starts in the grammar.
 
+## Keep diagnostics while typing
+
+Use [`Document::recovering_with_subtrees`](crate::Document::recovering_with_subtrees)
+with a grammar that marks fallback rules with `@recover`. A damaged item
+is parsed again on each edit. Intact neighbors can still be reused.
+
+```rust
+use arbeto::{Document, Grammar, Span};
+
+let grammar = Grammar::compile(r"
+    rule file = pair+
+    rule pair = `(` [a-z] (close | missing)
+    rule close = `)`
+    rule missing @recover=close = &`(`
+")?;
+let mut doc = Document::recovering_with_subtrees(
+    grammar.parser(), "file", "pair",
+).unwrap();
+let input = "(a)(b(c)";
+doc.update(0, input, &[Span::new(0, input.len())])?;
+assert_eq!(doc.regions()[0].errors.len(), 1);
+
+let change = doc.replace_region(1, 0, "(a)(b)(c)")?;
+assert!(change.reused_subtrees > 0);
+assert!(doc.regions()[0].errors.is_empty());
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Use [`highlight::visit_tree`](crate::highlight::visit_tree) on the region
+root to color the intact tokens. With the `format` feature, pass independent
+statements to `FormatEdits::format_node` in source order. It rejects a
+statement containing a recovery leaf, so its original bytes stay in place.
+
 For input arriving one chunk at a time, use [`AppendSession`](crate::AppendSession).

@@ -7,6 +7,12 @@ use super::{Builder, SyntaxElement, SyntaxEvent, SyntaxTree, events};
 use crate::DeclarationId;
 use crate::matcher::{Decision, MatchArena, NodeId};
 
+#[derive(Clone, Copy)]
+pub(crate) struct IndexedRule {
+    pub id: DeclarationId,
+    pub recover: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Anchor {
     position: usize,
@@ -60,7 +66,17 @@ impl<'g> Scratch<'g> {
         };
         self.nodes = 0;
         self.reused = 0;
-        let (parse, next) = parser.inspect_edit(root, &tree.source, 0, item, self, Some(previous));
+        let (parse, next) = parser.inspect_edit(
+            root,
+            &tree.source,
+            0,
+            IndexedRule {
+                id: item,
+                recover: false,
+            },
+            self,
+            Some(previous),
+        );
         self.entries = core::mem::replace(&mut tree.entries, parse.entries);
         self.entries.clear();
         self.index = core::mem::replace(index, next);
@@ -105,7 +121,31 @@ impl Index {
         self.anchors.shrink_to_fit();
     }
 
-    pub(in crate::matcher) fn finish(&mut self) {
+    pub(in crate::matcher) fn finish(&mut self, parse: &super::Parse<'_, '_>) {
+        // Anchors are still in preorder. Never skip a diagnostic or its
+        // recovery charge by copying an enclosing branch on the next edit.
+        // A single forward scan handles nested candidates and empty leaves.
+        if !parse.errors.is_empty() {
+            let mut damaged = parse
+                .entries
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| {
+                    matches!(
+                        e.kind,
+                        crate::SyntaxKind::RecoveryError | crate::SyntaxKind::Missing { .. }
+                    )
+                    .then_some(i)
+                })
+                .peekable();
+            self.anchors.retain(|anchor| {
+                while damaged.peek().is_some_and(|&i| i < anchor.entry) {
+                    damaged.next();
+                }
+                let end = anchor.entry + parse.entries[anchor.entry].subtree_len;
+                damaged.peek().is_none_or(|&i| i >= end)
+            });
+        }
         self.anchors.sort_unstable_by_key(|a| a.position);
     }
 }

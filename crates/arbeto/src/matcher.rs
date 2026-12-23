@@ -23,7 +23,9 @@ pub use parser::{Parser, RecoveryReport};
 pub use reads::RuleRead;
 pub use reduce::{CollectInto, ReduceError, Reducer, Reduction};
 use syntax::reuse::Edit;
-pub(crate) use syntax::reuse::{Index as SubtreeIndex, Previous, Scratch as SubtreeWork};
+pub(crate) use syntax::reuse::{
+    Index as SubtreeIndex, IndexedRule, Previous, Scratch as SubtreeWork,
+};
 pub use syntax::{Parse, SyntaxNode, SyntaxTree};
 
 use alloc::collections::VecDeque;

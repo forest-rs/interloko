@@ -353,7 +353,7 @@ impl<'a, 'g> Parser<'a, 'g> {
         root: &'g str,
         source: &'s str,
         offset: usize,
-        rule: crate::DeclarationId,
+        rule: super::IndexedRule,
         scratch: &mut super::SubtreeWork<'g>,
         previous: Option<super::Previous<'_, 'g>>,
     ) -> (super::Parse<'g, 's>, super::SubtreeIndex) {
@@ -364,14 +364,18 @@ impl<'a, 'g> Parser<'a, 'g> {
             super::SubtreeIndex::default()
         };
         let parse = {
-            let mut edit = super::Edit::new(rule, scratch, previous, &mut index);
+            let mut edit = super::Edit::new(rule.id, scratch, previous, &mut index);
             let mut trace = super::reads::Trace::new(source, offset, None, buffers);
             let mut context = self.storage.start(source, offset, self.grammar);
             context.reads = Some(&mut trace);
             context.edit = Some(&mut edit);
-            super::syntax::parse(&mut context, root, None)
+            super::syntax::parse(
+                &mut context,
+                root,
+                rule.recover.then_some(self.recovery_limit),
+            )
         };
-        index.finish();
+        index.finish(&parse);
         (parse, index)
     }
 
