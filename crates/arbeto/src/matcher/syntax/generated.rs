@@ -18,6 +18,7 @@ pub struct Tree {
     entries: Vec<Entry<'static>>,
     pub(in crate::matcher) root: usize,
     open: Vec<(usize, usize)>,
+    needs_compaction: bool,
     metrics: ParseMetrics,
     replay: Vec<Replay>,
 }
@@ -112,6 +113,9 @@ impl Tree {
                             && !matches!(entry.kind, SyntaxKind::Trivia { .. })
                     }))
             {
+                // A later rollback can make this conservative. A replay
+                // of these entries still needs compaction until the next input.
+                self.needs_compaction = true;
                 self.entries[from].subtree_len = 0;
                 self.entries[from].width = child - from;
                 return;
@@ -174,6 +178,7 @@ impl Tree {
 
     /// Start a fresh region, retaining the speculative buffers.
     pub fn start(&mut self) {
+        self.needs_compaction = false;
         self.entries.clear();
         for saved in &mut self.replay {
             saved.entries.clear();
@@ -188,6 +193,22 @@ impl Tree {
     pub fn finish<'s>(&mut self, source: &'s str, offset: usize) -> Parse<'static, 's> {
         self.entries[0].width = source.len();
         self.entries[0].subtree_len = self.entries.len();
+        let entries = if self.needs_compaction {
+            self.compact()
+        } else {
+            self.entries.clone()
+        };
+        Parse {
+            entries,
+            source,
+            offset,
+            errors: Vec::new(),
+            metrics: self.metrics,
+            recovery: RecoveryReport::new(0),
+        }
+    }
+
+    fn compact(&mut self) -> Vec<Entry<'static>> {
         let len = self.entries.iter().filter(|e| e.subtree_len != 0).count();
         let mut entries = Vec::with_capacity(len);
         for (i, &entry) in self.entries.iter().enumerate() {
@@ -207,13 +228,6 @@ impl Tree {
             }
         }
         debug_assert!(self.open.is_empty());
-        Parse {
-            entries,
-            source,
-            offset,
-            errors: Vec::new(),
-            metrics: self.metrics,
-            recovery: RecoveryReport::new(0),
-        }
+        entries
     }
 }
