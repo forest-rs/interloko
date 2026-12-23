@@ -4,7 +4,6 @@ use alloc::vec::Vec;
 
 pub(super) type Node<'a> = arbeto::SyntaxNode<'a, 'static, 'a>;
 pub(super) type ParseError = arbeto::ParseError<'static>;
-pub(super) type SourceAuthoredRule = arbeto::SourceAuthoredRule<'static>;
 pub(super) type Grammar = arbeto::Grammar<'static>;
 
 use crate::source_data::{self, SourceData};
@@ -15,54 +14,9 @@ pub(super) const BASE_LOKO_GRAMMAR_SOURCE: &str = include_str!("../../grammars/b
 pub(super) const DERIVED_HOST_GRAMMAR_SOURCE: &str =
     include_str!("../../grammars/derived_host.arbeto");
 
-const LOKO_RESERVED_WORDS: &[&str] = &[
-    "define",
-    "function",
-    "class",
-    "slot",
-    "constant",
-    "generic",
-    "method",
-    "let",
-    "if",
-    "elseif",
-    "else",
-    "unless",
-    "case",
-    "otherwise",
-    "select",
-    "handle",
-    "with",
-    "restart",
-    "when",
-    "block",
-    "cleanup",
-    "exception",
-    "begin",
-    "while",
-    "until",
-    "for",
-    "end",
-];
-
-fn apply_loko_reserved_words(rules: Vec<SourceAuthoredRule>) -> Vec<SourceAuthoredRule> {
-    rules
-        .into_iter()
-        .map(|rule| {
-            if rule.name == "name" {
-                rule.with_excluded_text(LOKO_RESERVED_WORDS.to_vec())
-            } else {
-                rule
-            }
-        })
-        .collect()
-}
-
-pub(super) fn parse_source_rules(source: &'static str) -> arbeto::ParsedGrammarSource<'static> {
-    let mut parsed = arbeto::parse_grammar_source(source);
-    parsed.rules = apply_loko_reserved_words(parsed.rules);
-    parsed
-}
+#[path = "source_rules.rs"]
+mod source_rules;
+pub(super) use source_rules::parse_source_rules;
 
 pub(super) fn parse_source_authored_grammar(source: &'static str) -> Grammar {
     Grammar::from_source(parse_source_rules(source)).expect("invalid built-in grammar")

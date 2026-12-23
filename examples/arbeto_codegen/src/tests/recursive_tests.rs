@@ -5,6 +5,26 @@ use crate::json;
 use arbeto::{Grammar, ReduceError, Span};
 use std::{format, string::String, vec::Vec};
 
+mod forwarded {
+    include!(concat!(env!("OUT_DIR"), "/forwarded.rs"));
+}
+
+#[test]
+fn recursive_forwarding_keeps_distinct_arguments_and_one_declaration() {
+    let grammar = crate::languages::forwarded();
+    let mut parser = forwarded::Parser::default();
+    for source in ["((name))", "(+)", "(4)", "((4))", "((!", "(())"] {
+        let expected = grammar.parser().parse("root", source, 7);
+        let generated = parser.parse(source, 7);
+        assert_eq!(
+            expected.as_ref().ok().map(|t| t.root()),
+            generated.as_ref().ok().map(|t| t.root()),
+            "{source}"
+        );
+        compare(&grammar, "root", source, forwarded::reduce);
+    }
+}
+
 mod shapes {
     include!(concat!(env!("OUT_DIR"), "/shapes.rs"));
 }
@@ -24,6 +44,26 @@ fn inline_rules_keep_children_and_reducer_callbacks_without_reserving_nodes() {
     let tree = shapes::parse("((next))", 0).unwrap();
     assert_eq!(tree.metrics.nodes_recorded, tree.root().subtree_len());
     assert!(tree.matched().unwrap().is_rule("root"));
+}
+
+#[test]
+fn excluded_text_checks_whole_direct_and_recursive_matches() {
+    let grammar = crate::languages::shapes();
+    let mut parser = shapes::Parser::default();
+    for s in [
+        "10",
+        "12",
+        "for",
+        "foray",
+        " (blocked)",
+        "(blockedx)",
+        "(for)",
+        "new",
+    ] {
+        let expected = grammar.parser().parse("root", s, 0);
+        assert_eq!(parser.parse(s, 0).is_ok(), expected.is_ok(), "{s}");
+        compare(&grammar, "root", s, shapes::reduce);
+    }
 }
 
 #[test]
