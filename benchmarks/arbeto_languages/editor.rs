@@ -5,9 +5,9 @@ mod format;
 #[path = "../arbeto_moo/measure.rs"]
 mod measure;
 
-use arbeto::{Document, Grammar, Span, parse_grammar_source};
-use arbeto::format::{Affinity, FormatEdits};
 use arbeto::Selectors;
+use arbeto::format::{Affinity, FormatEdits};
+use arbeto::{Document, Grammar, Span, parse_grammar_source};
 use measure::measure_batch;
 use std::hint::black_box;
 
@@ -15,6 +15,54 @@ const WIDTH: usize = 22;
 const LINE: &str = "<s><p>[<q>1,2,3;<z>\"π\"].\n";
 
 fn main() {
+    smalltalk_edits();
+    turtle_formatting();
+}
+
+fn smalltalk_edits() {
+    let grammar = Grammar::compose(
+        parse_grammar_source(include_str!(
+            "../../examples/arbeto_languages/smalltalk.arbeto"
+        )),
+        [parse_grammar_source(include_str!(
+            "../../examples/arbeto_languages/smalltalk-recover.arbeto"
+        ))],
+    )
+    .unwrap();
+    for count in [16, 256, 1024] {
+        let side = "self value: 1. ".repeat(count / 2);
+        let [before, damaged] = ["(x first)", "(x first"]
+            .map(|s| format!("example {side} self log: {s}. {side} ^self"));
+        println!("Smalltalk, {count} intact neighbors");
+        for (label, mut doc) in [
+            (
+                "recover edit + undo x10",
+                Document::recovering(grammar.parser(), "method"),
+            ),
+            (
+                "indexed recovery edit + undo x10",
+                Document::recovering_with_subtrees(grammar.parser(), "method", "terminated")
+                    .unwrap(),
+            ),
+        ] {
+            doc.update(0, &before, &[Span::new(0, before.len())])
+                .unwrap();
+            measure_batch(label, || {
+                for _ in 0..10 {
+                    for (text, errors) in [(&damaged, 1), (&before, 0)] {
+                        let change = doc
+                            .replace_region(doc.revision(), 0, black_box(text))
+                            .unwrap();
+                        assert_eq!(doc.regions()[0].errors.len(), errors);
+                        black_box(change);
+                    }
+                }
+            });
+        }
+    }
+}
+
+fn turtle_formatting() {
     let grammar = Grammar::compose(
         parse_grammar_source(include_str!(
             "../../examples/arbeto_languages/turtle.arbeto"

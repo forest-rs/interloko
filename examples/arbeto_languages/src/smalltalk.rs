@@ -312,6 +312,64 @@ pub fn recover(source: &str) -> Parse<'static, '_> {
 }
 
 #[test]
+fn highlight_and_format_intact_statements_during_an_edit() {
+    use arbeto::{Document, Span, format::FormatEdits};
+
+    let grammar = super::compile(GRAMMAR, &[EDITING]);
+    let colors = highlight_rules(&grammar).unwrap();
+    let rules = format::rules(&grammar).unwrap();
+    let mut doc =
+        Document::recovering_with_subtrees(grammar.parser(), "method", "terminated").unwrap();
+    let mut parser = grammar.parser();
+    let mut reused = 0;
+    for inner in [
+        "(x first)",
+        "(x first",
+        "(x ",
+        "(x last",
+        "(x last)",
+        "(x first)",
+    ] {
+        let source = format!("example\r\n self log:1. \"π\" self log: {inner}. self log:2. ^self");
+        let delta = doc
+            .update(doc.revision(), &source, &[Span::new(0, source.len())])
+            .unwrap();
+        reused += delta.reused_subtrees;
+        let region = &doc.regions()[0];
+        let fresh = parser.parse_recovering("method", &source, 0);
+        assert_eq!(region.root(), fresh.root());
+        assert_eq!(region.errors, fresh.errors);
+        assert_eq!(region.recovery, fresh.recovery);
+        assert_eq!(
+            arbeto::highlight::render_tree(region.root(), &colors),
+            arbeto::highlight::render_tree(fresh.root(), &colors)
+        );
+        let mut edits = FormatEdits::new(&source);
+        for node in region.root().walk().filter(|n| n.is_rule("terminated")) {
+            let result =
+                edits.format_node(&mut parser, node, 80, |root| format::document(&rules, root));
+            if node
+                .walk()
+                .any(|n| n.element().kind.role() == arbeto::SyntaxRole::RecoveryError)
+            {
+                assert_eq!(result, Err(arbeto::format::Error::BoundOrDamaged));
+            } else {
+                result.unwrap();
+            }
+        }
+        let formatted = edits.apply();
+        assert!(formatted.contains("self log: 1."), "{formatted}");
+        assert!(formatted.contains("self log: 2."));
+        assert!(formatted.contains("\r\n"));
+        assert!(formatted.contains("\"π\""));
+        if !region.errors.is_empty() {
+            assert!(formatted.contains(&format!("self log: {inner}.")));
+        }
+    }
+    assert!(reused > 0);
+}
+
+#[test]
 fn a_period_inside_a_nested_block_does_not_end_the_outer_expression() {
     for text in [
         "example ^[self ready ifTrue: [self first. self last]]",

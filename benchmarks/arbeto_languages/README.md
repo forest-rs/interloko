@@ -1,10 +1,20 @@
-# Turtle editor benchmark
+# Arbeto editor benchmarks
 
 From the workspace root run
 
 ```sh
 sh benchmarks/arbeto_languages/run.sh
 ```
+
+## Smalltalk recovery
+
+Each edit removes a closing parenthesis in the middle of one method,
+then restores it. Both paths check for one diagnostic after deletion and
+none after undo. The indexed path tracks the grammar’s `terminated` rule
+so it can reuse complete statements on either side. Each row covers ten
+edit and undo pairs with 16, 256 or 1,024 unchanged statements.
+
+## Turtle formatting
 
 The driver builds 100, 1,000 and 10,000 copies of a 26-byte Turtle record.
 It formats the middle statement at width 22. Each selection produces the
