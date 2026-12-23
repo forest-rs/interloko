@@ -6,8 +6,6 @@ use super::{Mark, Origin, Output, ReduceError, State, Step};
 use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
-const DONE: usize = usize::MAX;
-
 struct Call {
     entry: usize,
     resume: usize,
@@ -28,7 +26,6 @@ pub struct Stack {
     retries: Vec<Retry>,
     // The compiler only forwards labels through the final, infallible
     // suffix of a rule. No child call can intervene before finish.
-    origin: Option<Origin>,
     label: Option<&'static str>,
 }
 
@@ -38,27 +35,26 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
         stack: &mut Stack,
         entry: usize,
         emit: bool,
-        step: impl Fn(&mut Self, &mut Stack, usize) -> Result<usize, ReduceError<R::Error>>,
+        resume: impl Fn(&mut Self, &mut Stack, usize) -> Step<R::Error>,
     ) -> Step<R::Error> {
         // A failed parse may have exited with calls and retries pending.
         // The stacks only hold marks, offsets and static grammar metadata.
         stack.calls.clear();
         stack.retries.clear();
-        stack.origin = None;
         stack.label = None;
-        let mut pc = stack.call::<_, false, BRANCH>(self, entry, DONE, emit)?;
-        while pc != DONE {
-            pc = match step(self, stack, pc) {
-                Ok(next) => next,
-                Err(error @ ReduceError::NoMatch { .. }) => stack.retry(self).ok_or(error)?,
-                Err(error) => return Err(error),
-            };
+        let mut pc = stack.call::<_, false, BRANCH>(self, entry, Stack::DONE, emit)?;
+        loop {
+            match resume(self, stack, pc) {
+                Err(error @ ReduceError::NoMatch { .. }) => pc = stack.retry(self).ok_or(error)?,
+                result => return result,
+            }
         }
-        Ok(())
     }
 }
 
 impl Stack {
+    pub const DONE: usize = usize::MAX;
+
     pub fn call<'s, R: Output<'s>, const CHECK: bool, const BRANCH: bool>(
         &mut self,
         s: &mut State<'_, 's, R>,
@@ -96,11 +92,6 @@ impl Stack {
     }
 
     #[inline]
-    pub fn origin(&mut self, origin: Origin) {
-        self.origin = Some(origin);
-    }
-
-    #[inline]
     pub fn label(&mut self, label: &'static str) {
         self.label = Some(label);
     }
@@ -110,10 +101,9 @@ impl Stack {
         &mut self,
         s: &mut State<'_, 's, R>,
         name: &'static str,
-        default: Origin,
+        origin: Origin,
     ) -> Result<usize, ReduceError<R::Error>> {
         let frame = self.calls.pop().unwrap();
-        let origin = self.origin.take().unwrap_or(default);
         let label = self.label.take();
         if frame.emit && !(SPLICE && R::SYNTAX) {
             s.finish(frame.start, name, origin, label, false)?;
