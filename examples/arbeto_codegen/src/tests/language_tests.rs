@@ -31,6 +31,72 @@ fn interloko_lists_and_reserved_words() {
     }
 }
 
+#[test]
+fn generated_interloko_reuses_nested_assignment_prefixes_only_within_one_input() {
+    let grammar = languages::interloko();
+    let mut parser = interloko::Parser::default();
+    for name in ["a", "b"] {
+        let source = alloc::format!("define constant x = f(g(h(i(j(k(l(m({name}))))))));");
+        let parsed = parser.parse(&source, 17).unwrap();
+        let expected = grammar.parser().parse("source-file", &source, 17).unwrap();
+        assert_eq!(parsed.root(), expected.root());
+        assert!(parsed.metrics.memo_hits > 0);
+        assert!(matches!(
+            parser.parse_with_limit(&source, 17, 12),
+            Err(ReduceError::WorkLimit { .. })
+        ));
+    }
+}
+
+#[test]
+fn interloko_corpus_and_edits_agree_at_default_limits() {
+    extern crate std;
+    use std::{fs, path::Path};
+
+    fn check(
+        path: &Path,
+        parser: &mut interloko::Parser,
+        vm: &mut arbeto::Parser<'_, 'static>,
+    ) -> usize {
+        if path.is_dir() {
+            return fs::read_dir(path)
+                .unwrap()
+                .map(|file| check(&file.unwrap().path(), parser, vm))
+                .sum();
+        }
+        if path.extension().is_none_or(|s| s != "loko") {
+            return 0;
+        }
+        let text = fs::read_to_string(path).unwrap();
+        let mid = text.floor_char_boundary(text.len() / 2);
+        let damaged = alloc::format!("{}?λ{}", &text[..mid], &text[mid..]);
+        for source in [text.as_str(), &text[..mid], &damaged] {
+            let expected = vm.parse("source-file", source, 17);
+            let actual = parser.parse(source, 17);
+            match (expected, actual) {
+                (Ok(a), Ok(b)) => assert_eq!(a.root(), b.root(), "{}", path.display()),
+                (Err(_), Err(ReduceError::NoMatch { .. })) => {}
+                (a, b) => panic!(
+                    "{}: interpreter {:?}, generated {:?}",
+                    path.display(),
+                    a.err(),
+                    b.err()
+                ),
+            }
+        }
+        1
+    }
+    let grammar = languages::interloko();
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
+    assert!(
+        check(
+            &corpus,
+            &mut interloko::Parser::default(),
+            &mut grammar.parser()
+        ) > 0
+    );
+}
+
 mod moo {
     include!(concat!(env!("OUT_DIR"), "/moo.rs"));
 }

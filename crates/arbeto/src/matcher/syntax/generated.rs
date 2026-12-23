@@ -5,6 +5,13 @@
 use super::{Entry, Parse, ParseMetrics, RecoveryReport, SyntaxKind, Vec};
 use crate::{Reduction, RuleShape};
 
+#[derive(Default)]
+struct Replay {
+    start: usize,
+    end: usize,
+    entries: Vec<Entry<'static>>,
+}
+
 /// Speculative syntax storage used by the generated parser.
 #[derive(Default)]
 pub struct Tree {
@@ -12,6 +19,7 @@ pub struct Tree {
     pub(in crate::matcher) root: usize,
     open: Vec<(usize, usize)>,
     metrics: ParseMetrics,
+    replay: Vec<Replay>,
 }
 
 impl Tree {
@@ -119,9 +127,57 @@ impl Tree {
         };
     }
 
+    pub(in crate::matcher) fn replay(
+        &mut self,
+        slot: usize,
+        position: usize,
+    ) -> Option<(usize, usize)> {
+        self.metrics.memo_probes += usize::from(slot < self.replay.len());
+        if let Some(hit) = self.replay.get(slot)
+            && hit.start == position
+            && !hit.entries.is_empty()
+        {
+            self.metrics.rule_attempts += 1;
+            self.metrics.memo_hits += 1;
+            self.entries.extend_from_slice(&hit.entries);
+            return Some((hit.end, hit.entries.len()));
+        }
+        self.metrics.memo_misses += 1;
+        None
+    }
+
+    pub(in crate::matcher) fn remember(
+        &mut self,
+        slot: usize,
+        from: usize,
+        start: usize,
+        end: usize,
+    ) {
+        let entries = &self.entries[from..];
+        // Bound both retained storage and copying under deep nesting.
+        // The emitter assigns at most eight slots to any one grammar.
+        if entries.is_empty() || entries.len() > 512 {
+            return;
+        }
+        if slot >= self.replay.len() {
+            self.replay.resize_with(slot + 1, Replay::default);
+        }
+        let saved = &mut self.replay[slot];
+        if saved.entries.is_empty() {
+            self.metrics.memo_entries += 1;
+        }
+        saved.entries.clear();
+        saved.entries.extend_from_slice(entries);
+        saved.start = start;
+        saved.end = end;
+    }
+
     /// Start a fresh region, retaining the speculative buffers.
     pub fn start(&mut self) {
         self.entries.clear();
+        for saved in &mut self.replay {
+            saved.entries.clear();
+        }
         self.metrics = ParseMetrics::default();
         self.leaf(SyntaxKind::Region, 0, None);
     }

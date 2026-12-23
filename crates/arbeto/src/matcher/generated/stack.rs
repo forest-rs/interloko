@@ -105,11 +105,20 @@ impl Stack {
         s: &mut State<'_, 's, R>,
         name: &'static str,
         origin: Origin,
+        replay: Option<usize>,
     ) -> Result<usize, ReduceError<R::Error>> {
         let frame = self.calls.pop().unwrap();
         let label = self.label.take();
         if frame.emit && !(SPLICE && R::SYNTAX) {
             s.finish(frame.start, name, origin, label, false)?;
+        }
+        // Save before the caller can attach a binding or roll back.
+        // User reducers must still see every speculative callback.
+        if frame.emit
+            && let Some(slot) = replay
+            && let Some(tree) = s.out.tree()
+        {
+            tree.remember(slot, frame.start.output, frame.start.pos, s.pos);
         }
         Ok(frame.resume)
     }

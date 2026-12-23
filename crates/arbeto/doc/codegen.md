@@ -79,6 +79,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   [`ReduceError`](crate::ReduceError) distinguishes a mismatch from a work
   limit or cancellation.
 
+Generated syntax can reuse a successful prefix shared by competing
+alternatives. It retains at most eight matches of up to 512 syntax entries
+each, cleared between inputs. Reductions always run speculative callbacks,
+including those that can cancel a parse. For grammars with deeply nested
+shared prefixes, a reduction can exhaust its work allowance even when
+`parse` succeeds. Factor out the shared prefix or set a budget explicitly.
+
 Generate a separate module for each entry point. Keep the grammar source
 available to [`Parser::explain`](crate::Parser::explain) if you want
 detailed diagnostics on failure. Regenerate whenever the grammar or
