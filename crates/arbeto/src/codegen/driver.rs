@@ -1,5 +1,6 @@
-//! Emit basic blocks only at jump targets and suspended calls. A return
-//! resumes the next block of the caller. Failures resume the nearest retry.
+//! Keep successful transitions inside the generated loop. Calls, returns
+//! and jumps select the next block directly. Only failures need the driver
+//! to find a retry point and restore the parser.
 
 use super::*;
 
@@ -11,14 +12,19 @@ pub(super) fn emit(output: &mut String, rules: &Rules<'_, '_>, root: Declaration
         "\nfn rule_{id}<'s, R: Output<'s>>(s: &mut State<'_, 's, R>, emit: bool, stack: &mut ::arbeto::__generated::Stack) -> Step<R::Error> {{"
     ));
     code.open(format_args!(
-        "s.drive::<{branch}>(stack, {entry}, emit, |s, stack, pc| match pc {{"
+        "s.drive::<{branch}>(stack, {entry}, emit, |s, stack, mut pc| {{"
     ));
+    code.open("while pc != ::arbeto::__generated::Stack::DONE {");
+    code.open("pc = match pc {");
     for rule in rules.values() {
         if let Some(base) = rule.entry {
             emit_rule(&mut code, rules, rule, base);
         }
     }
     code.line("_ => unreachable!(),");
+    code.close("};");
+    code.close("}");
+    code.line("Ok(())");
     code.close("})");
     code.close("}");
     output.push_str(&code.text);
@@ -28,6 +34,14 @@ fn emit_rule(code: &mut Body, rules: &Rules<'_, '_>, rule: &Rule<'_, '_>, base: 
     let target = &rule.target;
     let (program, def) = target.program();
     let addr = |pc| base + (pc - def.body.start);
+    let finish = |code: &mut Body, branch| {
+        code.line(format_args!(
+            "stack.finish::<_, {}>(s, {:?}, {})?",
+            rule.opening == RuleShape::Inline,
+            target.rule.name,
+            rule.origin(branch)
+        ));
+    };
     let mut starts = BTreeSet::new();
     for pc in def.body.clone() {
         match program.op(pc) {
@@ -45,19 +59,14 @@ fn emit_rule(code: &mut Body, rules: &Rules<'_, '_>, rule: &Rule<'_, '_>, base: 
     loop {
         if !open || starts.contains(&pc) {
             if open {
-                code.line(format_args!("Ok({})", addr(pc)));
+                code.line(addr(pc));
                 code.close("}");
             }
             code.open(format_args!("{} => {{", addr(pc)));
             open = true;
         }
         if pc == def.body.end {
-            code.line(format_args!(
-                "stack.finish::<_, {}>(s, {:?}, {})",
-                rule.opening == RuleShape::Inline,
-                target.rule.name,
-                rule.origin(0)
-            ));
+            finish(code, 0);
             code.close("}");
             break;
         }
@@ -71,7 +80,7 @@ fn emit_rule(code: &mut Body, rules: &Rules<'_, '_>, rule: &Rule<'_, '_>, base: 
                 let child = &rules[&rule.calls[&(pc - 1)].id];
                 let emit = rule.visible();
                 code.line(format_args!(
-                    "stack.call::<_, {}, {}>(s, {}, {}, {emit})",
+                    "stack.call::<_, {}, {}>(s, {}, {}, {emit})?",
                     child.check_cycle,
                     child.opening == RuleShape::Node,
                     child.entry.unwrap(),
@@ -79,14 +88,26 @@ fn emit_rule(code: &mut Body, rules: &Rules<'_, '_>, rule: &Rule<'_, '_>, base: 
                 ));
             }
             Op::Commit { end, branch } => {
-                code.line("stack.accept();");
-                if let Some(branch) = branch {
-                    code.line(format_args!("stack.origin({});", rule.origin(branch)));
+                // The last arm falls through to the end of the choice.
+                // There is no alternative to save or discard there.
+                if pc != end {
+                    code.line("stack.accept();");
                 }
-                code.line(format_args!("Ok({})", addr(end)));
+                if let Some(branch) = branch {
+                    // Only a rule-wide choice selects an origin. Return
+                    // it directly instead of dispatching to a shared exit.
+                    debug_assert_eq!(end, def.body.end);
+                    finish(code, branch);
+                    if pc == end {
+                        code.close("}");
+                        break;
+                    }
+                } else {
+                    code.line(addr(end));
+                }
             }
             Op::Repeat(start) => code.line(format_args!(
-                "stack.repeat(s, {}, {})",
+                "stack.repeat(s, {}, {})?",
                 addr(start),
                 addr(pc)
             )),
@@ -101,12 +122,16 @@ fn emit_rule(code: &mut Body, rules: &Rules<'_, '_>, rule: &Rule<'_, '_>, base: 
                     && site.first != crate::grammar::First::ANY
                 {
                     code.line(format_args!(
-                        "if !s.allows({}) {{ return Ok({}); }}",
+                        "if !s.allows({}) {{ pc = {}; continue; }}",
                         site.first.0,
                         addr(retry)
                     ));
                 }
                 code.line(format_args!("stack.save(s.mark(), Some({}));", addr(retry)));
+                continue;
+            }
+            Op::Try(Guard::Last) => {
+                code.line("s.charge(1)?;");
                 continue;
             }
             Op::Try(_) | Op::Run(_) => {

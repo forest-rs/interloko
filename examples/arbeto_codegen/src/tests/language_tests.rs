@@ -28,6 +28,20 @@ fn smalltalk_comments_and_nested_sends() {
 }
 
 #[test]
+fn final_target_alternative_preserves_the_enclosing_retry() {
+    let grammar = languages::moo();
+    let mut parser = moo::Parser::default();
+    // A bare name wins the last alternative of target. Without an equals
+    // sign after the brace, the whole scatter must retry as a list.
+    for source in ["{a, b} = args;", "return {a, b};", "return {{a}, {b}};"] {
+        let tree = parser.parse(source, 20).unwrap();
+        let expected = grammar.parser().parse("verb", source, 20).unwrap();
+        assert_eq!(tree.root(), expected.root());
+        compare(&grammar, "verb", source, moo::reduce);
+    }
+}
+
+#[test]
 fn moo_block_comments_and_ordered_keyword_choices() {
     let grammar = languages::moo();
     for source in [
