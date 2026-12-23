@@ -302,6 +302,18 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
     }
 
     #[inline]
+    pub fn replay(&mut self, slot: usize) -> Result<bool, ReduceError<R::Error>> {
+        if let Some(tree) = self.out.tree()
+            && let Some((end, n)) = tree.replay(slot, self.pos)
+        {
+            self.charge(n)?;
+            self.pos = end;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    #[inline]
     pub fn open(&mut self, emit: bool) -> Mark {
         let mark = self.mark();
         if let Some(tree) = self.out.tree() {

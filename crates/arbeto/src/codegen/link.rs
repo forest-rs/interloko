@@ -68,6 +68,7 @@ pub(super) struct Rule<'a, 'g> {
     // The winning alternative still decides the final shape at exit.
     pub opening: RuleShape,
     pub check_cycle: bool,
+    pub replay: Option<usize>,
     pub calls: BTreeMap<usize, Site>,
     // Generated block number for the start of a resumable rule.
     pub entry: Option<usize>,
@@ -230,6 +231,7 @@ pub(super) fn link<'a, 'g>(
                 skip,
                 opening,
                 check_cycle: true,
+                replay: None,
                 calls,
                 entry: None,
             },
@@ -266,6 +268,7 @@ pub(super) fn link<'a, 'g>(
         rule.entry = Some(next);
         next += rule.target.program().1.body.len() + 1;
     }
+    select_replay(&mut rules);
     Ok(rules)
 }
 
@@ -274,5 +277,53 @@ pub(super) fn shape(key: Key, target: &ResolvedRule<'_, '_>) -> RuleShape {
     match (key, target.rule.shape) {
         (Key::Applied(_), RuleShape::Node) => RuleShape::Inline,
         (_, shape) => shape,
+    }
+}
+
+// A choice can reach the same rule through two chains of leading calls.
+// Retain just the convergence point, not every rule below it. Missing a
+// path here costs work but never affects recognition.
+fn select_replay(rules: &mut Rules<'_, '_>) {
+    let mut edges = BTreeMap::new();
+    for rule in rules.values().filter(|r| r.entry.is_some()) {
+        let (program, def) = rule.target.program();
+        let mut starts = alloc::vec![def.body.start];
+        let mut seen = BTreeSet::new();
+        let mut heads = Vec::new();
+        while let Some(mut pc) = starts.pop() {
+            while pc < def.body.end && seen.insert(pc) {
+                if let Some(site) = rule.calls.get(&pc) {
+                    if rules[&site.id].entry.is_some() {
+                        heads.push(site.id);
+                    }
+                    break;
+                }
+                match program.op(pc) {
+                    Op::TryCall { retry, .. }
+                    | Op::Try(Guard::Retry(retry) | Guard::Optional(retry)) => starts.push(retry),
+                    Op::Choice | Op::Branch(_) | Op::Try(_) => {}
+                    _ => break,
+                }
+                pc += 1;
+            }
+        }
+        edges.insert(rule.key, heads);
+    }
+    let mut shared = BTreeSet::new();
+    for heads in edges.values().filter(|heads| heads.len() > 1) {
+        let mut pending = heads.clone();
+        let mut visited = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if visited.insert(id) {
+                pending.extend_from_slice(&edges[&id]);
+            } else if !rules[&id].check_cycle {
+                shared.insert(id);
+            }
+        }
+    }
+    // Each slot retains one successful match of at most 512 syntax
+    // entries. Keep the storage limit independent of grammar size.
+    for (slot, id) in shared.into_iter().take(8).enumerate() {
+        rules.get_mut(&id).unwrap().replay = Some(slot);
     }
 }

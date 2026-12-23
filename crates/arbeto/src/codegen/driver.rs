@@ -42,10 +42,11 @@ fn emit_rule(code: &mut Body, rules: &Rules<'_, '_>, rule: &Rule<'_, '_>, base: 
             ));
         }
         code.line(format_args!(
-            "stack.finish::<_, {}>(s, {:?}, {})?",
+            "stack.finish::<_, {}>(s, {:?}, {}, {:?})?",
             rule.opening == RuleShape::Inline,
             target.rule.name,
-            rule.origin(branch)
+            rule.origin(branch),
+            rule.replay,
         ));
     };
     let mut starts = BTreeSet::new();
@@ -86,6 +87,12 @@ fn emit_rule(code: &mut Body, rules: &Rules<'_, '_>, rule: &Rule<'_, '_>, base: 
             Op::Call(_) | Op::Apply(_) | Op::Parameter(_) => {
                 let child = &rules[&rule.calls[&at].id];
                 let emit = rule.visible();
+                if let Some(slot) = child.replay {
+                    code.line(format_args!(
+                        "if {emit} && s.replay({slot})? {{ pc = {}; continue; }}",
+                        addr(pc)
+                    ));
+                }
                 code.line(format_args!(
                     "stack.call::<_, {}, {}>(s, {}, {}, {emit})?",
                     child.check_cycle,
