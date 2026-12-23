@@ -29,6 +29,21 @@ which results it can reuse. Backtracking may repeat callbacks, so keep
 effects reversible until success. A [work limit](crate::Parser::set_reduction_limit)
 guards against excessive retries.
 
+## Choosing a parser
+
+For a fixed grammar, a build script can generate Rust for one entry rule.
+Enable `codegen` on the build dependency and `generated` on the target.
+Both parsers produce the same [syntax](crate::SyntaxNode) for a successful
+match. Keep the original grammar to resolve actions, compile selectors or
+[explain a failure](crate::Parser::explain).
+
+| Task | Runtime grammar | Generated module |
+| --- | --- | --- |
+| Build syntax or values | `parse`, `reduce` | `parse`, `reduce` |
+| Stream only committed events | [`visit`](crate::Parser::visit) | Walk the returned tree |
+| Parse incomplete input | [`inspect`](crate::Parser::inspect), [`parse_recovering`](crate::Parser::parse_recovering) | Use the runtime grammar for recovery |
+| Reuse syntax across edits | [`Document`](crate::Document) | Use the runtime grammar for edits |
+
 # Parsing independent records
 
 For a file of independent records, create one [`Parser`](crate::Parser) with

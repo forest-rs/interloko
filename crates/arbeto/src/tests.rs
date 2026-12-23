@@ -3358,6 +3358,30 @@ fn malformed_action_arguments_are_never_silently_dropped() {
 }
 
 #[test]
+fn damaged_grammar_diagnostics_always_select_utf8_source_ranges() {
+    let source = "grammar sample\r\n@role=value\r\nrule root = pair<word, `λ`> #named => build()\r\nrule pair<x, y> = x (y x)*\r\nrule word token = [a-zπ]+";
+    for (start, c) in source.char_indices() {
+        for replacement in ["", "🦀", "<", "]", "`", "\n", "=>"] {
+            let mut edited = alloc::string::String::from(source);
+            edited.replace_range(start..start + c.len_utf8(), replacement);
+            let parsed = parse_grammar_source(&edited);
+            for diagnostic in &parsed.diagnostics {
+                let span = diagnostic.span();
+                assert!(
+                    edited.get(span.start..span.end).is_some(),
+                    "{diagnostic:?} in {edited:?}"
+                );
+            }
+            if let Ok(grammar) = Grammar::from_source(parsed) {
+                let _ = grammar.parser().inspect("root", "aλb", 17);
+                #[cfg(feature = "codegen")]
+                let _ = crate::codegen::parser(&grammar, "root");
+            }
+        }
+    }
+}
+
+#[test]
 fn malformed_parameter_lists_and_missing_operands_have_source_diagnostics() {
     for line in [
         "rule bad<x, x> = x",
