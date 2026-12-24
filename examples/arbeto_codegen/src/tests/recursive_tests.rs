@@ -32,7 +32,7 @@ mod shapes {
 #[test]
 fn inline_rules_keep_children_and_reducer_callbacks_without_reserving_nodes() {
     let grammar = crate::languages::shapes();
-    for source in ["((next))", "(new)", " ( ! ) ", "?", "+"] {
+    for source in ["((next))", "(new)", "newly", "#x41", " ( ! ) ", "?", "+"] {
         let tree = shapes::parse(source, 20).unwrap();
         let expected = grammar.parser().parse("root", source, 20).unwrap();
         assert_eq!(tree.root(), expected.root());
@@ -198,7 +198,7 @@ fn depth_is_independent_of_the_rust_call_stack() {
 #[test]
 fn trivia_helpers_run_raw_and_leave_the_next_prefix_untouched() {
     let mut out = Trace::default();
-    let mut cursor = "{ ending end? end a; { next end b;";
+    let mut cursor = "{ note enda; { next end b;";
     super::probe::reduce_prefix(&mut cursor, 10, &mut out).unwrap();
     assert_eq!(cursor, " { next end b;");
     assert_eq!(out.0.len(), 2);

@@ -125,7 +125,6 @@ impl<'a, 's> Trace<'a, 's> {
     }
 
     // On a literal mismatch, the first unequal byte (or EOF) suffices.
-    // A matched alphabetic literal may instead fail its word boundary.
     pub(super) fn literal(&mut self, start: usize, value: &str, caseless: bool, matched: bool) {
         if !matched {
             let rest = &self.source.as_bytes()[start..];
@@ -145,7 +144,7 @@ impl<'a, 's> Trace<'a, 's> {
                 return;
             }
         }
-        self.through(start + value.len() + usize::from(!caseless && super::checks_boundary(value)));
+        self.through(start + value.len());
     }
 }
 
@@ -182,9 +181,12 @@ mod tests {
     fn consumed_bytes_and_eof_dependencies_are_distinct() {
         for (expr, source, matched, examined, eof) in [
             ("`!`", "!", Some(1), 1, false),
-            ("`if`", "if", Some(2), 2, true),
-            ("`if`", "if?", None, 3, false),
-            ("`if`", "ifπ", Some(2), 4, false),
+            ("`if`", "if", Some(2), 2, false),
+            ("`if`", "if?", Some(2), 2, false),
+            ("`if`", "ifπ", Some(2), 2, false),
+            ("k`if`", "if", Some(2), 2, true),
+            ("k`if`", "if?", None, 3, false),
+            ("k`if`", "ifπ", Some(2), 4, false),
             ("i`if`", "IF", Some(2), 2, false),
             ("i`if`", "I", None, 1, true),
             ("`abcd`", "abλxy", None, 4, false),
@@ -195,14 +197,14 @@ mod tests {
             ("[a] [b]?", "aλ", Some(1), 3, false),
             ("[a] [b]*", "abbb", Some(4), 4, true),
             ("until(`*/`)", "ab*/c", Some(2), 4, false),
-            ("until(`end`)", "ending end!", Some(7), 11, false),
+            ("until(`end`)", "ending end!", Some(0), 3, false),
             ("until(`*/`)", "ab*", Some(3), 3, true),
         ] {
-            let source_rule = alloc::format!("rule root raw = {expr}");
+            let source_rule =
+                alloc::format!("rule root raw = {expr}\nrule word-char raw = [A-Za-z?]");
             let grammar = Grammar::compile(&source_rule).unwrap();
             let reads = trace(&grammar, source);
-            assert_eq!(reads.len(), 1, "{expr} on {source}");
-            let read = reads[0];
+            let read = named(&grammar, &reads, "root");
             assert_eq!(
                 read.examined,
                 Span::new(19, 19 + examined),

@@ -1,3 +1,3 @@
 grammar match-form extends base-loko
-rule select-expression += `match` `(` expression `)` select-clause+ otherwise-clause? `end` #match
+rule select-expression += k`match` `(` expression `)` select-clause+ otherwise-clause? k`end` #match
 end

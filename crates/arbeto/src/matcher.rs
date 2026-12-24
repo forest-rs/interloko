@@ -2045,12 +2045,18 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                     }
                     continue;
                 }
-                Op::Test(positive) => {
+                test @ (Op::Test(_) | Op::KeywordBoundary(_)) => {
                     let mark = context.checkpoints.pop().unwrap();
                     context.rewind(mark.output);
                     context.lookahead_depth -= 1;
-                    if positive {
+                    if matches!(test, Op::Test(true)) {
                         Ok(mark.position)
+                    } else if let Op::KeywordBoundary(text) = test {
+                        Err(context.expected_at_source(
+                            mark.position - text.len(),
+                            ExpectedFragment::Literal(text),
+                            self.raw,
+                        ))
                     } else {
                         Err(context.expected_at_source(
                             mark.position,
@@ -2265,12 +2271,10 @@ fn match_terminal<'g, 's, O: Output<'g, 's>>(
         }
         Terminal::Until(value) => {
             let start = position;
-            let window = context.scan_window(start, value.len().saturating_add(1));
-            let delimiter = find_delimiter(window, start, value);
+            let window = context.scan_window(start, value.len());
+            let delimiter = window[start..].find(value).map(|i| start + i);
             if let Some(reads) = &mut context.reads {
-                reads.through(delimiter.map_or(context.source.len() + 1, |pos| {
-                    pos + value.len() + usize::from(checks_boundary(value))
-                }));
+                reads.through(delimiter.map_or(context.source.len() + 1, |pos| pos + value.len()));
             }
             let relative_end = delimiter.unwrap_or(context.source.len());
             if !context.output.charge(start, relative_end - start) {
@@ -2573,15 +2577,6 @@ fn scan_window(source: &str, start: usize, limit: usize, lookahead: usize) -> &s
     &source[..end]
 }
 
-// Both reducers include a byte beyond the delimiter in a bounded
-// scan window so a partial word cannot appear to end at the budget.
-fn find_delimiter(window: &str, start: usize, value: &str) -> Option<usize> {
-    window[start..].match_indices(value).find_map(|(index, _)| {
-        let end = start + index + value.len();
-        literal_boundary_ok(window, end, value).then_some(start + index)
-    })
-}
-
 fn reduction_budget(len: usize) -> usize {
     4096usize.saturating_add(len.saturating_mul(256))
 }
@@ -2626,13 +2621,6 @@ fn default_trivia_piece(source: &str) -> Option<(usize, &'static str)> {
     (len > 0).then_some((len, "whitespace"))
 }
 
-fn checks_boundary(literal: &str) -> bool {
-    literal
-        .as_bytes()
-        .last()
-        .is_some_and(u8::is_ascii_alphabetic)
-}
-
 #[inline]
 fn matches_literal(source: &str, start: usize, value: &str, caseless: bool) -> bool {
     let rest = &source[start..];
@@ -2640,19 +2628,8 @@ fn matches_literal(source: &str, start: usize, value: &str, caseless: bool) -> b
         rest.get(..value.len())
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(value))
     } else {
-        rest.starts_with(value) && literal_boundary_ok(source, start + value.len(), value)
+        rest.starts_with(value)
     }
-}
-
-#[inline]
-fn literal_boundary_ok(source: &str, end: usize, literal: &str) -> bool {
-    if !checks_boundary(literal) {
-        return true;
-    }
-    source
-        .as_bytes()
-        .get(end)
-        .is_none_or(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'_' | b'-' | b'?'))
 }
 
 #[cfg(test)]

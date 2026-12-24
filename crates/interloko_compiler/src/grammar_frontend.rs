@@ -3688,7 +3688,7 @@ mod tests {
         );
         assert_eq!(
             record_definition.expression.to_string(),
-            "`record` record-name record-field+ `end` => emit-class(name: record-name, superclass: \"<object>\", slots: record-field*)"
+            "(`record` !word-char) record-name record-field+ (`end` !word-char) => emit-class(name: record-name, superclass: \"<object>\", slots: record-field*)"
         );
     }
 

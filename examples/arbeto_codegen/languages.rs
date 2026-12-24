@@ -20,10 +20,12 @@ pub fn shapes() -> Grammar<'static> {
         "
         rule root inline = value:item
         rule item inline = `(` item `)` | leaf
-        rule leaf inline = keyword | word | marked | action | digits
+        rule leaf inline = keyword | word | marked | action | digits | hex
         rule digits token = digit+
         rule digit raw = [0-9]
-        rule keyword token = `new`
+        rule keyword token = k`new`
+        rule word-char raw = [a-z]
+        rule hex raw token = `#x` [0-9a-fA-F]+
         rule word token = [a-z]+
         rule marked inline = [!] #bang | [?]
         rule action inline = [+] => add()

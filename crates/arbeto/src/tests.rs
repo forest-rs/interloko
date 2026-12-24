@@ -684,9 +684,12 @@ fn reports_expected_fragments() {
 
 #[test]
 fn reports_unexpected_fragments_for_literal_failures() {
-    let grammar = "grammar declarations\n\
-                   rule declaration = `define` (`class` | `generic`)\n\
-                   end\n";
+    let grammar = "
+        grammar declarations
+        rule word-char raw = [a-z]
+        rule declaration = k`define` (k`class` | k`generic`)
+        end
+    ";
     let rules = test_rules(grammar);
     let error = parse_rules(&rules, "declaration", "define classs", 50).expect_err("bad keyword");
 
@@ -4658,6 +4661,63 @@ fn lossless_keeps_empty_regions_raw_tokens_and_failed_input() {
             !report.errors.is_empty()
         );
     }
+}
+
+#[test]
+fn literal_prefixes_and_quasiquotes_match_inside_raw_tokens() {
+    let grammar = Grammar::compile(
+        r"
+        rule hex raw = `#x` [0-9a-fA-F]+
+        rule scalar raw = `#\x` [0-9a-fA-F]+
+        rule quasiquote = [`] hex
+        rule digits = `0x` [0-9]+
+    ",
+    )
+    .unwrap();
+    for (rule, text) in [
+        ("hex", "#x41"),
+        ("scalar", r"#\x0664"),
+        ("quasiquote", "`#x41"),
+        ("digits", "0x12"),
+    ] {
+        let mut p = grammar.parser();
+        assert_eq!(p.parse(rule, text, 17).unwrap().root().text(), text);
+        p.visit(rule, text, 17, |_| {}).unwrap();
+        p.reduce(rule, text, 17, &mut ()).unwrap();
+    }
+}
+
+#[test]
+fn keywords_follow_the_dialects_word_char_rule() {
+    let base = parse_grammar_source(
+        "
+        grammar base
+        rule keyword = name:k`if` rest?
+        rule word-char raw = [A-Za-z0-9_]
+        rule rest raw = [π?!]+
+    ",
+    );
+    let mut grammar = Grammar::from_source(base).unwrap();
+    let tree = grammar.parser().parse("keyword", "ifπ", 17).unwrap();
+    assert_eq!(
+        tree.matched()
+            .unwrap()
+            .child_by_binding("name")
+            .unwrap()
+            .text(),
+        "if"
+    );
+    grammar
+        .push_layer(parse_grammar_source(
+            "
+        grammar dialect extends base
+        rule word-char += [π]
+    ",
+        ))
+        .unwrap();
+    assert!(grammar.parser().parse("keyword", "ifπ", 0).is_err());
+    assert!(grammar.parser().parse("keyword", "if?", 0).is_ok());
+    assert!(Grammar::compile("rule missing = k`if`").is_err());
 }
 
 #[test]
