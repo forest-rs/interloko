@@ -252,6 +252,12 @@ fn binding_views_work_on_both_backends_without_searching_descendants() {
     mod dotted {
         include!(concat!(env!("OUT_DIR"), "/dotted.rs"));
     }
+    // The view is temporary. Only the syntax tree needs to stay alive.
+    fn rest<'t, 'g, 's>(
+        node: arbeto::SyntaxNode<'t, 'g, 's>,
+    ) -> Option<impl Iterator<Item = arbeto::SyntaxNode<'t, 'g, 's>>> {
+        Some(Bindings::cast(node)?.rest())
+    }
     let grammar = languages::lists();
     for source in ["()", "(a)", "(a (b c) d . e)"] {
         let interpreted = grammar.parser().parse("list", source, 23).unwrap();
@@ -273,7 +279,8 @@ fn binding_views_work_on_both_backends_without_searching_descendants() {
                 assert!(view.tail().is_none());
             } else {
                 assert_eq!(
-                    view.rest()
+                    rest(node)
+                        .unwrap()
                         .map(|n| n.text())
                         .collect::<alloc::vec::Vec<_>>(),
                     ["(b c)", "d"]

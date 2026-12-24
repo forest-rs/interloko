@@ -77,7 +77,8 @@ fn collect<'g>(
 /// `#cons`. Call `Bindings::cast(node)` once, then use methods named after
 /// the explicit bindings. A single capture returns a [`crate::SyntaxNode`],
 /// an optional capture returns `Option<SyntaxNode>`, and repeated captures
-/// and groups return iterators. No syntax or source text is copied.
+/// and groups return iterators. The iterators borrow the tree and can
+/// outlive the view. No syntax or source text is copied.
 ///
 /// Hyphens become underscores. Ambiguous names and unsupported identifiers
 /// fail generation. The view checks the rule name, label and single-capture
@@ -148,7 +149,7 @@ pub fn bindings(
         if *count == Count::Many {
             writeln!(
                 methods,
-                "    pub fn r#{name}(&self) -> impl Iterator<Item={node}> {{
+                "    pub fn r#{name}(&self) -> impl Iterator<Item={node}> + use<'t, 'g, 's> {{
         self.node.children_by_binding({binding:?})
     }}"
             )
