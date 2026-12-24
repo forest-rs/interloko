@@ -56,7 +56,7 @@ mod tree;
 pub use document::{AppendChange, AppendSession, Document, DocumentChange, DocumentError, Region};
 pub use error::{
     ExpectedFragment, GrammarError, GrammarSourceDiagnostic, GrammarSourceDiagnosticCode,
-    ParseError,
+    ParseError, RootError,
 };
 pub use expr::{
     GrammarAction, GrammarActionArg, GrammarActionTerm, RuleExpression, TransformOutput,

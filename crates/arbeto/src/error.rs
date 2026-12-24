@@ -4,10 +4,39 @@
 //! [`GrammarSourceDiagnosticCode`], [`GrammarSourceDiagnostic`], and
 //! [`GrammarError`].
 
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 use core::fmt;
 
 use crate::Span;
+
+/// A selected entry rule cannot be called directly. See [`Grammar::root_rule`](crate::Grammar::root_rule).
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum RootError {
+    /// No rule with this name exists in the composed grammar.
+    Unknown(String),
+    /// Invoke this rule through a wrapper that supplies its arguments.
+    RequiresArguments {
+        /// Name supplied by the caller.
+        rule: String,
+        /// Number of required arguments.
+        arity: usize,
+    },
+}
+
+impl fmt::Display for RootError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unknown(name) => write!(f, "unknown root rule {name:?}"),
+            Self::RequiresArguments { rule, arity } => {
+                let suffix = if *arity == 1 { "" } else { "s" };
+                write!(f, "root rule {rule:?} requires {arity} argument{suffix}")
+            }
+        }
+    }
+}
+
+impl core::error::Error for RootError {}
 
 /// One expected fragment in an interpreted parse failure.
 ///

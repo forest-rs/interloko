@@ -1,5 +1,9 @@
 # Choosing the output
 
+Pass a fixed name such as `"list"` directly. For a name supplied at runtime,
+call [`Grammar::root_rule`](crate::Grammar::root_rule) once to check the name
+and argument count. Pass the returned name to any parser method or document.
+
 - Use [`Parser::parse`](crate::Parser::parse) for a tree you can explore and revisit.
 - Use [`Parser::visit`](crate::Parser::visit) to feed a Rowan builder or rewrite tokens
   while preserving comments and whitespace. Your visitor sees only the
