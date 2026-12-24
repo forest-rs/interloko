@@ -229,3 +229,43 @@ fn generated_tree_survives_parser_reuse_and_failures() {
     assert_eq!(next.root().find_rule("number").unwrap().text(), "3");
     assert_eq!(retained.root().find_rule("object").unwrap().text(), "#42");
 }
+
+#[test]
+fn binding_views_work_on_both_backends_without_searching_descendants() {
+    use crate::{cons::Bindings, list};
+    mod dotted {
+        include!(concat!(env!("OUT_DIR"), "/dotted.rs"));
+    }
+    let grammar = languages::lists();
+    for source in ["()", "(a)", "(a (b c) d . e)"] {
+        let interpreted = grammar.parser().parse("list", source, 23).unwrap();
+        let generated = list::parse(source, 23).unwrap();
+        for node in [interpreted.matched().unwrap(), generated.matched().unwrap()] {
+            let view = Bindings::cast(node);
+            if source == "()" {
+                assert!(view.is_none());
+                continue;
+            }
+            let view = view.unwrap();
+            assert_eq!(view.first().text(), "a");
+            assert_eq!(view.first().span().start, 24);
+            assert!(Bindings::cast(view.first()).is_none());
+            assert_eq!(node.child_by_rule("item"), Some(view.first()));
+            assert!(node.child_by_rule("symbol").is_none());
+            if source == "(a)" {
+                assert_eq!(view.rest().count(), 0);
+                assert!(view.tail().is_none());
+            } else {
+                assert_eq!(
+                    view.rest()
+                        .map(|n| n.text())
+                        .collect::<alloc::vec::Vec<_>>(),
+                    ["(b c)", "d"]
+                );
+                let tail = view.tail().unwrap();
+                assert_eq!(tail.text(), ". e");
+                assert_eq!(dotted::Bindings::cast(tail).unwrap().cdr().text(), "e");
+            }
+        }
+    }
+}

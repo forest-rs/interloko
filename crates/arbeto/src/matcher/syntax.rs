@@ -309,11 +309,27 @@ impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
         self.walk().filter(|node| node.entries.len() == 1)
     }
 
+    /// First direct child matching a rule or token. Unlike [`Self::find_rule`],
+    /// this skips the node itself and never searches grandchildren.
+    #[must_use]
+    pub fn child_by_rule(self, name: &str) -> Option<Self> {
+        self.children().find(|child| child.is_rule(name))
+    }
+
+    /// Direct children with this capture binding, in source order.
+    /// A repeated binding can yield any number of nodes, including none.
+    pub fn children_by_binding<'n>(
+        self,
+        name: &'n str,
+    ) -> impl Iterator<Item = Self> + use<'a, 'g, 's, 'n> {
+        self.children()
+            .filter(move |child| child.entries[0].binding_name == Some(name))
+    }
+
     /// First direct child with this capture binding, including anonymous leaves.
     #[must_use]
     pub fn child_by_binding(self, name: &str) -> Option<Self> {
-        self.children()
-            .find(|child| child.entries[0].binding_name == Some(name))
+        self.children_by_binding(name).next()
     }
 
     /// First named rule or token in this subtree, including the cursor itself.

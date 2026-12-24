@@ -59,6 +59,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## Generate only the bindings you need
+
+[`bindings()`] emits a checked view for one rule or labeled alternative.
+Generate it in `build.rs` and include it like a parser. It also works
+on trees from a runtime grammar, including grammars with recursive
+trivia. For an occasional lookup, use
+[`child_by_rule`](crate::SyntaxNode::child_by_rule) or
+[`children_by_binding`](crate::SyntaxNode::children_by_binding) directly.
+
 ## Choose a generated entry point
 
 - Use `vector::parse(source, offset)` for a lossless [`Parse`](crate::Parse).

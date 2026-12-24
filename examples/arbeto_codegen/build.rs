@@ -13,6 +13,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out.join("messages.rs"),
         codegen::parser(&messages::grammar(), "file")?,
     )?;
+    let lists = languages::lists();
+    fs::write(out.join("list.rs"), codegen::parser(&lists, "list")?)?;
+    fs::write(
+        out.join("cons.rs"),
+        codegen::bindings(&lists, "list", Some("cons"))?,
+    )?;
+    fs::write(
+        out.join("dotted.rs"),
+        codegen::bindings(&lists, "dotted-tail", None)?,
+    )?;
     let json = Grammar::compile(include_str!("json.arbeto"))?;
     fs::write(out.join("json.rs"), codegen::parser(&json, "document")?)?;
     for (name, grammar, root) in [
