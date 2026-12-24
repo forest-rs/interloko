@@ -42,7 +42,9 @@ impl Grammar<'_> {
         for i in 0..self.slots.len() {
             self.slots[i].defer_memo = !candidates[i].shared
                 && candidates[i].caller.is_some()
-                && self.prefix(RuleId(i), &mut candidates, 0).is_some();
+                && self
+                    .prefix::<false>(RuleId(i), &mut candidates, 0)
+                    .is_some();
         }
     }
 
@@ -57,14 +59,19 @@ impl Grammar<'_> {
         let mut candidates = vec![Candidate::default(); self.slots.len()];
         (0..self.slots.len()).filter_map(move |index| {
             let id = RuleId(index);
-            self.prefix(id, &mut candidates, 0)?;
+            self.prefix::<true>(id, &mut candidates, 0)?;
             Some(self.resolve_call(id)?.id)
         })
     }
 
     // Some(true) guarantees progress, Some(false) allows empty success.
     // None means the prefix might re-enter a rule before consuming input.
-    fn prefix(&self, id: RuleId, candidates: &mut [Candidate], depth: usize) -> Option<bool> {
+    fn prefix<const GENERATED: bool>(
+        &self,
+        id: RuleId,
+        candidates: &mut [Candidate],
+        depth: usize,
+    ) -> Option<bool> {
         if candidates[id.0].visited {
             return candidates[id.0].consumes;
         }
@@ -74,13 +81,36 @@ impl Grammar<'_> {
         // Mark the in-progress call unknown, including on early return.
         candidates[id.0].visited = true;
         let mut consumes = true;
-        for (_, expr, author) in self.branches(id) {
+        // The generated driver never calls the leading self reference.
+        // It runs a tail only after a seed succeeds. This is a recursion
+        // barrier only when every possible seed consumes input.
+        let growth = if GENERATED {
+            self.resolve_call(id)?.program().1.growth.as_deref()
+        } else {
+            None
+        };
+        let mut seed = false;
+        for (i, (_, expr, author)) in self.branches(id).enumerate() {
+            if let Some(group) = growth {
+                use super::program::Arm;
+                if group.label.is_some() {
+                    return None;
+                }
+                match &group.arms[i] {
+                    Arm::Tail { .. } => continue,
+                    Arm::Nested(_) => return None,
+                    Arm::Seed(_) => seed = true,
+                }
+            }
             consumes &= prefix(expr, &mut |reference| {
                 let Call::Entry(next) = Call::bind(author, reference)? else {
                     return None;
                 };
-                self.prefix(next, candidates, depth + 1)
+                self.prefix::<GENERATED>(next, candidates, depth + 1)
             })?;
+        }
+        if growth.is_some() && (!seed || !consumes) {
+            return None;
         }
         candidates[id.0].consumes = Some(consumes);
         Some(consumes)
@@ -147,6 +177,27 @@ mod tests {
         }
         let parsed = g.parser().parse("list", "((()))", 0).unwrap();
         assert_eq!(parsed.metrics.memo_entries, 1);
+    }
+
+    #[test]
+    #[cfg(feature = "codegen")]
+    fn only_consuming_seeds_prove_progress_before_a_tail() {
+        let grammar = Grammar::compile(
+            "rule sum = sum `+` digit | digit
+             rule digit = [0-9]
+             rule nullable = nullable nullable `!` | digit?
+             rule mutual = mutual `!` | other
+             rule other = mutual",
+        )
+        .unwrap();
+        for (name, safe) in [("sum", true), ("nullable", false), ("mutual", false)] {
+            let id = grammar.resolve_rule(name).unwrap().id;
+            assert_eq!(
+                grammar.cycle_free_prefixes().any(|r| r == id),
+                safe,
+                "{name}"
+            );
+        }
     }
 
     #[test]
