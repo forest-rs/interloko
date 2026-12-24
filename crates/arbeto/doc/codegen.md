@@ -90,10 +90,16 @@ trivia. For an occasional lookup, use
 
 Generated syntax can reuse a successful prefix shared by competing
 alternatives. It retains at most eight matches of up to 512 syntax entries
-each, cleared between inputs. Reductions always run speculative callbacks,
-including those that can cancel a parse. For grammars with deeply nested
-shared prefixes, a reduction can exhaust its work allowance even when
-`parse` succeeds. Factor out the shared prefix or set a budget explicitly.
+each, cleared between inputs. Recognition with `()` and collection with
+[`CollectInto`](crate::CollectInto) can reuse the same prefixes. For
+collection, the parser keeps the most recent output-producing matches
+and replays up to 512 per saved prefix, in order.
+
+Custom reducers run every speculative callback by default, including
+those that can cancel a parse. Deeply nested retries can exhaust the
+allowance even when `parse` succeeds. Factor out the shared prefix,
+set a budget or, for an infallible append-only reducer, check the
+[`supports_replay`](crate::Reducer::supports_replay) contract.
 
 Generate a separate module for each entry point. Keep the grammar source
 available to [`Parser::explain`](crate::Parser::explain) if you want

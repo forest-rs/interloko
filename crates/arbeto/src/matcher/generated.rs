@@ -6,6 +6,8 @@ use crate::{
     AlternativeId, DeclarationId, ReduceError, Reducer, Reduction, RuleShape, Span, SyntaxKind,
 };
 
+mod replay;
+pub use replay::Reductions;
 mod stack;
 pub use stack::Stack;
 
@@ -89,6 +91,7 @@ pub struct State<'a, 's, R> {
     source: &'s str,
     offset: usize,
     out: &'a mut R,
+    reductions: Option<&'a mut Reductions>,
     remaining: usize,
     farthest: usize,
     pos: usize,
@@ -106,6 +109,7 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
         cursor: &mut &'s str,
         offset: usize,
         out: &mut R,
+        mut reductions: Option<&mut Reductions>,
         limit: Option<usize>,
         skip: impl Fn(&mut State<'_, 's, R>) -> Step<R::Error>,
         root: impl FnOnce(&mut State<'_, 's, R>) -> Step<R::Error>,
@@ -115,11 +119,15 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
             .checked_add(source.len())
             .ok_or(ReduceError::OffsetOverflow)?;
         let initial = out.mark();
+        if let Some(storage) = &mut reductions {
+            storage.reset(initial);
+        }
         let budget = limit.unwrap_or_else(|| reduction_budget(source.len()));
         let mut s = State {
             source,
             offset,
             out,
+            reductions,
             remaining: budget,
             farthest: 0,
             pos: 0,
@@ -307,7 +315,11 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
             self.pos = end;
             return Ok(true);
         }
-        Ok(false)
+        if R::SYNTAX {
+            Ok(false)
+        } else {
+            self.replay_output(slot)
+        }
     }
 
     #[inline]
@@ -339,6 +351,9 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
         self.pos = mark.pos;
         if self.out.mark() != mark.output {
             self.out.rollback(mark.output);
+            if let Some(history) = &mut self.reductions {
+                history.rewind(mark.output);
+            }
         }
     }
 
@@ -436,9 +451,16 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
             }
             return Ok(());
         }
+        let before = if self.reductions.is_some() {
+            self.out.mark()
+        } else {
+            0
+        };
         self.out
             .complete(matched, mark.output, origin.2)
-            .map_err(|error| ReduceError::Output { span, error })
+            .map_err(|error| ReduceError::Output { span, error })?;
+        self.record(before, mark, rule, origin, label);
+        Ok(())
     }
 }
 
@@ -462,6 +484,7 @@ mod tests {
                     &mut cursor,
                     start,
                     &mut (),
+                    None,
                     None,
                     |_| Ok(()),
                     |s| s.class::<MASK, NEGATED>(&[], true, true, "", false),
