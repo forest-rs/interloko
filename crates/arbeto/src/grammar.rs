@@ -275,6 +275,16 @@ pub struct RuleId(usize);
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct DeclarationId(pub(crate) usize);
 
+impl DeclarationId {
+    /// Position in this grammar stack, for indexing per-declaration data.
+    /// Only compare positions from the same ordered set of declarations.
+    /// Rebuilding with different layers can reuse a position.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0
+    }
+}
+
 /// Read-only descriptor for one effective rule in a [`Grammar`].
 ///
 /// Combines the resolved [`SourceAuthoredRule`] with its inheritance
