@@ -354,3 +354,16 @@ fn growth_retries_share_the_budget_and_restore_the_initial_mark() {
     assert_eq!(cursor, "-");
     assert_eq!(out.0.last().unwrap().1, saved.len());
 }
+
+#[test]
+fn nested_comparison_reuses_the_grown_operand_on_fallback() {
+    // At every level the comparison tries the same sum twice. Recomputing
+    // it on fallback exhausts the allowance after a few parentheses.
+    let source = format!("{}1+2*3{}", "(".repeat(30), ")".repeat(30));
+    let actual = arithmetic::parse(&source, 23).unwrap();
+    let grammar = crate::languages::arithmetic();
+    let expected = grammar.parser().parse("expr", &source, 23).unwrap();
+    assert_eq!(actual.root(), expected.root());
+    assert!(actual.metrics.memo_hits >= 30);
+    arithmetic::reduce(&source, 23, &mut ()).unwrap();
+}
