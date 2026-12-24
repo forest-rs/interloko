@@ -135,6 +135,32 @@ jobs:
           cargo test
           cargo test --locked --features format
 
+          # Run the packaged guide as a project so Cargo supplies OUT_DIR
+          # and compiles the build script and target with separate features.
+          snippet() {
+            awk -v lang="$1" '
+              $0 == "```" && printing { exit }
+              printing { print }
+              $0 == ("```" lang) { printing = 1 }
+            ' "$guide"
+          }
+          guide="$1/doc/codegen.md"
+          mkdir src
+          snippet rust,no_run > build.rs
+          snippet rust,ignore > src/main.rs
+          cat > Cargo.toml <<EOF
+          [package]
+          name = "arbeto-consumer"
+          version = "0.0.0"
+          edition = "2024"
+
+          $(snippet toml)
+
+          [patch.crates-io]
+          arbeto = { path = "$1" }
+          EOF
+          cargo run --locked --offline
+
   no-std:
     name: cargo clippy (no_std)
     runs-on: ubuntu-latest
