@@ -54,7 +54,9 @@ impl core::error::Error for GenerateError {}
 /// Supports consuming recursion, literals, classes, sequences, ordered
 /// choices, cuts, labels, bindings, lookahead, optional operands and repetitions.
 /// Rule applications can pass rule names, literal or class terminals and
-/// forwarded parameters. The entry rule itself must take no arguments.
+/// forwarded parameters. A cut on such an argument (for example,
+/// `pair<^word>`) commits the choice where the parameter matches.
+/// The entry rule itself must take no arguments.
 /// Generation stops after 4096 distinct specializations.
 ///
 /// Custom trivia rules can use recursive helpers for nested comments and

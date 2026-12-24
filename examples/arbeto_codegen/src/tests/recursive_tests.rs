@@ -403,6 +403,15 @@ fn cuts_commit_only_the_nearest_choice_in_both_call_paths() {
         ("e1-", false),
         ("e1-λ", false),
         ("f1-", true),
+        // Passing the same argument with and without a cut produces
+        // distinct specializations. A forwarded cut stays in choose.
+        ("ta:a!", true),
+        ("ta:a", false),
+        ("ua", false),
+        ("ua!", true),
+        ("va", true),
+        ("w(a!)", false),
+        ("w(a!)!", true),
     ] {
         let expected = grammar.parser().parse("root", source, 20);
         let actual = parser.parse(source, 20);
