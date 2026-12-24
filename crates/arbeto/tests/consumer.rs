@@ -69,3 +69,39 @@ fn underline_an_embedded_error_in_utf16() -> Result<(), Box<dyn std::error::Erro
     assert_eq!(index.span(range, Utf16), Some(error.span));
     Ok(())
 }
+
+#[test]
+fn resolve_request_names_before_parsing() -> Result<(), Box<dyn std::error::Error>> {
+    use arbeto::{Document, RootError};
+
+    let grammar = Grammar::compile(
+        "
+        rule pair = twice<word>
+        rule twice<x> = x x
+        rule word = [a-z]+
+    ",
+    )?;
+    let mut parser = grammar.parser();
+    for (name, input) in [("pair", "a b"), ("word", "a")] {
+        let request = name.to_owned();
+        let root = parser.grammar().root_rule(&request)?;
+        drop(request);
+        parser.parse(root, input, 0)?;
+    }
+    assert_eq!(
+        grammar.root_rule("missing"),
+        Err(RootError::Unknown("missing".into()))
+    );
+    assert_eq!(
+        grammar.root_rule("twice"),
+        Err(RootError::RequiresArguments {
+            rule: "twice".into(),
+            arity: 1,
+        })
+    );
+    for name in ["missing", "twice"] {
+        assert!(Document::with_subtrees(grammar.parser(), name, "word").is_none());
+        assert!(AppendSession::new(grammar.parser(), name, "word").is_none());
+    }
+    Ok(())
+}

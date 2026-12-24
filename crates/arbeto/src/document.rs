@@ -20,6 +20,10 @@ use crate::{
 /// reframe the affected records before updating. Never split a single parse
 /// where one side could depend on the other.
 ///
+/// For a runtime name, use [`Grammar::root_rule`](crate::Grammar::root_rule)
+/// before constructing the document. This distinguishes a configuration
+/// error from invalid text in a region.
+///
 /// A document keeps one parser, one root rule and one parsing mode. Start a new
 /// document for a different grammar or dialect. Only syntax is reusable here.
 /// A host must still invalidate any semantics that depend on other regions.
@@ -191,7 +195,7 @@ impl<'a, 'g> Document<'a, 'g> {
     /// Pick a meaningful unit such as a statement or a declaration. Only
     /// calls that produce one nonempty subtree can be reused. A rule that
     /// inlines several children has no single subtree to retain. Returns
-    /// `None` for an unknown item or one requiring arguments.
+    /// `None` if either rule is unknown or requires arguments.
     ///
     /// This enables read tracing and stores an index per region. Matching
     /// still starts at the root. The parser can skip the body of a call
@@ -202,7 +206,7 @@ impl<'a, 'g> Document<'a, 'g> {
     /// a recursion cycle at the same position, it falls back to full
     /// inspection and discards the region's index.
     #[must_use]
-    pub fn with_subtrees(parser: Parser<'a, 'g>, rule: &'g str, item: &str) -> Option<Self> {
+    pub fn with_subtrees(parser: Parser<'a, 'g>, rule: &str, item: &str) -> Option<Self> {
         Self::indexed(parser, rule, item, false)
     }
 
@@ -216,13 +220,14 @@ impl<'a, 'g> Document<'a, 'g> {
     #[must_use]
     pub fn recovering_with_subtrees(
         parser: Parser<'a, 'g>,
-        rule: &'g str,
+        rule: &str,
         item: &str,
     ) -> Option<Self> {
         Self::indexed(parser, rule, item, true)
     }
 
-    fn indexed(parser: Parser<'a, 'g>, rule: &'g str, item: &str, recover: bool) -> Option<Self> {
+    fn indexed(parser: Parser<'a, 'g>, rule: &str, item: &str, recover: bool) -> Option<Self> {
+        let rule = parser.grammar().root_rule(rule).ok()?;
         let target = parser.grammar().effective_rule(item)?;
         if !target.rule.params.is_empty() {
             return None;

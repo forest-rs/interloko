@@ -58,12 +58,11 @@ impl<'a, 'g> AppendSession<'a, 'g> {
     #[must_use]
     pub fn new(mut parser: Parser<'a, 'g>, root: &str, item: &str) -> Option<Self> {
         let grammar = parser.grammar();
-        let root = grammar.effective_rule(root)?.rule;
+        let root = grammar.root_rule(root).ok()?;
         let item = grammar.effective_rule(item)?;
-        if !root.params.is_empty() || !item.rule.params.is_empty() {
+        if !item.rule.params.is_empty() {
             return None;
         }
-        let root = root.name;
         let item = item.declaration_id;
         let region = Region::from_parse(parser.inspect(root, "", 0), Default::default());
         Some(Self {

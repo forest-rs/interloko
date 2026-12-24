@@ -27,10 +27,10 @@ pub use consumption::{Consumption, Repetition};
 use core::fmt;
 use core::num::NonZeroU32;
 
-use crate::Span;
 use crate::error::{GrammarError, GrammarSourceDiagnostic, GrammarSourceDiagnosticCode};
 use crate::expr::{GrammarAction, RuleExpression};
 use crate::source::{GrammarSourceHeader, ParsedGrammarSource};
+use crate::{RootError, Span};
 
 /// Conventional rule name used for grammar-authored trivia skipping.
 ///
@@ -1195,6 +1195,39 @@ impl<'g> Grammar<'g> {
     pub fn rule(&self, name: &str) -> Option<&SourceAuthoredRule<'g>> {
         let slot = self.slots[self.rule_id(name)?.0];
         Some(self.resolve_slot(slot).0)
+    }
+
+    /// Resolve a runtime name to a parameterless entry point.
+    ///
+    /// The returned name borrows the grammar source, so a parser or document
+    /// can keep using it after the request that selected it has gone away.
+    /// An invalid selection is a configuration error, independent of input.
+    ///
+    /// ```rust
+    /// use arbeto::{Grammar, RootError};
+    /// let grammar = Grammar::compile("
+    ///     rule list = many<word>
+    ///     rule many<x> = x+
+    ///     rule word = [a-z]+
+    /// ")?;
+    /// let mut parser = grammar.parser();
+    /// let root = parser.grammar().root_rule(&String::from("list"))?;
+    /// parser.parse(root, "red blue", 0)?;
+    /// assert!(matches!(grammar.root_rule("many"),
+    ///     Err(RootError::RequiresArguments { arity: 1, .. })));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn root_rule(&self, name: &str) -> Result<&'g str, RootError> {
+        let rule = self
+            .rule(name)
+            .ok_or_else(|| RootError::Unknown(name.into()))?;
+        if !rule.params.is_empty() {
+            return Err(RootError::RequiresArguments {
+                rule: name.into(),
+                arity: rule.params.len(),
+            });
+        }
+        Ok(rule.name)
     }
 
     /// Finds the logical slot for a rule name, including inherited rules.
