@@ -77,6 +77,17 @@ pub trait Reducer<'g, 's> {
     /// A caller-defined reason to stop parsing, such as an output limit.
     type Error;
 
+    /// May a generated parser replay only the callbacks that appended output?
+    ///
+    /// Opt in only for an infallible, append-only reducer with a length as
+    /// its mark. Each callback must append zero or one value, determined
+    /// solely by the match and its children. It must never depend on earlier
+    /// siblings, skip output based on a budget or cancel a speculative path.
+    /// The default preserves every callback. [`CollectInto`] and `()` opt in.
+    fn supports_replay(&self) -> bool {
+        false
+    }
+
     /// Identify the current output state. Every change must produce a new
     /// mark, distinct from all marks that are still live. Marks can be
     /// reused after rollback.
@@ -92,6 +103,9 @@ pub trait Reducer<'g, 's> {
 
 impl<'g, 's> Reducer<'g, 's> for () {
     type Error = Infallible;
+    fn supports_replay(&self) -> bool {
+        true
+    }
     fn mark(&self) -> usize {
         0
     }
@@ -123,6 +137,9 @@ impl<'a, T, F> CollectInto<'a, T, F> {
 
 impl<'g, 's, T, F: Fn(Reduction<'g, 's>) -> Option<T>> Reducer<'g, 's> for CollectInto<'_, T, F> {
     type Error = Infallible;
+    fn supports_replay(&self) -> bool {
+        true
+    }
     fn mark(&self) -> usize {
         self.values.len()
     }

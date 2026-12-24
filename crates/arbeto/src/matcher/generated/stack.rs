@@ -113,12 +113,14 @@ impl Stack {
             s.finish(frame.start, name, origin, label, false)?;
         }
         // Save before the caller can attach a binding or roll back.
-        // User reducers must still see every speculative callback.
         if frame.emit
             && let Some(slot) = replay
-            && let Some(tree) = s.out.tree()
         {
-            tree.remember(slot, frame.start.output, frame.start.pos, s.pos);
+            if let Some(tree) = s.out.tree() {
+                tree.remember(slot, frame.start.output, frame.start.pos, s.pos);
+            } else if let Some(outputs) = &mut s.reductions {
+                outputs.remember(slot, frame.start, s.pos);
+            }
         }
         Ok(frame.resume)
     }

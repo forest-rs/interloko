@@ -74,7 +74,23 @@ fn interloko_corpus_and_edits_agree_at_default_limits() {
             let expected = vm.parse("source-file", source, 17);
             let actual = parser.parse(source, 17);
             match (expected, actual) {
-                (Ok(a), Ok(b)) => assert_eq!(a.root(), b.root(), "{}", path.display()),
+                (Ok(a), Ok(b)) => {
+                    assert_eq!(a.root(), b.root(), "{}", path.display());
+                    let mut names = alloc::vec::Vec::new();
+                    let mut out = arbeto::CollectInto::new(&mut names, |m| {
+                        (m.rule == "name").then_some(m.span)
+                    });
+                    parser.reduce(source, 17, &mut out).unwrap();
+                    assert!(
+                        a.root()
+                            .walk()
+                            .filter(|n| n.is_rule("name"))
+                            .map(|n| n.span())
+                            .eq(names),
+                        "{}",
+                        path.display()
+                    );
+                }
                 (Err(_), Err(ReduceError::NoMatch { .. })) => {}
                 (a, b) => panic!(
                     "{}: interpreter {:?}, generated {:?}",
@@ -267,5 +283,95 @@ fn binding_views_work_on_both_backends_without_searching_descendants() {
                 assert_eq!(dotted::Bindings::cast(tail).unwrap().cdr().text(), "e");
             }
         }
+    }
+}
+
+#[test]
+fn shared_prefixes_restore_child_marks_and_preserve_cancellation() {
+    use alloc::vec::Vec;
+    use arbeto::{Reducer, Reduction, Span};
+
+    // Keep the output before each subtree so a replay at a different
+    // vector length has to reconstruct the correct parent-child ranges.
+    #[derive(Default)]
+    struct Index(Vec<(Span, usize)>);
+    impl Reducer<'static, '_> for Index {
+        type Error = core::convert::Infallible;
+        fn supports_replay(&self) -> bool {
+            true
+        }
+        fn mark(&self) -> usize {
+            self.0.len()
+        }
+        fn rollback(&mut self, n: usize) {
+            self.0.truncate(n);
+        }
+        fn finish(&mut self, item: Reduction<'static, '_>, from: usize) -> Result<(), Self::Error> {
+            self.0.push((item.span, from));
+            Ok(())
+        }
+    }
+
+    let mut parser = interloko::Parser::default();
+    let source = "define constant x = f(g(h(1)), b);";
+    let mut trace = Trace::default();
+    let ordinary = parser
+        .reduce_with_limit(source, 33, &mut trace, usize::MAX)
+        .unwrap();
+    let mut index = Index::default();
+    let work = parser.reduce(source, 33, &mut index).unwrap();
+    assert!(work < ordinary);
+    assert!(
+        trace
+            .0
+            .iter()
+            .map(|(item, from)| (item.span, *from))
+            .eq(index.0.iter().copied())
+    );
+
+    let before = index.0.clone();
+    for limit in [0, work / 2, work - 1] {
+        assert!(matches!(
+            parser.reduce_with_limit(source, 33, &mut index, limit),
+            Err(ReduceError::WorkLimit { .. })
+        ));
+        assert_eq!(index.0, before);
+    }
+    parser
+        .reduce_with_limit(source, 33, &mut index, work)
+        .unwrap();
+    assert!(
+        index.0[before.len()..].iter().copied().eq(before
+            .iter()
+            .map(|&(span, from)| (span, from + before.len())))
+    );
+
+    let mut cancel = Trace::default();
+    assert!(matches!(
+        parser.reduce("define constant x = f(stop);", 0, &mut cancel),
+        Err(ReduceError::Output {
+            error: "cancel",
+            ..
+        })
+    ));
+    assert!(cancel.0.is_empty());
+}
+
+#[test]
+fn output_replay_falls_back_across_the_retention_limit() {
+    let source = alloc::format!("define constant x = f({}endname);", "n,".repeat(550));
+    let mut parser = interloko::Parser::default();
+    let mut names = alloc::vec::Vec::new();
+    for _ in 0..2 {
+        names.clear();
+        let mut out =
+            arbeto::CollectInto::new(&mut names, |m| (m.rule == "name").then_some(m.text));
+        parser
+            .reduce_with_limit(&source, 0, &mut out, usize::MAX)
+            .unwrap();
+        assert_eq!(names.len(), 553);
+        assert_eq!(names[0], "x");
+        assert_eq!(names[1], "f");
+        assert_eq!(names[552], "endname");
     }
 }

@@ -109,8 +109,16 @@ pub fn parser(grammar: &Grammar<'_>, root: &str) -> Result<String, GenerateError
     if rules.values().any(|rule| rule.skip) {
         emit_skip(&mut output, grammar)?;
     }
+    let (storage, replay) = if rules.values().any(|r| r.replay.is_some()) {
+        (
+            "reductions: ::arbeto::__generated::Reductions,",
+            "out.supports_replay().then_some(&mut self.reductions)",
+        )
+    } else {
+        ("", "None")
+    };
     let (fields, stack) = if rules[&Key::Plain(root)].entry.is_some() {
-        ("stack: ::arbeto::__generated::Stack", ", &mut self.stack")
+        ("stack: ::arbeto::__generated::Stack,", ", &mut self.stack")
     } else {
         ("", "")
     };
@@ -119,7 +127,7 @@ pub fn parser(grammar: &Grammar<'_>, root: &str) -> Result<String, GenerateError
         "
 /// Reuse parsing storage across inputs. Dropping the parser frees its buffers.
 #[derive(Default)]
-pub struct Parser {{ tree: ::arbeto::__generated::Tree, {fields} }}"
+pub struct Parser {{ tree: ::arbeto::__generated::Tree, {fields} {storage} }}"
     )
     .unwrap();
     for (suffix, arg, pass, budget) in [
@@ -142,7 +150,7 @@ impl Parser {{
         -> Result<::arbeto::Parse<'static, 's>, ReduceError<::core::convert::Infallible>>
     {{
         self.tree.start();
-        State::run::<false>(&mut source, offset, &mut self.tree, {budget}, {skip}, |s| rule_{id}(s, true{stack}))?;
+        State::run::<false>(&mut source, offset, &mut self.tree, None, {budget}, {skip}, |s| rule_{id}(s, true{stack}))?;
         Ok(self.tree.finish(source, offset))
     }}
 }}"#).unwrap();
@@ -185,7 +193,8 @@ impl Parser {{
     pub fn {name}<'s, R: Reducer<'static, 's>>(&mut self, {binding}{args})
         -> Result<usize, ReduceError<R::Error>>
     {{
-        State::run::<{prefix}>({cursor}, offset, out, {budget}, {skip}, |s| rule_{id}(s, true{stack}))
+        let replay = {replay};
+        State::run::<{prefix}>({cursor}, offset, out, replay, {budget}, {skip}, |s| rule_{id}(s, true{stack}))
     }}
 }}"#).unwrap();
         }
