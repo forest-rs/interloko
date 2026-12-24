@@ -30,6 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("shapes", languages::shapes(), "root"),
         ("arithmetic", languages::arithmetic(), "expr"),
         ("ordered", languages::ordered(), "root"),
+        ("cuts", languages::cuts(), "root"),
         ("smalltalk", languages::smalltalk(), "method"),
         ("moo", languages::moo(), "verb"),
     ] {

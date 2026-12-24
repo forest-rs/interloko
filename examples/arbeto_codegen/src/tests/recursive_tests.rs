@@ -367,3 +367,81 @@ fn nested_comparison_reuses_the_grown_operand_on_fallback() {
     assert!(actual.metrics.memo_hits >= 30);
     arithmetic::reduce(&source, 23, &mut ()).unwrap();
 }
+
+mod cuts {
+    include!(concat!(env!("OUT_DIR"), "/cuts.rs"));
+}
+
+#[test]
+fn cuts_commit_only_the_nearest_choice_in_both_call_paths() {
+    let grammar = crate::languages::cuts();
+    let mut parser = cuts::Parser::default();
+    for (source, valid) in [
+        // A cut inside a capture keeps the capture on success.
+        ("d:word!", true),
+        ("d:word", false),
+        ("da!", true),
+        ("da", false),
+        ("db", true),
+        ("r(a!)", true),
+        ("r(a)", false),
+        ("ra", false),
+        // The last arm of a nested choice has nothing left to commit.
+        ("dy", true),
+        ("r(y)", true),
+        ("dc?", false),
+        ("dc", true),
+        // A caller, optional, loop or negative predicate can still recover.
+        ("oa", true),
+        ("pa", true),
+        ("sba!a", true),
+        ("na", true),
+        // Commit a seed or a tail, including one with a successful fallback.
+        ("e!", false),
+        ("e!2", true),
+        ("e9-4-2", true),
+        ("e1-", false),
+        ("e1-λ", false),
+        ("f1-", true),
+    ] {
+        let expected = grammar.parser().parse("root", source, 20);
+        let actual = parser.parse(source, 20);
+        assert_eq!(expected.is_ok(), valid, "{source}");
+        assert_eq!(
+            actual.as_ref().ok().map(|p| p.root()),
+            expected.as_ref().ok().map(|p| p.root()),
+            "{source}"
+        );
+        compare(&grammar, "root", source, cuts::reduce);
+    }
+}
+
+#[test]
+fn a_committed_operator_requires_an_operand_even_for_prefixes() {
+    let grammar = crate::languages::cuts();
+    let mut parser = cuts::Parser::default();
+    let mut out = Trace::default();
+    parser.reduce("e4", 0, &mut out).unwrap();
+    let saved = out.0.clone();
+    assert_eq!(
+        parser.reduce("d:stop", 20, &mut out),
+        Err(ReduceError::Output {
+            span: Span::new(22, 26),
+            error: "cancel"
+        })
+    );
+    assert_eq!(out.0, saved);
+    let mut rest = "e1-";
+    assert_eq!(
+        parser.reduce_prefix(&mut rest, 20, &mut out),
+        Err(ReduceError::NoMatch { offset: 23 })
+    );
+    assert_eq!(rest, "e1-");
+    assert_eq!(out.0, saved);
+    let report = grammar.parser().explain("root", rest, 20).unwrap();
+    assert_eq!(report.error.span, Span::new(23, 23));
+    assert_eq!(report.context.last().unwrap().rule, "number");
+    let mut rest = "e1-2;";
+    parser.reduce_prefix(&mut rest, 20, &mut out).unwrap();
+    assert_eq!(rest, ";");
+}

@@ -194,7 +194,9 @@ optional, a repetition, an outer choice, or a rule boundary.
 Use a cut when a matched operator makes its operand mandatory. Without
 the cut below, `1` is a valid prefix of `1-` and the parser reports
 trailing input at the minus. With the cut, it asks for a number at EOF.
-The interpreter supports cuts. The Rust generator rejects them.
+The interpreter and generated parser both honor the cut. Use the
+interpreter’s [`explain`](crate::Parser::explain) for the expected
+fragments and enclosing rules.
 
 ```rust
 use arbeto::{Grammar, Span};

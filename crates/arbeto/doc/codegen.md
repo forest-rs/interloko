@@ -94,8 +94,11 @@ For left-associative expressions, write the recursive alternative first.
 With `` rule sum = lhs:sum `-` rhs:number #sub | number #atom ``, parsing
 `9-4-2` yields a `#sub` whose `lhs` spans `9-4`. A reducer sees the
 `sum` prefixes `9`, `9-4` and `9-4-2` in that order, each with the same
-starting mark. A failed operator or operand leaves the last complete prefix
-intact. See [`parser`] for the supported forms.
+starting mark. By default, `reduce_prefix` accepts `9` from `9-` and leaves
+the minus for the caller. Write `` lhs:sum ^`-` rhs:number `` to require
+an operand once the minus matches. This cut commits the choice inside
+`sum`. An enclosing rule may still try its own alternatives. See
+[`parser`] for the supported forms.
 
 Generated syntax can reuse a successful prefix shared by competing
 alternatives. It retains at most eight matches of up to 512 syntax entries

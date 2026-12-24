@@ -110,3 +110,30 @@ pub fn ordered() -> Grammar<'static> {
     )
     .unwrap()
 }
+
+pub fn cuts() -> Grammar<'static> {
+    Grammar::compile(
+        "
+        rule root = `d` direct | `r` recursive
+            | `o` (direct | `a`)
+            | `p` direct? `a`
+            | `s` direct* `a`
+            | `n` !direct `a`
+            | `e` expr
+            | `f` (expr | number `-`)
+        rule direct = held:(^`a` `!`) | `a` | `b`
+            | ^`:` word `!` | `:` word
+            | (`x` | ^`y` `!`) | `y`
+            | (^`c` `!` | `c`) `?` | `c`
+        rule word token = [a-z]+
+        rule recursive = ^`(` recursive `)` | `(` `a` `)`
+            | held:(^`a` `!`) | `a`
+            | (`x` | ^`y` `!`) | `y`
+        rule expr = lhs:expr op:^`-` rhs:number #subtract
+            | expr `-` #missing
+            | ^`!` number #prefix | `!` #bare | number #atom
+        rule number token = [0-9]+
+        ",
+    )
+    .unwrap()
+}

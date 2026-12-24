@@ -198,6 +198,15 @@ impl Stack {
         s.bind(self.retries.pop().unwrap().mark, name);
     }
 
+    // Keep the mark for successful binding, acceptance or growth. On
+    // failure the driver now unwinds past this choice to its caller.
+    #[inline]
+    pub fn cut(&mut self, captures: usize) {
+        let index = self.retries.len() - 1 - captures;
+        debug_assert_eq!(self.retries[index].depth, self.calls.len());
+        self.retries[index].target = None;
+    }
+
     #[inline]
     pub fn accept(&mut self) {
         self.retries.pop().unwrap();
