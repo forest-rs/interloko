@@ -30,7 +30,7 @@ arbeto = { path = "crates/arbeto", version = "0.1.0" }
 opinionated = { default-features = false, version = "0.2.2" }
 message-format = { default-features = false, version = "0.2.0" }
 message-format-resource-toml = "0.2.0"
-execution_tape = { git = "https://github.com/forest-rs/execution", rev = "d1f71f114567c6b2508e57ecb543482a7b903fe5" }
+execution_tape = { git = "https://github.com/forest-rs/execution", rev = "f03a17dc2548e46eaab1f79ff6a4c8265fd80528" }
 
 [workspace.lints.rust]
 missing_docs = "warn"
