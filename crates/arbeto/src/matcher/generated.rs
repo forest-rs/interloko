@@ -92,6 +92,7 @@ pub struct State<'a, 's, R> {
     offset: usize,
     out: &'a mut R,
     reductions: Option<&'a mut Reductions>,
+    trivia: Option<&'a mut Stack>,
     remaining: usize,
     farthest: usize,
     pos: usize,
@@ -109,7 +110,7 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
         cursor: &mut &'s str,
         offset: usize,
         out: &mut R,
-        mut reductions: Option<&mut Reductions>,
+        scratch: (Option<&mut Reductions>, Option<&mut Stack>),
         limit: Option<usize>,
         skip: impl Fn(&mut State<'_, 's, R>) -> Step<R::Error>,
         root: impl FnOnce(&mut State<'_, 's, R>) -> Step<R::Error>,
@@ -119,6 +120,7 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
             .checked_add(source.len())
             .ok_or(ReduceError::OffsetOverflow)?;
         let initial = out.mark();
+        let (mut reductions, trivia) = scratch;
         if let Some(storage) = &mut reductions {
             storage.reset(initial);
         }
@@ -128,6 +130,7 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
             offset,
             out,
             reductions,
+            trivia,
             remaining: budget,
             farthest: 0,
             pos: 0,
@@ -206,17 +209,30 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
     pub fn skip_rule(
         &mut self,
         first: u128,
-        piece: impl Fn(&mut Self) -> Step<R::Error>,
+        mut piece: impl FnMut(&mut Self) -> Step<R::Error>,
     ) -> Step<R::Error> {
         let farthest = self.farthest;
         while self.pos < self.source.len() && self.allows(first) {
             let start = self.pos;
-            if !self.attempt(&piece)? || self.pos == start {
+            if !self.attempt(&mut piece)? || self.pos == start {
                 break;
             }
         }
         self.farthest = farthest;
         Ok(())
+    }
+
+    // Trivia never skips recursively. Its own calls and retries must
+    // survive independently of any suspended grammar calls.
+    pub fn skip_recursive(
+        &mut self,
+        first: u128,
+        piece: impl Fn(&mut Self, bool, &mut Stack) -> Step<R::Error>,
+    ) -> Step<R::Error> {
+        let stack = self.trivia.take().unwrap();
+        let result = self.skip_rule(first, |s| piece(s, false, stack));
+        self.trivia = Some(stack);
+        result
     }
 
     #[inline]
@@ -484,7 +500,7 @@ mod tests {
                     &mut cursor,
                     start,
                     &mut (),
-                    None,
+                    (None, None),
                     None,
                     |_| Ok(()),
                     |s| s.class::<MASK, NEGATED>(&[], true, true, "", false),

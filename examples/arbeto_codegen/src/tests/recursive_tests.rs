@@ -237,3 +237,40 @@ fn non_consuming_cycles_and_reducer_errors_cancel_the_whole_parse() {
     );
     assert!(out.0.is_empty());
 }
+
+#[test]
+fn nested_comments_share_the_budget_but_leave_one_trivia_leaf() {
+    use crate::list;
+    let grammar = crate::languages::lists();
+    let mut parser = list::Parser::default();
+    for source in [
+        "#|α #|β|# γ|# (a (#||# b) . c) #|δ|#",
+        "(a #|outer#|inner|# b)",
+        "(#|bad",
+        "(a#|#|λ|#|#b)",
+    ] {
+        let expected = grammar.parser().parse("list", source, 23);
+        let actual = parser.parse(source, 23);
+        match (expected, actual) {
+            (Ok(a), Ok(b)) => assert_eq!(a.root(), b.root()),
+            (Err(_), Err(ReduceError::NoMatch { .. })) => {}
+            result => panic!("{source}: {result:?}"),
+        }
+        compare(&grammar, "list", source, list::reduce);
+    }
+    let deep = format!("(a {}λ{} b)", "#|".repeat(10_000), "|#".repeat(10_000));
+    let mut out = Trace::default();
+    assert!(matches!(
+        parser.reduce_with_limit(&deep, 9, &mut out, 100),
+        Err(ReduceError::WorkLimit { .. })
+    ));
+    assert!(out.0.is_empty());
+    let tree = parser.parse(&deep, 9).unwrap();
+    assert_eq!(
+        tree.root()
+            .leaves()
+            .filter(|n| n.text().starts_with("#|"))
+            .count(),
+        1
+    );
+}

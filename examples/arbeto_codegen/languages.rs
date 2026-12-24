@@ -71,6 +71,8 @@ pub fn lists() -> Grammar<'static> {
         rule dotted-tail = `.` cdr:item
         rule item = list | symbol
         rule symbol token = [a-z]+
+        rule trivia = [\\s]+ #space | comment #block
+        rule comment = `#|` (comment | !`|#` ([\\n] | [^\\n]))* `|#`
     ",
     )
     .unwrap()

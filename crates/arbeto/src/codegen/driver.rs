@@ -4,7 +4,13 @@
 
 use super::*;
 
-pub(super) fn emit(output: &mut String, rules: &Rules<'_, '_>, root: DeclarationId, entry: usize) {
+pub(super) fn emit(
+    output: &mut String,
+    rules: &Rules<'_, '_>,
+    root: DeclarationId,
+    entry: usize,
+    trivia: bool,
+) {
     let mut code = Body::default();
     let id = root.0;
     let branch = rules[&Key::Plain(root)].opening == RuleShape::Node;
@@ -18,7 +24,13 @@ pub(super) fn emit(output: &mut String, rules: &Rules<'_, '_>, root: Declaration
     code.open("pc = match pc {");
     for rule in rules.values() {
         if let Some(base) = rule.entry {
-            emit_rule(&mut code, rules, rule, base);
+            emit_rule(
+                &mut code,
+                rules,
+                rule,
+                base,
+                trivia && rule.key == Key::Plain(root),
+            );
         }
     }
     code.line("_ => unreachable!(),");
@@ -30,7 +42,13 @@ pub(super) fn emit(output: &mut String, rules: &Rules<'_, '_>, root: Declaration
     output.push_str(&code.text);
 }
 
-fn emit_rule(code: &mut Body, rules: &Rules<'_, '_>, rule: &Rule<'_, '_>, base: usize) {
+fn emit_rule(
+    code: &mut Body,
+    rules: &Rules<'_, '_>,
+    rule: &Rule<'_, '_>,
+    base: usize,
+    trivia: bool,
+) {
     let target = &rule.target;
     let (program, def) = target.program();
     let addr = |pc| base + (pc - def.body.start);
@@ -42,7 +60,7 @@ fn emit_rule(code: &mut Body, rules: &Rules<'_, '_>, rule: &Rule<'_, '_>, base: 
             ));
         }
         code.line(format_args!(
-            "stack.finish::<_, {}>(s, {:?}, {}, {:?})?",
+            "stack.finish::<_, {}, {trivia}>(s, {:?}, {}, {:?})?",
             rule.opening == RuleShape::Inline,
             target.rule.name,
             rule.origin(branch),
