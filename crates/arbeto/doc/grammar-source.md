@@ -117,7 +117,8 @@ assert!(field.annotation("recovery-sync").is_some());
 | Syntax | Meaning |
 | --- | --- |
 | `item` | Call a rule |
-| `` `record` `` | Match a literal |
+| `` `record` `` | Match exact text, including a prefix of a longer word |
+| `` k`if` `` | Match a keyword, shorthand for `` `if` !word-char `` |
 | `` i`prefix` `` | Match text ignoring ASCII case |
 | `[A-Za-z_]` | Match one character |
 | `` name `:` type-name `` | Match a sequence |
@@ -127,6 +128,24 @@ assert!(field.annotation("recovery-sync").is_some());
 | `^item` | Commit to the current alternative if the item matches |
 | `` until(`end`) `` | Read up to the delimiter |
 | `item => emit-item(name: name)` | Attach a transform |
+
+Literal matching is independent of trivia. A `raw` rule can match
+`` `#x` [0-9a-fA-F]+ `` against `#x41`. To match a backtick itself,
+use the single-character class `` [`] ``. The delimiter in `until` is exact too.
+
+For keywords, define `word-char` as a **raw** rule so the test checks
+the very next character. Dialects can override it like any other rule.
+
+```rust
+let grammar = arbeto::Grammar::compile(r"
+    rule word-char raw = [A-Za-z0-9_]
+    rule word = k`if` | [a-z]+
+")?;
+let mut parser = grammar.parser();
+assert!(parser.parse("word", "if", 0).is_ok());
+assert!(parser.parse("word", "iffy", 0).is_ok());
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
 
 ASCII case-insensitive strings have no implicit word boundary. Use
 `` i`if` ![A-Za-z_0-9] `` for a keyword followed by a non-identifier

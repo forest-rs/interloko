@@ -213,13 +213,10 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
 
     #[inline]
     pub fn until(&mut self, delimiter: &'static str, emit: bool) -> Step<R::Error> {
-        let window = scan_window(
-            self.source,
-            self.pos,
-            self.remaining,
-            delimiter.len().saturating_add(1),
-        );
-        let next = super::find_delimiter(window, self.pos, delimiter).unwrap_or(self.source.len());
+        let window = scan_window(self.source, self.pos, self.remaining, delimiter.len());
+        let next = window[self.pos..]
+            .find(delimiter)
+            .map_or(self.source.len(), |i| self.pos + i);
         self.charge(next - self.pos)?;
         if emit && let Some(tree) = self.out.tree() {
             tree.leaf(

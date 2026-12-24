@@ -297,7 +297,7 @@ let base = parse_grammar_source(r"
 let extended = parse_grammar_source(r"
     grammar hex_ext extends base
         rule expr += hex
-        rule hex raw = `0` [x] [0-9a-fA-F]+
+        rule hex raw = `0x` [0-9a-fA-F]+
     end
 ");
 

@@ -129,6 +129,8 @@ pub(crate) enum Op<'g> {
     Repeat(usize),
     /// Restore a successful predicate's checkpoint. A negative test fails here.
     Test(bool),
+    /// A failed keyword boundary should diagnose the whole keyword.
+    KeywordBoundary(&'g str),
     Fail,
 }
 
@@ -462,6 +464,14 @@ impl<'g> Program<'g> {
             Sequence(items) => {
                 for item in items {
                     self.lower(grammar, item, pool, scope.without_label());
+                }
+                // Keep the ordinary lookahead call (including dialect overrides)
+                // but report the expectation at the beginning of the literal.
+                if let [Literal(text), Not(next)] = items.as_slice()
+                    && matches!(next.as_ref(), Rule("word-char"))
+                    && let Some(test @ Op::Test(false)) = self.code.last_mut()
+                {
+                    *test = Op::KeywordBoundary(text);
                 }
             }
             Choice(items) => self.lower_choice(grammar, items, pool, scope.forward_label, None),

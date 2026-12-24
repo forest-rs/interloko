@@ -305,10 +305,21 @@ impl<'g> RuleExpression<'g> {
         Self::Rule(name)
     }
 
-    /// Creates a literal token/delimiter expression.
+    /// Match the exact spelling, even at the beginning of a longer word.
     #[must_use]
     pub const fn literal(value: &'g str) -> Self {
         Self::Literal(value)
+    }
+
+    /// Match a literal followed by a negative lookahead for the grammar's
+    /// `word-char` rule, written `` k`text` ``. Define that rule as `raw`
+    /// to test the character immediately following the keyword.
+    #[must_use]
+    pub fn keyword(value: &'g str) -> Self {
+        Self::sequence(alloc::vec![
+            Self::literal(value),
+            Self::not(Self::rule("word-char"))
+        ])
     }
 
     /// Matches a fixed string ignoring ASCII case. Add a lookahead for

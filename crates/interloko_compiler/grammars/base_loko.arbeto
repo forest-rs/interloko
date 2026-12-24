@@ -1,14 +1,15 @@
 grammar base-loko
+rule word-char raw = [A-Za-z0-9_?-]
 rule source-file = definition*
 rule definition = class-definition | generic-definition | method-definition | function-definition | constant-definition
-rule class-definition = `define` class-adjective* `class` type-definition-name superclass? slot-declaration* `end` `;`?
-rule class-adjective = `sealed` | `open` | `abstract` | `concrete`
+rule class-definition = k`define` class-adjective* k`class` type-definition-name superclass? slot-declaration* k`end` `;`?
+rule class-adjective = k`sealed` | k`open` | k`abstract` | k`concrete`
 rule type-definition-name = type-name
 rule superclass = `(` superclass-type `)`
 rule superclass-type = type-name
 rule slot-declaration = constant-slot-declaration | mutable-slot-declaration
-rule constant-slot-declaration = `constant` `slot` slot-name type-annotation? slot-init? slot-option-tail* `;`
-rule mutable-slot-declaration = `slot` slot-name type-annotation? slot-init? slot-option-tail* `;`
+rule constant-slot-declaration = k`constant` k`slot` slot-name type-annotation? slot-init? slot-option-tail* `;`
+rule mutable-slot-declaration = k`slot` slot-name type-annotation? slot-init? slot-option-tail* `;`
 // Dylan's `slot x = expr`: `expr` runs at each `make` that takes it.
 rule slot-init = `=` expression
 rule slot-name = name
@@ -16,24 +17,24 @@ rule slot-option-tail = `,` slot-option
 rule slot-option = init-value-option | init-function-option | init-keyword-option | required-init-keyword-option | extension-slot-option
 // As in Dylan, `init-value:` is evaluated once and every instance shares
 // its value; `init-function:` is called at each `make` that takes it.
-rule init-value-option = `init-value` `:` expression
-rule init-function-option = `init-function` `:` expression
-rule init-keyword-option = `init-keyword` `:` slot-keyword
-rule required-init-keyword-option = `required-init-keyword` `:` slot-keyword
+rule init-value-option = k`init-value` `:` expression
+rule init-function-option = k`init-function` `:` expression
+rule init-keyword-option = k`init-keyword` `:` slot-keyword
+rule required-init-keyword-option = k`required-init-keyword` `:` slot-keyword
 rule extension-slot-option = name `:` slot-keyword
 rule slot-keyword = name `:`
-rule generic-definition = `define` generic-adjective* `generic` value-definition-name `(` parameter-list? `)` result-annotation? `;`
-rule method-definition = `define` definition-adjective* `method` value-definition-name `(` parameter-list? `)` result-annotation? body `end` `;`?
-rule function-definition = `define` definition-adjective* `function` value-definition-name `(` parameter-list? `)` result-annotation? body `end` `;`?
-rule constant-definition = `define` definition-adjective* `constant` value-definition-name type-annotation? `=` expression `;`
+rule generic-definition = k`define` generic-adjective* k`generic` value-definition-name `(` parameter-list? `)` result-annotation? `;`
+rule method-definition = k`define` definition-adjective* k`method` value-definition-name `(` parameter-list? `)` result-annotation? body k`end` `;`?
+rule function-definition = k`define` definition-adjective* k`function` value-definition-name `(` parameter-list? `)` result-annotation? body k`end` `;`?
+rule constant-definition = k`define` definition-adjective* k`constant` value-definition-name type-annotation? `=` expression `;`
 rule value-definition-name = name
-rule generic-adjective = `sealed` | `open` | `strict`
-rule definition-adjective = `strict`
+rule generic-adjective = k`sealed` | k`open` | k`strict`
+rule definition-adjective = k`strict`
 rule parameter-list = parameter-tail | trailing-list-of<parameter, `,`> parameter-tail?
 rule parameter-tail = rest-parameter (`,` keyword-parameters)? | keyword-parameters
 // Dylan's `#rest name`: the arguments after the required ones, as a vector.
-rule rest-parameter = `#rest` parameter-name type-annotation?
-rule keyword-parameters = `#key` trailing-list-of<keyword-parameter, `,`>
+rule rest-parameter = k`#rest` parameter-name type-annotation?
+rule keyword-parameters = k`#key` trailing-list-of<keyword-parameter, `,`>
 rule keyword-parameter = keyword-parameter-name type-annotation? keyword-default?
 rule keyword-parameter-name = name
 rule keyword-default = `=` expression
@@ -46,74 +47,74 @@ rule result-annotation-value = type-annotation-value | result-annotation-values
 // results parse so that they can be refused clearly.
 rule result-annotation-values = `(` trailing-list-of<result-value, `,`>? `)`
 rule result-value = rest-result | type-annotation-value | named-result
-rule rest-result = `#rest` (type-annotation-value | named-result)
+rule rest-result = k`#rest` (type-annotation-value | named-result)
 rule named-result = result-name type-annotation?
 rule result-name = name
 rule type-annotation = `::` type-annotation-value
 rule type-annotation-value = callable-type | limited-type | union-type | false-or-type | singleton-type | nominal-type
-rule callable-type = `callable` `(` callable-parameter-types? `)` result-annotation
+rule callable-type = k`callable` `(` callable-parameter-types? `)` result-annotation
 rule callable-parameter-types = callable-keyword-types | trailing-list-of<type-annotation-value, `,`> callable-keyword-types?
-rule callable-keyword-types = `#key` trailing-list-of<callable-keyword-type, `,`>
+rule callable-keyword-types = k`#key` trailing-list-of<callable-keyword-type, `,`>
 rule callable-keyword-type = name type-annotation
-rule limited-type = `limited` `(` annotation-type limited-option* `)`
+rule limited-type = k`limited` `(` annotation-type limited-option* `)`
 rule limited-option = `,` limited-keyword limited-bound
 rule limited-keyword = name `:`
 rule limited-bound = `-`? number
-rule union-type = `type-union` `(` trailing-list-of<type-annotation-value, `,`> `)`
-rule false-or-type = `false-or` `(` type-annotation-value `)`
-rule singleton-type = `singleton` `(` singleton-value `)`
+rule union-type = k`type-union` `(` trailing-list-of<type-annotation-value, `,`> `)`
+rule false-or-type = k`false-or` `(` type-annotation-value `)`
+rule singleton-type = k`singleton` `(` singleton-value `)`
 rule singleton-value = bool-literal | `-`? number
 rule nominal-type = class-object-annotation-type | annotation-type
 rule class-object-annotation-type = class-object-type annotation-type
 rule annotation-type = type-name
-rule class-object-type = `class`
+rule class-object-type = k`class`
 rule body = body-statement* expression?
 rule body-statement = let-statement | local-statement | expression-statement
 // Dylan's `local method name (…) … end, method other (…) … end;`: methods
 // bound for the rest of the body, each able to call itself and the others.
-rule local-statement = `local` list-of<local-method, `,`> `;`
-rule local-method = `method` value-definition-name `(` parameter-list? `)` result-annotation? body `end`
+rule local-statement = k`local` list-of<local-method, `,`> `;`
+rule local-method = k`method` value-definition-name `(` parameter-list? `)` result-annotation? body k`end`
 rule expression-statement = expression `;` !case-label
-rule let-statement = `let` let-binding `=` expression `;`
+rule let-statement = k`let` let-binding `=` expression `;`
 rule let-binding = let-name-binding | let-values-binding
 rule let-name-binding = let-name type-annotation?
 rule let-name = name
 rule let-values-binding = `(` trailing-list-of<let-name-binding, `,`> `)`
 rule expression = assignment-expression
-rule handle-expression = `handle` body `with` restart-clause `end`
-rule restart-clause = `restart` restart-condition restart-guard? body
-rule restart-guard = `when` expression `=>`
+rule handle-expression = k`handle` body k`with` restart-clause k`end`
+rule restart-clause = k`restart` restart-condition restart-guard? body
+rule restart-guard = k`when` expression `=>`
 rule restart-condition = restart-parameter | restart-condition-type
 rule restart-parameter = restart-name type-annotation
 rule restart-name = name
 rule restart-condition-type = type-name
-rule block-expression = `block` `(` block-exit-name? `)` body cleanup-clause? exception-clause? `end`
-rule begin-expression = `begin` body `end`
+rule block-expression = k`block` `(` block-exit-name? `)` body cleanup-clause? exception-clause? k`end`
+rule begin-expression = k`begin` body k`end`
 rule block-exit-name = name
-rule cleanup-clause = `cleanup` body
+rule cleanup-clause = k`cleanup` body
 // Dylan's `exception (e :: <c>) body`: a restart for the block's body that
 // runs after its cleanup, as `handle` would.
-rule exception-clause = `exception` `(` restart-condition `)` body
-rule while-expression = `while` `(` expression `)` body `end`
-rule until-expression = `until` `(` expression `)` body `end`
-rule for-expression = `for` `(` trailing-list-of<for-clause, `,`> `)` body `end`
+rule exception-clause = k`exception` `(` restart-condition `)` body
+rule while-expression = k`while` `(` expression `)` body k`end`
+rule until-expression = k`until` `(` expression `)` body k`end`
+rule for-expression = k`for` `(` trailing-list-of<for-clause, `,`> `)` body k`end`
 rule for-clause = collection-for-clause | numeric-for-clause
-rule collection-for-clause = let-name-binding `in` expression
-rule numeric-for-clause = let-name-binding `from` expression for-bound? for-step?
+rule collection-for-clause = let-name-binding k`in` expression
+rule numeric-for-clause = let-name-binding k`from` expression for-bound? for-step?
 rule for-bound = for-bound-word expression
-rule for-bound-word = `to` | `below` | `above`
-rule for-step = `by` expression
-rule if-expression = `if` `(` expression `)` body elseif-clause* else-clause? `end`
-rule elseif-clause = `elseif` `(` expression `)` body
-rule else-clause = `else` body
-rule unless-expression = `unless` `(` expression `)` body `end`
-rule case-expression = `case` case-clause* otherwise-clause? `end`
+rule for-bound-word = k`to` | k`below` | k`above`
+rule for-step = k`by` expression
+rule if-expression = k`if` `(` expression `)` body elseif-clause* else-clause? k`end`
+rule elseif-clause = k`elseif` `(` expression `)` body
+rule else-clause = k`else` body
+rule unless-expression = k`unless` `(` expression `)` body k`end`
+rule case-expression = k`case` case-clause* otherwise-clause? k`end`
 rule case-clause = expression `=>` body case-clause-end
-rule case-clause-end = `;` | &`end`
-rule case-label = list-of<expression, `,`> `=>` | `otherwise` `=>`
-rule otherwise-clause = `otherwise` `=>` body `;`?
-rule select-expression = `select` `(` expression select-test? `)` select-clause* otherwise-clause? `end`
-rule select-test = `by` expression
+rule case-clause-end = `;` | &k`end`
+rule case-label = list-of<expression, `,`> `=>` | k`otherwise` `=>`
+rule otherwise-clause = k`otherwise` `=>` body `;`?
+rule select-expression = k`select` `(` expression select-test? `)` select-clause* otherwise-clause? k`end`
+rule select-test = k`by` expression
 rule select-clause = list-of<expression, `,`> `=>` body case-clause-end
 rule assignment-expression = assignment-target `:=` expression | logical-expression
 rule logical-expression = comparison-expression (logical-op comparison-expression)*
@@ -139,7 +140,7 @@ rule call-arguments = `(` argument-list? `)`
 // As in Dylan, a statement is an operand: `x + if (c) 1 else 2 end`.
 rule primary-expression = statement | method-expression | vector-expression | list-expression | parenthesized-expression | call-expression | keyword-symbol | bool-literal | string-literal | character-literal | symbol-literal | number-literal | type-expression | operator-name | name-expression
 rule statement = handle-expression | block-expression | begin-expression | while-expression | until-expression | for-expression | if-expression | unless-expression | case-expression | select-expression
-rule method-expression = `method` `(` parameter-list? `)` result-annotation? body `end`
+rule method-expression = k`method` `(` parameter-list? `)` result-annotation? body k`end`
 rule parenthesized-expression = `(` expression `)`
 rule vector-expression = `#[` vector-items? `]`
 rule vector-items = trailing-list-of<expression, `,`>
@@ -151,14 +152,14 @@ rule call-name = name
 rule argument-list = trailing-list-of<argument, `,`>
 rule argument = keyword-argument | expression
 rule keyword-argument = argument-keyword expression
-rule argument-keyword = (name | `end`) `:`
+rule argument-keyword = (name | k`end`) `:`
 rule name-expression = name
 // As in Dylan, `\+` names the function an operator calls, as a value.
 rule operator-name raw = `\` (`==` | `~==` | `~=` | `<=` | `>=` | `+` | `-` | `*` | `/` | `^` | `=` | `<` | `>`)
 rule type-expression = expression-type-name
 rule expression-type-name = type-name
 rule number-literal = number
-rule bool-literal = `#t` | `#f`
+rule bool-literal = k`#t` | k`#f`
 // As in Dylan, adjacent string literals are one literal: `"ab" "cd"` is
 // `"abcd"`, so long text may be written across lines.
 rule string-literal = string-piece+

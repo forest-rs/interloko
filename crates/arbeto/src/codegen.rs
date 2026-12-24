@@ -434,7 +434,7 @@ fn rule_{id}<'s, R: Output<'s>>(s: &mut State<'_, 's, R>, emit: bool) -> Step<R:
                     let positive = matches!(guard, Guard::Positive);
                     code.open(format_args!("s.test({positive}, |s| {{"));
                 }
-                Op::Accept | Op::Repeat(_) | Op::Test(_) => {
+                Op::Accept | Op::Repeat(_) | Op::Test(_) | Op::KeywordBoundary(_) => {
                     code.line("Ok(())");
                     code.close("})?;");
                 }

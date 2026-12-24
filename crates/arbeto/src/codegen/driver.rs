@@ -161,7 +161,8 @@ fn emit_rule(code: &mut Body, rules: &Rules<'_, '_>, rule: &Rule<'_, '_>, base: 
                 code.line("stack.accept();");
                 continue;
             }
-            Op::Test(positive) => {
+            Op::Test(_) | Op::KeywordBoundary(_) => {
+                let positive = matches!(op, Op::Test(true));
                 code.line(format_args!("stack.test(s, {positive})?;"));
                 continue;
             }

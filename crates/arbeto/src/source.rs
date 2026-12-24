@@ -759,6 +759,11 @@ fn parse_rule_term(term: &str, depth: usize) -> RuleExpression<'_> {
     {
         return RuleExpression::until_literal(inner);
     }
+    // Lower a keyword to ordinary syntax so overrides, lookahead reads
+    // and code generation all see the same grammar-defined boundary.
+    if let Some(inner) = trimmed.strip_prefix("k`").and_then(|s| s.strip_suffix('`')) {
+        return RuleExpression::keyword(inner);
+    }
     if let Some(inner) = trimmed
         .strip_prefix("i`")
         .and_then(|inner| inner.strip_suffix('`'))

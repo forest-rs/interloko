@@ -1,6 +1,7 @@
 grammar records
+rule word-char raw = [A-Za-z0-9_?-]
 rule records-region = record-definition+
-rule record-definition = `record` record-name record-field+ `end` => emit-class(name: record-name, superclass: "<object>", slots: record-field*)
+rule record-definition = k`record` record-name record-field+ k`end` => emit-class(name: record-name, superclass: "<object>", slots: record-field*)
 rule record-name = type-name | identifier
 rule record-field @role=record-field = field-name `:` type-name `;`? => emit-slot(name: field-name, type: type-name, init-keyword: field-name, required-init-keyword: true)
 rule field-name = loose-identifier
