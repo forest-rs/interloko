@@ -3,7 +3,7 @@ env:
   # version like 1.70. Note that we only specify MAJOR.MINOR and not PATCH so that bugfixes still
   # come automatically. If the version specified here is no longer the latest stable version,
   # then please feel free to submit a PR that adjusts it along with the potential clippy fixes.
-  RUST_STABLE_VER: "1.98" # In quotes because otherwise (e.g.) 1.70 would be interpreted as 1.7
+  RUST_STABLE_VER: "1.100" # In quotes because otherwise (e.g.) 1.70 would be interpreted as 1.7
   # Keep in sync with workspace.package.rust-version.
   RUST_MIN_VER: "1.91"
   # Packages that build without the standard library. Everything else in the workspace is a
@@ -48,7 +48,7 @@ jobs:
     name: formatting
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: install stable toolchain
         uses: dtolnay/rust-toolchain@master
@@ -66,7 +66,7 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: install stable toolchain
         uses: dtolnay/rust-toolchain@master
@@ -89,7 +89,7 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: install msrv toolchain
         uses: dtolnay/rust-toolchain@master
@@ -165,7 +165,7 @@ jobs:
     name: cargo clippy (no_std)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: install stable toolchain
         uses: dtolnay/rust-toolchain@master
@@ -192,7 +192,7 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: install stable toolchain
         uses: dtolnay/rust-toolchain@master
@@ -219,7 +219,7 @@ jobs:
     name: corpus
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: install stable toolchain
         uses: dtolnay/rust-toolchain@master
@@ -240,7 +240,7 @@ jobs:
     #       If we get per-platform docs (win/macos/linux/wasm32/..) then doc jobs should match that.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: install nightly toolchain
         uses: dtolnay/rust-toolchain@nightly
@@ -260,7 +260,7 @@ jobs:
   typos:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: check typos
-        uses: crate-ci/typos@v1.46.3
+        uses: crate-ci/typos@v1.53.0
