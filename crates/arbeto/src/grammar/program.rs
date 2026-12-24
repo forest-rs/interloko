@@ -174,7 +174,8 @@ pub(crate) enum Terminal<'g> {
 pub(crate) enum CutTarget {
     Choice(usize),
     /// Return the commit to the substitution site or left-recursion driver.
-    Return,
+    /// Generated growth keeps the arm checkpoint below any open captures.
+    Return(usize),
     Ignore,
 }
 
@@ -192,7 +193,7 @@ impl Scope {
 
     const OPERAND: Self = Self {
         forward_label: true,
-        cut: CutTarget::Return,
+        cut: CutTarget::Return(0),
     };
 
     fn without_label(self) -> Self {
@@ -519,7 +520,8 @@ impl<'g> Program<'g> {
                 let nested = Scope {
                     cut: match scope.cut {
                         CutTarget::Choice(offset) => CutTarget::Choice(offset + 1),
-                        other => other,
+                        CutTarget::Return(offset) => CutTarget::Return(offset + 1),
+                        CutTarget::Ignore => CutTarget::Ignore,
                     },
                     ..scope
                 };

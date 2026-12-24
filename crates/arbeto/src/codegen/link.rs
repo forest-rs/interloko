@@ -4,7 +4,7 @@
 use super::*;
 use crate::grammar::{
     First,
-    program::{Arm, Program},
+    program::{Arm, CutTarget, Program},
 };
 
 // Instantiations have their own generated functions and continuations,
@@ -74,6 +74,9 @@ pub(super) struct Rule<'a, 'g> {
     pub check_cycle: bool,
     pub replay: Option<usize>,
     pub calls: BTreeMap<usize, Site>,
+    // Instruction at which to commit and number of live captures above
+    // the retry checkpoint. Last alternatives have no retry to disable.
+    pub cuts: BTreeMap<usize, usize>,
     // Generated block number for the start of a resumable rule.
     pub entry: Option<usize>,
 }
@@ -87,6 +90,7 @@ pub(super) struct Growth<'g> {
 
 pub(super) struct Part<'g> {
     pub index: u32,
+    pub retry: bool,
     pub branch: usize,
     pub label: Option<&'g str>,
     pub binding: Option<&'g str>,
@@ -133,15 +137,19 @@ fn growth<'g>(target: &ResolvedRule<'_, 'g>) -> Result<Option<Growth<'g>>, Gener
         };
         parts.push(Part {
             index: u32::try_from(index).map_err(|_| fail("too many alternatives"))?,
+            retry: true,
             branch: if group.label.is_some() { 0 } else { index },
             label: group.label.or(label),
             binding,
             body: body.clone(),
         });
     }
-    if seeds.is_empty() {
-        return Err(fail("left recursion without a seed"));
-    }
+    // The final seed has no fallback. Even the final tail has one:
+    // a mismatch ordinarily returns the best prefix.
+    let last = seeds
+        .last_mut()
+        .ok_or_else(|| fail("left recursion without a seed"))?;
+    last.retry = false;
     Ok(Some(Growth { seeds, tails }))
 }
 
@@ -200,6 +208,9 @@ pub(super) fn link<'a, 'g>(
         }
         let mut author = target.owner;
         let mut calls = BTreeMap::new();
+        let mut cuts = BTreeMap::new();
+        let mut choices = Vec::new();
+        let mut retry_arm = false;
         // Inline children can go straight into their parent only if no
         // winning alternative can require an addressable syntax node.
         let mut opening = match shape(id, &target) {
@@ -219,10 +230,25 @@ pub(super) fn link<'a, 'g>(
             let Some(pc) = pcs.next() else {
                 let Some(part) = parts.next() else { break };
                 let origins = target.owner.origins(target.rule.name);
+                retry_arm = part.retry;
                 author = target.owner.branch(origins, part.branch);
                 pcs = part.body.clone();
                 continue;
             };
+            match program.op(pc) {
+                Op::TryCall { .. } | Op::Try(Guard::Retry(_)) => choices.push(true),
+                Op::Try(Guard::Last) => choices.push(false),
+                Op::Commit { .. } => {
+                    choices.pop();
+                }
+                Op::Cut(CutTarget::Choice(offset)) if choices.last() == Some(&true) => {
+                    cuts.insert(pc, offset);
+                }
+                Op::Cut(CutTarget::Return(offset)) if retry_arm => {
+                    cuts.insert(pc, offset);
+                }
+                _ => {}
+            }
             let mut caller = author;
             let op = match program.op(pc) {
                 Op::Parameter(i) => {
@@ -296,7 +322,6 @@ pub(super) fn link<'a, 'g>(
                     callers.entry(Key::Plain(child.id)).or_default().push(id);
                     pending.push((Key::Plain(child.id), child, Vec::new()));
                 }
-                Op::Cut(_) => return Err(fail("cuts")),
                 Op::Missing(_) | Op::MissingOperand(_) | Op::Fail => {
                     return Err(fail("unresolved operands"));
                 }
@@ -321,6 +346,7 @@ pub(super) fn link<'a, 'g>(
                 check_cycle: true,
                 replay: None,
                 calls,
+                cuts,
                 entry: None,
             },
         );

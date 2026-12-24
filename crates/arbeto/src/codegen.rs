@@ -52,7 +52,7 @@ impl core::error::Error for GenerateError {}
 /// Generated code needs `arbeto` under its usual crate name.
 ///
 /// Supports consuming recursion, literals, classes, sequences, ordered
-/// choices, labels, bindings, lookahead, optional operands and repetitions.
+/// choices, cuts, labels, bindings, lookahead, optional operands and repetitions.
 /// Rule applications can pass rule names, literal or class terminals and
 /// forwarded parameters. The entry rule itself must take no arguments.
 /// Generation stops after 4096 distinct specializations.
@@ -65,7 +65,7 @@ impl core::error::Error for GenerateError {}
 /// top-level choice, as in `` sum = lhs:sum `+` rhs:number | number ``.
 /// Put recursive alternatives before the base case. The generator rejects
 /// nested left-recursive choices, left-recursive `inline` and `collapse`
-/// rules, a left-recursive trivia entry rule, and cuts. Re-entering an
+/// rules and a left-recursive trivia entry rule. Re-entering an
 /// active rule at the same byte reports [`crate::ReduceError::Cycle`].
 ///
 /// The generated `parse` function takes a source string and byte offset.
@@ -307,8 +307,15 @@ impl Rule<'_, '_> {
         let (_, def) = self.target.program();
         let (program, op) = self.instruction(*pc);
         let clean = *pc == def.body.start && self.skip;
+        if let Some(offset) = self.cuts.get(pc) {
+            if self.entry.is_some() {
+                code.line(format_args!("stack.cut({offset});"));
+            } else {
+                code.line("*_cut = true;");
+            }
+        }
         match op {
-            Op::Branch(_) => {}
+            Op::Branch(_) | Op::Cut(_) => {}
             Op::Call(_) | Op::Apply(_) => {
                 let id = self.calls[pc].id;
                 let child = &rules[&id];
@@ -434,13 +441,18 @@ fn rule_{id}<'s, R: Output<'s>>(s: &mut State<'_, 's, R>, emit: bool) -> Step<R:
                     // The fused instruction is followed by its original
                     // call. Emit it once, inside the speculative arm.
                     choices.last_mut().unwrap().1 = true;
+                    let attempt = if self.cuts.is_empty() {
+                        "s.attempt(|s| {"
+                    } else {
+                        "s.alternative(|s, _cut| {"
+                    };
                     if matches!(op, Op::TryCall { .. })
                         && let first = self.calls[&pc].first
                         && first != crate::grammar::First::ANY
                     {
-                        code.open(format_args!("if s.allows({}) && s.attempt(|s| {{", first.0));
+                        code.open(format_args!("if s.allows({}) && {attempt}", first.0));
                     } else {
-                        code.open("if s.attempt(|s| {");
+                        code.open(format_args!("if {attempt}"));
                     }
                 }
                 Op::Try(Guard::Last) => choices.last_mut().unwrap().1 = false,
@@ -550,7 +562,8 @@ mod tests {
         let grammar = Grammar::compile(
             "
             rule digit = [0-9]
-            rule guarded = `!` ^`?` | `?`
+            rule guarded = pair<(`!` `?`)>
+            rule pair<x> = x x
             rule root = guarded | digit
         ",
         )
@@ -558,7 +571,7 @@ mod tests {
         assert!(parser(&grammar, "digit").is_ok());
         assert_eq!(
             parser(&grammar, "root"),
-            Err(unsupported("guarded", "cuts"))
+            Err(unsupported("guarded", "compound application arguments"))
         );
         assert_eq!(
             parser(&grammar, "absent"),

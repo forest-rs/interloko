@@ -1614,7 +1614,7 @@ fn commit(checkpoints: &mut [Checkpoint], target: CutTarget, committed: &mut boo
             let index = checkpoints.len() - 1 - offset;
             checkpoints[index].on_failure = Guard::Committed;
         }
-        CutTarget::Return => *committed = true,
+        CutTarget::Return(_) => *committed = true,
         CutTarget::Ignore => {}
     }
 }

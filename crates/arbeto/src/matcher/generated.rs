@@ -379,11 +379,22 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
         &mut self,
         body: impl FnOnce(&mut Self) -> Step<R::Error>,
     ) -> Result<bool, ReduceError<R::Error>> {
+        self.alternative(|s, _| body(s))
+    }
+
+    // Each choice arm owns its cut. A committed mismatch propagates to
+    // the enclosing attempt, which still owns its own rollback boundary.
+    #[inline]
+    pub fn alternative(
+        &mut self,
+        body: impl FnOnce(&mut Self, &mut bool) -> Step<R::Error>,
+    ) -> Result<bool, ReduceError<R::Error>> {
         self.charge(1)?;
         let mark = self.mark();
-        match body(self) {
+        let mut cut = false;
+        match body(self, &mut cut) {
             Ok(()) => Ok(true),
-            Err(ReduceError::NoMatch { .. }) => {
+            Err(ReduceError::NoMatch { .. }) if !cut => {
                 self.rewind(mark);
                 Ok(false)
             }

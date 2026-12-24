@@ -96,7 +96,7 @@ fn emit_rule(
             ));
         }
         code.line("s.charge(1)?;");
-        if next != grow {
+        if part.retry {
             code.line(format_args!("stack.save(s.mark(), Some({next}));"));
         }
         code.line(start + 1);
@@ -114,7 +114,7 @@ fn emit_rule(
                 let name = target.rule.name;
                 let origin = rule.origin(part.branch);
                 if seed {
-                    if next != grow {
+                    if part.retry {
                         code.line("stack.accept();");
                     }
                     code.line(format_args!(
