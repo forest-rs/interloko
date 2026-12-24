@@ -121,9 +121,11 @@ fn collect<'a, 'g>(
 /// source text is copied.
 ///
 /// Hyphens become underscores. Ambiguous names and unsupported identifiers
-/// fail generation. The view checks the rule name, label and single-capture
-/// counts. Pass nodes from the same grammar. Use the original tree for
-/// recovery diagnostics and for any children without a binding.
+/// fail generation. The view checks the rule name, label, authored branch
+/// and single-capture counts. A shadowed `super` branch cannot stand in for
+/// an override. Pass nodes from the same grammar stack in the same order,
+/// since declaration positions can recur in unrelated grammars.
+/// Use the original tree for recovery diagnostics and unbound children.
 ///
 /// ```rust
 /// use arbeto::{Grammar, codegen};
@@ -162,6 +164,9 @@ pub fn bindings(
         None => None,
     }
     .ok_or_else(|| fail("missing or ambiguous alternative"))?;
+    let (origin, _) = target.branch(index);
+    let declaration = origin.declaration.index();
+    let branch = origin.index;
     let fields = collect(grammar, &target, index);
     if fields.is_empty() {
         return Err(fail("no explicit bindings"));
@@ -239,9 +244,12 @@ pub struct Bindings<'t, 'g, 's> {{
 
 #[allow(dead_code, non_snake_case)]
 impl<'t, 'g, 's> Bindings<'t, 'g, 's> {{
-    /// Check the rule, label and cardinality of its direct captures.
+    /// Check the authored branch and cardinality of its direct captures.
     pub fn cast(node: {node}) -> Option<Self> {{
-        if (node.name(), node.element().alternative_name) != (Some({rule:?}), {label:?}) {{
+        let element = node.element();
+        let origin = element.origin?;
+        if (node.name(), element.alternative_name) != (Some({rule:?}), {label:?})
+            || (origin.declaration.index(), origin.index) != ({declaration}, {branch}) {{
             return None;
         }}
 {scan}        Some(Self {{

@@ -69,6 +69,7 @@ pub fn captures() -> Grammar<'static> {
             "
             grammar base
             rule pair = parts:helper head:word more:word rest
+            rule expr = left:word right:word #pair
             rule helper local inline = `a` `b`
             rule rest inline = more:word rest?
             rule word token = [0-9]
@@ -79,6 +80,9 @@ pub fn captures() -> Grammar<'static> {
             "
             grammar dialect extends base
             rule helper := `c`
+            rule expr := left:letter right:letter #pair
+            rule letter token = [a-z]
+            rule file = super.expr expr
             end
         ",
         )],

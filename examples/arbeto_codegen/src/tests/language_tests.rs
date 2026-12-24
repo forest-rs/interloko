@@ -268,6 +268,26 @@ fn bindings_follow_local_calls_and_recursive_inline_captures() {
 }
 
 #[test]
+fn bindings_reject_a_shadowed_branch_with_identical_fields() {
+    mod shadow {
+        include!(concat!(env!("OUT_DIR"), "/shadow.rs"));
+    }
+    mod view {
+        include!(concat!(env!("OUT_DIR"), "/override.rs"));
+    }
+    let grammar = languages::captures();
+    let source = "1 2 a b";
+    let interpreted = grammar.parser().parse("file", source, 0).unwrap();
+    let generated = shadow::parse(source, 0).unwrap();
+    for node in [interpreted.matched().unwrap(), generated.matched().unwrap()] {
+        let mut children = node.named_children();
+        assert!(view::Bindings::cast(children.next().unwrap()).is_none());
+        let pair = view::Bindings::cast(children.next().unwrap()).unwrap();
+        assert_eq!((pair.left().text(), pair.right().text()), ("a", "b"));
+    }
+}
+
+#[test]
 fn binding_views_work_on_both_backends_without_searching_descendants() {
     use crate::{cons::Bindings, list};
     mod dotted {

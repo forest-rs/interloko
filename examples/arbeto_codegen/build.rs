@@ -19,6 +19,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out.join("captures.rs"),
         codegen::bindings(&captures, "pair", None)?,
     )?;
+    fs::write(out.join("shadow.rs"), codegen::parser(&captures, "file")?)?;
+    fs::write(
+        out.join("override.rs"),
+        codegen::bindings(&captures, "expr", Some("pair"))?,
+    )?;
     let lists = languages::lists();
     fs::write(out.join("list.rs"), codegen::parser(&lists, "list")?)?;
     fs::write(
