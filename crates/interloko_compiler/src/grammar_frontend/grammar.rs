@@ -68,7 +68,7 @@ fn rule_source_data(node: arbeto::SyntaxElement<'_, '_>, children: Vec<SourceDat
         fields.push(source_data::field("alternative", SourceData::symbol(label)));
     }
     match node.kind {
-        arbeto::SyntaxKind::Rule { name, .. } => {
+        arbeto::SyntaxKind::Rule { name, .. } | arbeto::SyntaxKind::Token { name, .. } => {
             fields.push(source_data::field("rule", SourceData::symbol(name)));
         }
         arbeto::SyntaxKind::Literal { value } => {
@@ -112,4 +112,21 @@ pub(super) fn rule_usage(root: Node<'_>) -> (Vec<StagedRuleCount>, Vec<StagedRul
         });
     }
     (counts, applications)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn string_text_is_one_named_leaf_in_the_parse_and_source_data() {
+        let grammar = compile_base_loko_grammar();
+        let parsed = grammar
+            .parser()
+            .parse("string-literal", r#""a\"b""#, 0)
+            .unwrap();
+        let text = parsed.root().find_rule("string-text").unwrap();
+        assert_eq!(text.subtree_len(), 1);
+        assert!(source_data::dump(&syntax_source_data(text)).contains("rule: string-text"));
+    }
 }
