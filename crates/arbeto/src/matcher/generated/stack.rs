@@ -100,7 +100,7 @@ impl Stack {
     }
 
     #[inline]
-    pub fn finish<'s, R: Output<'s>, const SPLICE: bool>(
+    pub fn finish<'s, R: Output<'s>, const SPLICE: bool, const TRIVIA: bool>(
         &mut self,
         s: &mut State<'_, 's, R>,
         name: &'static str,
@@ -109,7 +109,9 @@ impl Stack {
     ) -> Result<usize, ReduceError<R::Error>> {
         let frame = self.calls.pop().unwrap();
         let label = self.label.take();
-        if frame.emit && !(SPLICE && R::SYNTAX) {
+        if TRIVIA && frame.resume == Self::DONE {
+            s.finish(frame.start, name, origin, label, true)?;
+        } else if frame.emit && !(SPLICE && R::SYNTAX) {
             s.finish(frame.start, name, origin, label, false)?;
         }
         // Save before the caller can attach a binding or roll back.
