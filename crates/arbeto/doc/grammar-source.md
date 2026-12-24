@@ -191,6 +191,26 @@ Repetition binds more tightly than lookahead and cuts, so `&item*` means
 commits only the innermost enclosing choice. Its effect ends at an
 optional, a repetition, an outer choice, or a rule boundary.
 
+Use a cut when a matched operator makes its operand mandatory. Without
+the cut below, `1` is a valid prefix of `1-` and the parser reports
+trailing input at the minus. With the cut, it asks for a number at EOF.
+The interpreter supports cuts. The Rust generator rejects them.
+
+```rust
+use arbeto::{Grammar, Span};
+
+let grammar = Grammar::compile("
+    rule expr = expr ^`-` number | number
+    rule number token = [0-9]+
+")?;
+let failure = grammar.parser().explain("expr", "1-", 20).unwrap();
+assert_eq!(failure.error.span, Span::new(22, 22));
+assert_eq!(failure.context.last().unwrap().rule, "number");
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## Transforms
+
 Transforms produce [`TransformOutput`](crate::TransformOutput) and optional [`GrammarAction`](crate::GrammarAction) values.
 Use [`GrammarAction::argument`](crate::GrammarAction::argument) for literal values and [`SyntaxNode::captures`](crate::SyntaxNode::captures)
 to read the direct children selected by a named argument. Argument order
@@ -267,6 +287,9 @@ trivia appears as leaves between grammar children. Each step requires forward pr
 nullable or cyclic trivia rules cannot loop infinitely. Child grammars inherit
 their parent's trivia policy unless they declare or override `trivia`.
 
+For checked formatting, label the gaps you allow the formatter to edit
+`#whitespace`. Other trivia, including comments, must keep its spelling.
+
 ```rust
 use arbeto::{
     Grammar, TriviaPolicy,
@@ -274,7 +297,7 @@ use arbeto::{
 
 let grammar = r"
     grammar hash_lang
-        rule trivia raw = [\s] | `#` [^\n]*
+        rule trivia raw = [\s]+ #whitespace | `#` [^\n]* #comment
         rule pair = name `:` name
         rule name = [A-Za-z_]+
     end
