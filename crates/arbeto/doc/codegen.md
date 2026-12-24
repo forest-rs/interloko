@@ -100,9 +100,12 @@ an operand once the minus matches. This cut commits the choice inside
 `sum`. An enclosing rule may still try its own alternatives. See
 [`parser`] for the supported forms.
 
-Generated syntax can reuse a successful prefix shared by competing
-alternatives. It retains at most eight matches of up to 512 syntax entries
-each, cleared between inputs. Recognition with `()` and collection with
+When several alternatives start with the same recursive call, try
+[sharing the prefix](crate::ParsedGrammarSource#sharing-a-prefix) in the
+grammar. A failed call can run again on each retry. Generated syntax
+can reuse a successful prefix shared by competing alternatives. It retains
+at most eight matches of up to 512 syntax entries each, cleared between
+inputs. Recognition with `()` and collection with
 [`CollectInto`](crate::CollectInto) can reuse the same prefixes. For
 collection, the parser keeps the most recent output-producing matches
 and replays up to 512 per saved prefix, in order.
