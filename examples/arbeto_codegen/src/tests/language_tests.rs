@@ -247,6 +247,27 @@ fn generated_tree_survives_parser_reuse_and_failures() {
 }
 
 #[test]
+fn bindings_follow_local_calls_and_recursive_inline_captures() {
+    mod pair {
+        include!(concat!(env!("OUT_DIR"), "/pair.rs"));
+    }
+    mod captures {
+        include!(concat!(env!("OUT_DIR"), "/captures.rs"));
+    }
+
+    let grammar = languages::captures();
+    let source = "ab 1 2 3 4";
+    let interpreted = grammar.parser().parse("pair", source, 0).unwrap();
+    let generated = pair::parse(source, 0).unwrap();
+    for node in [interpreted.matched().unwrap(), generated.matched().unwrap()] {
+        let view = captures::Bindings::cast(node).unwrap();
+        assert!(view.parts().map(|n| n.text()).eq(["a", "b"]));
+        assert_eq!(view.head().text(), "1");
+        assert!(view.more().map(|n| n.text()).eq(["2", "3", "4"]));
+    }
+}
+
+#[test]
 fn binding_views_work_on_both_backends_without_searching_descendants() {
     use crate::{cons::Bindings, list};
     mod dotted {

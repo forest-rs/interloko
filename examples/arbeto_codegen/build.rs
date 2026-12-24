@@ -13,6 +13,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out.join("messages.rs"),
         codegen::parser(&messages::grammar(), "file")?,
     )?;
+    let captures = languages::captures();
+    fs::write(out.join("pair.rs"), codegen::parser(&captures, "pair")?)?;
+    fs::write(
+        out.join("captures.rs"),
+        codegen::bindings(&captures, "pair", None)?,
+    )?;
     let lists = languages::lists();
     fs::write(out.join("list.rs"), codegen::parser(&lists, "list")?)?;
     fs::write(
