@@ -9,8 +9,7 @@ The short version:
   substrate.
 - **Loko** is the source notation, stored in `.loko` files.
 - [**Arbeto**](crates/arbeto) is the standalone grammar engine used by the
-  compiler. Existing users of `interloko_grammar` can switch the Cargo
-  dependency and Rust imports to `arbeto`.
+  compiler. See the [grammar guide](https://docs.rs/arbeto/latest/arbeto/#write-your-first-grammar).
 - **Vivarium** is the possible future collaborative environment built on top of
   this substrate.
 

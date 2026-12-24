@@ -1,11 +1,11 @@
 #![no_std]
-#![doc = include_str!("../README.md")]
+#![doc = include_str!("../doc/getting-started.md")]
 //!
 //! ## Guides
 //!
-//! - [Grammar syntax and actions](ParsedGrammarSource)
+//! - [Grammar syntax, captures, parameters and actions](ParsedGrammarSource)
 //! - [Composition, overrides and alternative history](Grammar)
-//! - [Choosing an output and managing parser storage](Parser)
+//! - [Choose a tree, visit events or reduce into values](Parser)
 //! - [Walking trees and retaining syntax](SyntaxNode)
 //! - [Diagnostics and recovery](Parse) and [editor coordinates](LineIndex)
 //! - [Editing a document](Document) and [appending chunks](AppendSession)
