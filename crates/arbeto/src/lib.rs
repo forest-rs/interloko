@@ -76,6 +76,7 @@ pub use selectors::{SelectorError, SelectorErrorKind, Selectors};
 pub use source::{
     GrammarSourceHeader, ParsedGrammarSource, parse_grammar_action,
     parse_grammar_action_with_bindings, parse_grammar_source, parse_rule_expression,
+    try_parse_rule_expression,
 };
 pub use tree::{ParseMetrics, SyntaxKind, SyntaxKindLabel, SyntaxRole};
 
