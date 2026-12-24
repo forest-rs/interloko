@@ -249,11 +249,8 @@ pub fn parse_grammar_source(source: &str) -> ParsedGrammarSource<'_> {
         } else {
             parse_rule_expression(expression)
         };
-        if let Some((code, fragment)) = expression_error(&parsed) {
-            let span = fragment
-                .and_then(|text| fragment_span(trimmed, trimmed_start, text))
-                .unwrap_or(trimmed_span);
-            diagnostics.push(GrammarSourceDiagnostic::new(span, code));
+        if let Some(error) = expression_error(&parsed, trimmed, trimmed_span) {
+            diagnostics.push(error);
             continue;
         }
         let action = match &parsed {
@@ -311,12 +308,19 @@ pub fn parse_grammar_source(source: &str) -> ParsedGrammarSource<'_> {
     }
 }
 
-// The standalone expression parser is infallible. Check its fallback
-// references and transform symbols before accepting a source declaration.
+// A standalone fragment and a rule body share the same syntax checks.
 fn expression_error<'g>(
     expression: &RuleExpression<'g>,
-) -> Option<(GrammarSourceDiagnosticCode, Option<&'g str>)> {
+    source: &'g str,
+    span: Span,
+) -> Option<GrammarSourceDiagnostic<'g>> {
     use GrammarSourceDiagnosticCode as Code;
+    let diagnostic = |code, fragment: Option<&str>| {
+        let range = fragment
+            .and_then(|text| fragment_span(source, span.start, text))
+            .unwrap_or(span);
+        GrammarSourceDiagnostic::new(range, code)
+    };
     let mut error = None;
     let branches = expression.alternatives();
     for (i, branch) in branches.iter().enumerate() {
@@ -325,7 +329,7 @@ fn expression_error<'g>(
                 .iter()
                 .any(|prior| prior.alternative_name() == Some(name))
         {
-            return Some((Code::DuplicateAlternative, Some(name)));
+            return Some(diagnostic(Code::DuplicateAlternative, Some(name)));
         }
     }
     expression.visit(&mut |expr| match expr {
@@ -351,7 +355,7 @@ fn expression_error<'g>(
         }
         _ => {}
     });
-    error
+    error.map(|(code, fragment)| diagnostic(code, fragment))
 }
 
 fn split_rule_definition(input: &str) -> Option<(&str, RuleDefinitionKind, &str)> {
@@ -441,14 +445,41 @@ fn valid_name(name: &str) -> bool {
 // of input parsing, which uses the matcher's explicit stacks.
 const MAX_NESTING: usize = 64;
 
-/// Parses one grammar rule expression.
+/// Parse and check the right-hand side of a rule before inserting it into
+/// a grammar. Diagnostic byte spans are relative to `expression`.
+/// References and argument counts are checked when the grammar is assembled.
 ///
-/// This is useful for tests, tools, or host-projected grammars that already
-/// have the rule name and only need the right-hand side. Use
-/// [`parse_grammar_source`] when parsing complete grammar files.
-/// Excessive nesting (more than 64 levels) produces an invalid empty
-/// sequence, just like a missing operand. [`crate::Grammar::compile`]
-/// reports these as `invalid-expression`.
+/// ```rust
+/// use arbeto::{try_parse_rule_expression, GrammarSourceDiagnosticCode, SourceAuthoredRule};
+/// let body = try_parse_rule_expression("[0-9]+")?;
+/// let rule = SourceAuthoredRule::new("number", body);
+/// let error = try_parse_rule_expression("[0-9] |").unwrap_err();
+/// assert_eq!(error.code(), GrammarSourceDiagnosticCode::InvalidExpression);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn try_parse_rule_expression(
+    expression: &str,
+) -> Result<RuleExpression<'_>, GrammarSourceDiagnostic<'_>> {
+    let span = Span::new(0, expression.len());
+    if expression.trim().is_empty() {
+        return Err(GrammarSourceDiagnostic::new(
+            span,
+            GrammarSourceDiagnosticCode::EmptyBody,
+        ));
+    }
+    let parsed = parse_rule_expression(expression);
+    if let Some(error) = expression_error(&parsed, expression, span) {
+        return Err(error);
+    }
+    Ok(parsed)
+}
+
+/// Parse a rule expression permissively, retaining incomplete structure.
+///
+/// Use [`try_parse_rule_expression`] for user input or [`crate::Grammar::compile`]
+/// for a complete grammar. Missing operands and nesting beyond 64 levels
+/// become empty sequences here. Assembling these directly into a grammar
+/// can let malformed expressions match empty input.
 #[must_use]
 pub fn parse_rule_expression(expression: &str) -> RuleExpression<'_> {
     expression_at(expression, 0)
@@ -952,4 +983,32 @@ fn split_on(input: &str, separator: impl Fn(char) -> bool, keep_empty: bool) -> 
         parts.push(last);
     }
     parts
+}
+
+#[cfg(test)]
+mod fragment_tests {
+    use super::*;
+    use GrammarSourceDiagnosticCode as Code;
+
+    #[test]
+    fn fragments_and_declarations_reject_the_same_syntax() {
+        let deep = alloc::format!("{}x{}", "(".repeat(65), ")".repeat(65));
+        for text in [
+            " ",
+            "[0-9] |",
+            "()",
+            "[a] => bad(",
+            "x #one | y #one",
+            &deep,
+        ] {
+            let error = try_parse_rule_expression(text).unwrap_err();
+            let source = alloc::format!("rule test = {text}");
+            let grammar = parse_grammar_source(&source);
+            assert_eq!(error.code(), grammar.diagnostics[0].code(), "{text}");
+        }
+        let error = try_parse_rule_expression(" `π` bad!").unwrap_err();
+        assert_eq!(error.code(), Code::InvalidExpression);
+        assert_eq!(error.span(), Span::new(6, 10));
+        assert!(try_parse_rule_expression("not-yet-defined").is_ok());
+    }
 }
