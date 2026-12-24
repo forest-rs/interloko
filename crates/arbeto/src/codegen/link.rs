@@ -31,6 +31,7 @@ struct Argument<'a, 'g> {
     pc: usize,
     author: &'a Grammar<'g>,
     program: &'a Program<'g>,
+    cut: bool,
 }
 
 impl<'a, 'g> Rule<'a, 'g> {
@@ -153,8 +154,8 @@ fn growth<'g>(target: &ResolvedRule<'_, 'g>) -> Result<Option<Growth<'g>>, Gener
     Ok(Some(Growth { seeds, tails }))
 }
 
-// Restrict arguments to one operation so a forwarded parameter can be
-// substituted without allocating another program or capturing local names.
+// A single operand can be substituted without capturing local names.
+// Carry an explicit cut through forwarding until the operand is matched.
 fn arguments<'a, 'g>(
     target: &ResolvedRule<'a, 'g>,
     author: &'a Grammar<'g>,
@@ -165,19 +166,25 @@ fn arguments<'a, 'g>(
     let mut actuals = Vec::new();
     for body in &site.args {
         let bad = || unsupported(target.rule.name, "compound application arguments");
-        if body.len() != 1 {
+        if body.is_empty()
+            || !(body.start + 1..body.end)
+                .all(|pc| matches!(program.op(pc), Op::Cut(CutTarget::Return(_))))
+        {
             return Err(bad());
         }
-        actuals.push(match program.op(body.start) {
+        let mut arg = match program.op(body.start) {
             Op::Parameter(i) => args[program.parameter(i).0],
             Op::Match(_) | Op::Call(_) => Argument {
                 declaration: target.id,
                 pc: body.start,
                 author,
                 program,
+                cut: false,
             },
             _ => return Err(bad()),
-        });
+        };
+        arg.cut |= body.len() > 1;
+        actuals.push(arg);
     }
     Ok(actuals)
 }
@@ -252,7 +259,16 @@ pub(super) fn link<'a, 'g>(
             let mut caller = author;
             let op = match program.op(pc) {
                 Op::Parameter(i) => {
-                    let arg = args[program.parameter(i).0];
+                    let (index, scope) = program.parameter(i);
+                    let arg = args[index];
+                    // Commit at the continuation, after the substituted
+                    // operand succeeds, including a resumed or replayed call.
+                    if arg.cut
+                        && let CutTarget::Choice(offset) = scope.cut
+                        && choices.last() == Some(&true)
+                    {
+                        cuts.insert(pc + 1, offset);
+                    }
                     caller = arg.author;
                     arg.program.op(arg.pc)
                 }
@@ -274,7 +290,7 @@ pub(super) fn link<'a, 'g>(
                         child.id,
                         actuals
                             .iter()
-                            .map(|a| (a.declaration, a.pc))
+                            .map(|a| (a.declaration, a.pc, a.cut))
                             .collect::<Vec<_>>(),
                     );
                     let next = Key::Applied(instances.len());

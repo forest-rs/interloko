@@ -114,13 +114,24 @@ pub fn ordered() -> Grammar<'static> {
 pub fn cuts() -> Grammar<'static> {
     Grammar::compile(
         "
+        // Each prefix selects one context for the same committed match.
         rule root = `d` direct | `r` recursive
+            | `t` pair<[a]>
+            | `u` forward<^`a`>
+            | `v` (forward<^[a]> | [a])
+            | `w` choose<^recursive>
             | `o` (direct | `a`)
             | `p` direct? `a`
             | `s` direct* `a`
             | `n` !direct `a`
             | `e` expr
             | `f` (expr | number `-`)
+
+        // Only the second use of x commits the first branch of choose.
+        rule pair<x> = choose<x> `:` choose<^x>
+        rule forward<x> = choose<x>
+        rule choose<x> = held:x `!` | [a] | x
+
         rule direct = held:(^`a` `!`) | `a` | `b`
             | ^`:` word `!` | `:` word
             | (`x` | ^`y` `!`) | `y`
@@ -129,6 +140,8 @@ pub fn cuts() -> Grammar<'static> {
         rule recursive = ^`(` recursive `)` | `(` `a` `)`
             | held:(^`a` `!`) | `a`
             | (`x` | ^`y` `!`) | `y`
+
+        // The cut must rule out #missing as well as a shorter prefix.
         rule expr = lhs:expr op:^`-` rhs:number #subtract
             | expr `-` #missing
             | ^`!` number #prefix | `!` #bare | number #atom
