@@ -71,13 +71,28 @@ fn closing_brace_skips_an_impossible_member_call() {
     for source in ["{ }", "[{}, {}]"] {
         let tree = json::parse(source, 0).unwrap();
         // Every rule called here belongs to the winning tree. In particular
-        // the optional body never enters member at '}'.
+        // the empty object never enters member at '}'.
         let retained = tree
             .root()
             .walk()
             .filter(|node| node.name().is_some())
             .count();
         assert_eq!(tree.metrics.rule_attempts, retained, "{source}");
+    }
+}
+
+#[test]
+fn json_reports_a_bad_first_value_inside_the_container() {
+    let grammar = Grammar::compile(include_str!("../../json.arbeto")).unwrap();
+    let mut parser = grammar.parser();
+    for text in [r#"{"a":?}"#, "[ ? ]", r#"[{"key": [ ? ]}]"#] {
+        let at = 17 + text.find('?').unwrap();
+        let failure = parser.explain("document", text, 17).unwrap();
+        assert_eq!(failure.error.span, Span::new(at, at + 1), "{text}");
+        assert!(matches!(
+            json::parse(text, 17),
+            Err(ReduceError::NoMatch { .. })
+        ));
     }
 }
 
