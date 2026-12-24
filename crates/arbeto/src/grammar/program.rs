@@ -641,7 +641,7 @@ impl<'g> Grammar<'g> {
 }
 
 impl Call {
-    pub(super) fn bind(author: &'_ Grammar<'_>, expr: &RuleExpression<'_>) -> Option<Self> {
+    pub(crate) fn bind(author: &'_ Grammar<'_>, expr: &RuleExpression<'_>) -> Option<Self> {
         use RuleExpression::{Apply, Rule, Super};
         match expr {
             Rule(name) | Apply { rule: name, .. } => {

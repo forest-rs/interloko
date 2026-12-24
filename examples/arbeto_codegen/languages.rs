@@ -63,6 +63,29 @@ pub fn forwarded() -> Grammar<'static> {
     .unwrap()
 }
 
+pub fn captures() -> Grammar<'static> {
+    Grammar::compose(
+        parse_grammar_source(
+            "
+            grammar base
+            rule pair = parts:helper head:word more:word rest
+            rule helper local inline = `a` `b`
+            rule rest inline = more:word rest?
+            rule word token = [0-9]
+            end
+        ",
+        ),
+        [parse_grammar_source(
+            "
+            grammar dialect extends base
+            rule helper := `c`
+            end
+        ",
+        )],
+    )
+    .unwrap()
+}
+
 pub fn lists() -> Grammar<'static> {
     Grammar::compile(
         "

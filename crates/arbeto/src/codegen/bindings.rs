@@ -9,65 +9,103 @@ enum Count {
     Many,
 }
 
-// Bindings label emitted children, not necessarily one node per call.
-// Be conservative about groups, splicing and multiple uses of one name.
-fn collect<'g>(
-    grammar: &Grammar<'g>,
-    expr: &Expr<'g>,
-    count: Count,
-    fields: &mut BTreeMap<&'g str, Count>,
-) {
+// A binding labels emitted children. A call can splice several children,
+// and an unbound inline helper can add captures with the caller's names.
+// Follow each spliced declaration once, including recursive helpers.
+fn collect<'a, 'g>(
+    grammar: &'a Grammar<'g>,
+    target: &ResolvedRule<'a, 'g>,
+    index: usize,
+) -> BTreeMap<&'g str, Count> {
+    use crate::grammar::program::Call;
     use Count::*;
-    match expr {
-        Expr::Transform { input, .. } | Expr::Cut(input) => collect(grammar, input, count, fields),
-        Expr::Alternative { inner, .. } => collect(grammar, inner, count, fields),
-        Expr::Sequence(parts) | Expr::Choice(parts) => {
-            let count = if matches!(expr, Expr::Choice(_)) && count == One {
-                Optional
-            } else {
-                count
-            };
-            for part in parts {
-                collect(grammar, part, count, fields);
+
+    let mut fields = BTreeMap::new();
+    let mut expanded = BTreeSet::new();
+    let mut pending = Vec::new();
+    let scope = |rule: &ResolvedRule<'a, 'g>, i| {
+        let owner = rule.owner;
+        (
+            owner.branch(owner.origins(rule.rule.name), i),
+            rule.rule.params.as_slice(),
+        )
+    };
+    let body = &target.rule.expression.alternatives()[index];
+    pending.push((scope(target, index), body, One));
+    while let Some((context, expr, count)) = pending.pop() {
+        let (author, params) = context;
+        let resolve = |child: &Expr<'g>| {
+            if matches!(child, Expr::Rule(name) if params.contains(name)) {
+                return None;
             }
-        }
-        Expr::Optional(child) => collect(
-            grammar,
-            child,
-            if count == Many { Many } else { Optional },
-            fields,
-        ),
-        Expr::OneOrMore(child) | Expr::ZeroOrMore(child) => collect(grammar, child, Many, fields),
-        Expr::Named { name, inner } => {
-            let mut child = inner.as_ref();
-            let mut count = count;
-            while let Expr::Optional(item) = child {
-                if count == One {
-                    count = Optional;
+            let (lookup, slot) = Call::bind(author, child)?.target(grammar, author)?;
+            lookup.resolve_call(slot)
+        };
+        let optional = if count == Many { Many } else { Optional };
+        match expr {
+            Expr::Transform { input, .. } | Expr::Cut(input) => {
+                pending.push((context, input, count))
+            }
+            Expr::Alternative { inner, .. } => pending.push((context, inner.as_ref(), count)),
+            Expr::Sequence(parts) | Expr::Choice(parts) => {
+                let count = if matches!(expr, Expr::Choice(_)) {
+                    optional
+                } else {
+                    count
+                };
+                pending.extend(parts.iter().map(|part| (context, part, count)));
+            }
+            Expr::Optional(child) => pending.push((context, child, optional)),
+            Expr::OneOrMore(child) | Expr::ZeroOrMore(child) => {
+                pending.push((context, child, Many))
+            }
+            Expr::Named { name, inner } => {
+                let mut child = inner.as_ref();
+                let mut count = count;
+                while let Expr::Optional(item) = child {
+                    count = optional;
+                    child = item;
                 }
-                child = item;
-            }
-            // An inline rule may contribute several direct children.
-            let single_rule = matches!(child, Expr::Rule(name) if grammar.rule(name).is_some_and(|r| r.shape != RuleShape::Inline));
-            if !single_rule
-                && !matches!(
-                    child,
+                let single = match child {
+                    Expr::Rule(_) | Expr::Super(_) => {
+                        resolve(child).is_some_and(|r| r.rule.shape != RuleShape::Inline)
+                    }
                     Expr::Literal(_)
-                        | Expr::AsciiCaselessLiteral(_)
-                        | Expr::CharacterClass(_)
-                        | Expr::UntilLiteral(_)
-                )
-            {
-                count = Many;
+                    | Expr::AsciiCaselessLiteral(_)
+                    | Expr::CharacterClass(_)
+                    | Expr::UntilLiteral(_) => true,
+                    _ => false,
+                };
+                fields
+                    .entry(*name)
+                    .and_modify(|c| *c = Many)
+                    .or_insert(if single { count } else { Many });
             }
-            fields
-                .entry(name)
-                .and_modify(|c| *c = Many)
-                .or_insert(count);
+            Expr::Rule(_) | Expr::Super(_) | Expr::Apply { .. } => {
+                let Some(callee) = resolve(expr) else {
+                    continue;
+                };
+                if callee.rule.shape != RuleShape::Inline
+                    && !(matches!(expr, Expr::Apply { .. }) && callee.rule.shape == RuleShape::Node)
+                {
+                    continue;
+                }
+                if let Expr::Apply { args, .. } = expr {
+                    pending.extend(args.iter().map(|arg| (context, arg, Many)));
+                }
+                if expanded.insert(callee.id) {
+                    for (i, branch) in callee.rule.expression.alternatives().iter().enumerate() {
+                        if branch.alternative_name().is_none() && !callee.branch(i).1 {
+                            pending.push((scope(&callee, i), branch, Many));
+                        }
+                    }
+                }
+            }
+            // Lookahead discards its output. Terminals have no bindings.
+            _ => {}
         }
-        // Lookahead is discarded and calls own their internal bindings.
-        _ => {}
     }
+    fields
 }
 
 /// Emit a Rust module containing a checked `Bindings` view of one rule or
@@ -77,8 +115,10 @@ fn collect<'g>(
 /// `#cons`. Call `Bindings::cast(node)` once, then use methods named after
 /// the explicit bindings. A single capture returns a [`crate::SyntaxNode`],
 /// an optional capture returns `Option<SyntaxNode>`, and repeated captures
-/// and groups return iterators. The iterators borrow the tree and can
-/// outlive the view. No syntax or source text is copied.
+/// and groups return iterators. Captures spliced from inline helpers
+/// also return iterators, since a single call can emit several children.
+/// Iterators borrow the tree and can outlive the view. No syntax or
+/// source text is copied.
 ///
 /// Hyphens become underscores. Ambiguous names and unsupported identifiers
 /// fail generation. The view checks the rule name, label and single-capture
@@ -114,16 +154,15 @@ pub fn bindings(
         return Err(fail("opaque token contents"));
     }
     let branches = target.rule.expression.alternatives();
-    let body = match label {
+    let index = match label {
         Some(label) => branches
             .iter()
-            .find(|b| b.alternative_name() == Some(label)),
-        None if branches.len() == 1 && branches[0].alternative_name().is_none() => branches.first(),
+            .position(|b| b.alternative_name() == Some(label)),
+        None if branches.len() == 1 && branches[0].alternative_name().is_none() => Some(0),
         None => None,
     }
     .ok_or_else(|| fail("missing or ambiguous alternative"))?;
-    let mut fields = BTreeMap::new();
-    collect(grammar, body, Count::One, &mut fields);
+    let fields = collect(grammar, &target, index);
     if fields.is_empty() {
         return Err(fail("no explicit bindings"));
     }
