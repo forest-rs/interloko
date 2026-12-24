@@ -4867,6 +4867,48 @@ mod tests {
     }
 
     #[test]
+    fn string_pieces_keep_escaped_quotes_and_join_after_a_backslash() {
+        let tree = parse(r#"define function f() "a\"b\\" "λ" end;"#);
+        assert_eq!(tree.diagnostics, Vec::new());
+        let module = lower(&tree);
+        assert_eq!(module.diagnostics, Vec::new());
+        let Expr::String { value, span, .. } = &module.functions[0].body.result else {
+            panic!("expected a joined string");
+        };
+        assert_eq!(value, "a\"b\\λ");
+        assert_eq!(&tree.source[span.start..span.end], r#""a\"b\\" "λ""#);
+    }
+
+    #[test]
+    fn symbol_literals_round_trip_as_one_token() {
+        for expected in ["a \" b", "t!", "f!", "end", "λ\\"] {
+            let literal = interloko_runtime::symbol_literal(expected);
+            let tree = parse(&format!("define function f() {literal} end;"));
+            assert_eq!(tree.diagnostics, Vec::new(), "{literal}");
+            let module = lower(&tree);
+            assert_eq!(module.diagnostics, Vec::new(), "{literal}");
+            let Expr::Symbol { name, span, .. } = &module.functions[0].body.result else {
+                panic!("expected a symbol for {literal}");
+            };
+            assert_eq!(name, expected);
+            assert_eq!(&tree.source[span.start..span.end], literal);
+            assert!(
+                tree.tokens
+                    .iter()
+                    .any(|token| token.kind == TokenKind::Symbol && token.span == *span)
+            );
+        }
+    }
+
+    #[test]
+    fn a_quoted_symbol_requires_one_string_immediately_after_the_hash() {
+        for literal in [r##"# "a""##, r##"#"a" "b""##, r##"#"a\""##] {
+            let tree = parse(&format!("define function f() {literal} end;"));
+            assert!(!tree.diagnostics.is_empty(), "{literal}");
+        }
+    }
+
+    #[test]
     fn nested_blocks_bind_their_own_exit_names() {
         let tree = parse(
             "define function main() => <integer>\n  \
