@@ -1,6 +1,8 @@
 //! Generate a Rust parser for a fixed grammar at build time.
 #![doc = include_str!("../doc/codegen.md")]
 
+mod bindings;
+pub use bindings::bindings;
 mod driver;
 mod link;
 

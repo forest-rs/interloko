@@ -3,6 +3,26 @@
 
 pub mod stl;
 
+/// A small list grammar with empty and nonempty alternatives.
+pub mod list {
+    include!(concat!(env!("OUT_DIR"), "/list.rs"));
+}
+
+/// Direct captures from the nonempty branch of a list.
+///
+/// ```rust
+/// use arbeto_codegen_example::{cons::Bindings, list};
+/// let tree = list::parse("(a (b c) d . e)", 12)?;
+/// let list = Bindings::cast(tree.matched().unwrap()).unwrap();
+/// assert_eq!(list.first().text(), "a");
+/// assert_eq!(list.rest().map(|n| n.text()).collect::<Vec<_>>(), ["(b c)", "d"]);
+/// assert_eq!(list.tail().unwrap().text(), ". e");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub mod cons {
+    include!(concat!(env!("OUT_DIR"), "/cons.rs"));
+}
+
 /// Recursive JSON syntax. The reducer receives annotated values with
 /// original source spans. Decoding escapes and numbers is up to the caller.
 ///

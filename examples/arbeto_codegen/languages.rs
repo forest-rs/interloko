@@ -62,3 +62,16 @@ pub fn forwarded() -> Grammar<'static> {
     )
     .unwrap()
 }
+
+pub fn lists() -> Grammar<'static> {
+    Grammar::compile(
+        "
+        rule list = `(` `)` #empty
+            | `(` first:item rest:item* tail:dotted-tail? `)` #cons
+        rule dotted-tail = `.` cdr:item
+        rule item = list | symbol
+        rule symbol token = [a-z]+
+    ",
+    )
+    .unwrap()
+}
