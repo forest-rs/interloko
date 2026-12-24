@@ -73,10 +73,15 @@ impl<'p, 'g> GroupFrame<'p, 'g> {
         &mut self,
         context: &mut ParseContext<'_, 'p, 'g, 's, O>,
         rule: &RuleFrame<'p, 'g>,
-        result: BodyResult<'g>,
+        mut result: BodyResult<'g>,
     ) -> ControlFlow<RuleResult<'g>> {
         let index = self.next - 1;
         let branch = self.branch(index);
+        if let Err(error) = &mut result
+            && let Some(trace) = &mut context.explanation
+        {
+            trace.branch(error, branch);
+        }
         match &mut self.phase {
             Phase::Seed(_) => {
                 let node = result.map(|mut matched| {

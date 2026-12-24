@@ -1810,11 +1810,10 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
                         return Ok(());
                     }
                 }
-                (self.pc, self.pos) =
-                    unwind(context, self.depth, self.from, error).map_err(|mut failure| {
-                        failure.committed = self.committed;
-                        failure
-                    })?;
+                (self.pc, self.pos) = unwind(context, self, error).map_err(|mut failure| {
+                    failure.committed = self.committed;
+                    failure
+                })?;
             }
         }
         Ok(())
@@ -2088,13 +2087,17 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
 /// to remember earlier alternatives, and only until their choice ends.
 fn unwind<'g, 's, O: Output<'g, 's>>(
     context: &mut ParseContext<'_, '_, 'g, 's, O>,
-    depth: usize,
-    from: usize,
+    frame: &BodyFrame<'_, 'g>,
     mut error: ParseFailure<'g>,
 ) -> Result<(usize, usize), ParseFailure<'g>> {
     context.note_failure(&error);
-    while context.checkpoints.len() > depth {
+    while context.checkpoints.len() > frame.depth {
         let mark = context.checkpoints.pop().unwrap();
+        if context.checkpoints.len() == frame.depth
+            && let Some(trace) = &mut context.explanation
+        {
+            trace.choice(&mut error, frame, mark.on_failure);
+        }
         context.rewind(mark.output);
         match mark.on_failure {
             Guard::Retry(dest) => {
@@ -2124,7 +2127,7 @@ fn unwind<'g, 's, O: Output<'g, 's>>(
             Guard::Optional(dest) => return Ok((dest, mark.position)),
         }
     }
-    context.rewind(from);
+    context.rewind(frame.from);
     Err(error)
 }
 
