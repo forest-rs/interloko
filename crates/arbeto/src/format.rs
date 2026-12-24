@@ -6,6 +6,10 @@
 //! Arbeto chooses a layout and checks changed output by parsing it again
 //! and verifying both equivalent syntax and a stable second pass.
 //!
+//! With a custom trivia rule, label editable gaps `#whitespace`. The
+//! checker preserves all other trivia, including unlabeled spaces.
+//! Use [`whitespace`] to recognize editable leaves.
+//!
 //! ## Offer a one-line and a wrapped layout
 //!
 //! The same function runs on the original and reformatted tree. Read

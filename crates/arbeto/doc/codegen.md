@@ -6,6 +6,8 @@ or composes grammars at runtime, use [`Grammar::parser`](crate::Grammar::parser)
 
 Use the same Arbeto version for both dependencies. The build script runs
 on the host. The runtime also works on `no_std` targets with `alloc`.
+Generate a separate module for each entry point. Regenerate whenever
+the grammar or Arbeto changes.
 
 ```toml
 [build-dependencies]
@@ -108,7 +110,15 @@ allowance even when `parse` succeeds. Factor out the shared prefix,
 set a budget or, for an infallible append-only reducer, check the
 [`supports_replay`](crate::Reducer::supports_replay) contract.
 
-Generate a separate module for each entry point. Keep the grammar source
-available to [`Parser::explain`](crate::Parser::explain) if you want
-detailed diagnostics on failure. Regenerate whenever the grammar or
-Arbeto changes.
+## Report a failed match
+
+The offset in [`ReduceError::NoMatch`](crate::ReduceError::NoMatch) can
+come from an abandoned alternative. For a diagnostic, call
+[`Parser::explain`](crate::Parser::explain) with the same grammar, root,
+input and base offset. For example, a failed `vector::parse(text, 20)`
+can use `grammar.parser().explain("vector", text, 20)`. The report
+includes an absolute span, expected fragments and the enclosing rules.
+You can compile the grammar lazily on the first failure.
+
+Handle work limits, cancellation, cycles and offset overflow separately.
+Replaying a work-limit failure in the interpreter would bypass the budget.
