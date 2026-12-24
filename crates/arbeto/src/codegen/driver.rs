@@ -50,25 +50,106 @@ fn emit_rule(
     trivia: bool,
 ) {
     let target = &rule.target;
-    let (program, def) = target.program();
-    let addr = |pc| base + (pc - def.body.start);
-    let finish = |code: &mut Body, branch| {
+    let exclude = |code: &mut Body| {
         if !target.rule.excluded_text.is_empty() {
             code.line(format_args!(
                 "s.exclude(stack.start(), &{:?})?;",
                 target.rule.excluded_text
             ));
         }
-        code.line(format_args!(
-            "stack.finish::<_, {}, {trivia}>(s, {:?}, {}, {:?})?",
-            rule.opening == RuleShape::Inline,
-            target.rule.name,
-            rule.origin(branch),
-            rule.replay,
-        ));
     };
+    let Some(group) = &rule.growth else {
+        emit_body(
+            code,
+            rules,
+            rule,
+            base,
+            target.program().1.body.clone(),
+            |code, branch| {
+                exclude(code);
+                code.line(format_args!(
+                    "stack.finish::<_, {}, {trivia}>(s, {:?}, {}, {:?})?",
+                    rule.opening == RuleShape::Inline,
+                    target.rule.name,
+                    rule.origin(branch),
+                    rule.replay,
+                ));
+            },
+        );
+        return;
+    };
+
+    // On success a seed jumps over all remaining seeds. A successful
+    // tail restarts growth from the first tail. Failed tails advance to
+    // the next candidate, leaving the best prefix intact.
+    let end = base + group.blocks() - 1;
+    let grow = base + group.seed_blocks();
+    let mut start = base;
+    for part in group.seeds.iter().chain(&group.tails) {
+        let next = start + part.blocks();
+        let seed = start < grow;
+        code.open(format_args!("{start} => {{"));
+        if !seed {
+            code.line(format_args!(
+                "if !stack.before_seed({}) {{ pc = {end}; continue; }}",
+                part.index
+            ));
+        }
+        code.line("s.charge(1)?;");
+        if next != grow {
+            code.line(format_args!("stack.save(s.mark(), Some({next}));"));
+        }
+        code.line(start + 1);
+        code.close("}");
+        emit_body(
+            code,
+            rules,
+            rule,
+            start + 1,
+            part.body.clone(),
+            |code, _| {
+                if let Some(label) = part.label {
+                    code.line(format_args!("stack.label({label:?});"));
+                }
+                let name = target.rule.name;
+                let origin = rule.origin(part.branch);
+                if seed {
+                    if next != grow {
+                        code.line("stack.accept();");
+                    }
+                    code.line(format_args!(
+                        "stack.seed(s, {name:?}, {origin}, {})?;",
+                        part.index
+                    ));
+                    code.line(grow);
+                } else {
+                    let binding = part.binding;
+                    code.line(format_args!(
+                        "if stack.extend(s, {name:?}, {origin}, {binding:?})? {{ {grow} }} else {{ {end} }}"
+                    ));
+                }
+            },
+        );
+        start = next;
+    }
+    code.open(format_args!("{end} => {{"));
+    exclude(code);
+    code.line(format_args!("stack.leave(s, {:?})", rule.replay));
+    code.close("}");
+}
+
+fn emit_body(
+    code: &mut Body,
+    rules: &Rules<'_, '_>,
+    rule: &Rule<'_, '_>,
+    base: usize,
+    body: core::ops::Range<usize>,
+    finish: impl Fn(&mut Body, usize),
+) {
+    let (program, _) = rule.target.program();
+    let addr = |pc| base + (pc - body.start);
     let mut starts = BTreeSet::new();
-    for pc in def.body.clone() {
+    for pc in body.clone() {
         match program.op(pc) {
             Op::TryCall { retry: dest, .. }
             | Op::Try(Guard::Retry(dest) | Guard::Optional(dest) | Guard::Negative(dest))
@@ -79,7 +160,7 @@ fn emit_rule(
             _ => {}
         }
     }
-    let mut pc = def.body.start;
+    let mut pc = body.start;
     let mut open = false;
     loop {
         if !open || starts.contains(&pc) {
@@ -90,7 +171,7 @@ fn emit_rule(
             code.open(format_args!("{} => {{", addr(pc)));
             open = true;
         }
-        if pc == def.body.end {
+        if pc == body.end {
             finish(code, 0);
             code.close("}");
             break;
@@ -128,7 +209,7 @@ fn emit_rule(
                 if let Some(branch) = branch {
                     // Only a rule-wide choice selects an origin. Return
                     // it directly instead of dispatching to a shared exit.
-                    debug_assert_eq!(end, def.body.end);
+                    debug_assert_eq!(end, body.end);
                     finish(code, branch);
                     if pc == end {
                         code.close("}");

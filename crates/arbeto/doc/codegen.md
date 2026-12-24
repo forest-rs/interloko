@@ -63,8 +63,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 [`bindings()`] emits a checked view for one rule or labeled alternative.
 Generate it in `build.rs` and include it like a parser. It also works
-on trees from a runtime grammar, including grammars with recursive
-trivia. For an occasional lookup, use
+on trees from a runtime grammar, even when a rule uses an operation
+the parser generator cannot emit. For an occasional lookup, use
 [`child_by_rule`](crate::SyntaxNode::child_by_rule) or
 [`children_by_binding`](crate::SyntaxNode::children_by_binding) directly.
 
@@ -87,6 +87,13 @@ trivia. For an occasional lookup, use
   `reduce_prefix_with_limit`. Successful reductions return the work spent.
   [`ReduceError`](crate::ReduceError) distinguishes a mismatch from a work
   limit or cancellation.
+
+For left-associative expressions, write the recursive alternative first.
+With `` rule sum = lhs:sum `-` rhs:number #sub | number #atom ``, parsing
+`9-4-2` yields a `#sub` whose `lhs` spans `9-4`. A reducer sees the
+`sum` prefixes `9`, `9-4` and `9-4-2` in that order, each with the same
+starting mark. A failed operator or operand leaves the last complete prefix
+intact. See [`parser`] for the supported forms.
 
 Generated syntax can reuse a successful prefix shared by competing
 alternatives. It retains at most eight matches of up to 512 syntax entries

@@ -59,8 +59,14 @@ impl core::error::Error for GenerateError {}
 ///
 /// Custom trivia rules can use recursive helpers for nested comments and
 /// `until` delimiters for flat comments. Automatic skipping is suspended
-/// inside trivia. Direct left recursion fails generation. Re-entering an active
-/// rule at the same byte reports [`crate::ReduceError::Cycle`].
+/// inside trivia.
+///
+/// Direct left recursion works for ordinary nodes and tokens with a
+/// top-level choice, as in `` sum = lhs:sum `+` rhs:number | number ``.
+/// Put recursive alternatives before the base case. The generator rejects
+/// nested left-recursive choices, left-recursive `inline` and `collapse`
+/// rules, a left-recursive trivia entry rule, and cuts. Re-entering an
+/// active rule at the same byte reports [`crate::ReduceError::Cycle`].
 ///
 /// The generated `parse` function takes a source string and byte offset.
 /// It returns a lossless [`crate::Parse`] for complete input or a
@@ -243,6 +249,9 @@ fn skip<'s, R: Output<'s>>(s: &mut State<'_, 's, R>) -> Step<R::Error> {{"
         let root_id = root.id;
         let id = root_id.0;
         let mut pieces = link::link(grammar, root)?;
+        if pieces[&Key::Plain(root_id)].growth.is_some() {
+            return Err(unsupported(name, "left-recursive trivia root"));
+        }
         // A helper may also be called normally. Give the raw versions
         // their own scope so they never re-enter automatic skipping.
         for piece in pieces.values_mut() {
@@ -541,7 +550,7 @@ mod tests {
         let grammar = Grammar::compile(
             "
             rule digit = [0-9]
-            rule guarded = guarded `!` | `?`
+            rule guarded = `!` ^`?` | `?`
             rule root = guarded | digit
         ",
         )
@@ -549,7 +558,7 @@ mod tests {
         assert!(parser(&grammar, "digit").is_ok());
         assert_eq!(
             parser(&grammar, "root"),
-            Err(unsupported("guarded", "left recursion"))
+            Err(unsupported("guarded", "cuts"))
         );
         assert_eq!(
             parser(&grammar, "absent"),
@@ -634,11 +643,23 @@ mod tests {
     }
 
     #[test]
-    fn left_recursion_requires_seed_growth() {
-        let grammar = Grammar::compile("rule nested = nested `!` | `?`").unwrap();
-        assert_eq!(
-            parser(&grammar, "nested"),
-            Err(unsupported("nested", "left recursion"))
-        );
+    fn unsupported_growth_shapes_fail_at_generation() {
+        for (source, reason) in [
+            (
+                "rule expr inline = expr `!` | `?`",
+                "inline or collapsing left recursion",
+            ),
+            (
+                "rule expr collapse = expr `!` | `?`",
+                "inline or collapsing left recursion",
+            ),
+            (
+                "rule expr = (expr `!` | `?`) #nested | `a`",
+                "nested left-recursive choices",
+            ),
+        ] {
+            let grammar = Grammar::compile(source).unwrap();
+            assert_eq!(parser(&grammar, "expr"), Err(unsupported("expr", reason)));
+        }
     }
 }

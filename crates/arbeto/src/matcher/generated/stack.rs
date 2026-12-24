@@ -11,6 +11,8 @@ struct Call {
     resume: usize,
     start: Mark,
     emit: bool,
+    // Index of the winning seed. Only earlier alternatives may grow it.
+    seed: u32,
 }
 
 struct Retry {
@@ -81,6 +83,7 @@ impl Stack {
             resume,
             start: s.open(emit && BRANCH),
             emit,
+            seed: 0,
         });
         Ok(entry)
     }
@@ -107,13 +110,67 @@ impl Stack {
         origin: Origin,
         replay: Option<usize>,
     ) -> Result<usize, ReduceError<R::Error>> {
-        let frame = self.calls.pop().unwrap();
+        let frame = self.calls.last().unwrap();
         let label = self.label.take();
         if TRIVIA && frame.resume == Self::DONE {
             s.finish(frame.start, name, origin, label, true)?;
         } else if frame.emit && !(SPLICE && R::SYNTAX) {
             s.finish(frame.start, name, origin, label, false)?;
         }
+        Ok(self.leave(s, replay))
+    }
+
+    pub fn seed<'s, R: Output<'s>>(
+        &mut self,
+        s: &mut State<'_, 's, R>,
+        name: &'static str,
+        origin: Origin,
+        index: u32,
+    ) -> Step<R::Error> {
+        let frame = self.calls.last_mut().unwrap();
+        frame.seed = index;
+        let label = self.label.take();
+        if frame.emit {
+            s.finish(frame.start, name, origin, label, false)?;
+        }
+        Ok(())
+    }
+
+    pub fn before_seed(&self, index: u32) -> bool {
+        index < self.calls.last().unwrap().seed
+    }
+
+    pub fn extend<'s, R: Output<'s>>(
+        &mut self,
+        s: &mut State<'_, 's, R>,
+        name: &'static str,
+        origin: Origin,
+        binding: Option<&'static str>,
+    ) -> Result<bool, ReduceError<R::Error>> {
+        let before = self.retries.pop().unwrap().mark;
+        let label = self.label.take();
+        if before.pos == s.pos {
+            s.rewind(before);
+            return Ok(false);
+        }
+        let frame = self.calls.last().unwrap();
+        if frame.emit {
+            if origin.2 != crate::RuleShape::Token
+                && let Some(tree) = s.out.tree()
+            {
+                tree.wrap(frame.start.output, binding);
+            }
+            s.finish(frame.start, name, origin, label, false)?;
+        }
+        Ok(true)
+    }
+
+    pub fn leave<'s, R: Output<'s>>(
+        &mut self,
+        s: &mut State<'_, 's, R>,
+        replay: Option<usize>,
+    ) -> usize {
+        let frame = self.calls.pop().unwrap();
         // Save before the caller can attach a binding or roll back.
         if frame.emit
             && let Some(slot) = replay
@@ -124,7 +181,7 @@ impl Stack {
                 outputs.remember(slot, frame.start, s.pos);
             }
         }
-        Ok(frame.resume)
+        frame.resume
     }
 
     #[inline]

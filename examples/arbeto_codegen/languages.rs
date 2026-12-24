@@ -77,3 +77,36 @@ pub fn lists() -> Grammar<'static> {
     )
     .unwrap()
 }
+
+pub fn arithmetic() -> Grammar<'static> {
+    let base = parse_grammar_source(
+        "
+        grammar arithmetic
+        rule expr = lhs:sum `=` rhs:sum #equal | sum #plain
+        rule sum = lhs:sum `+` rhs:term #add
+            | `-` term #negate | term #term
+        rule term = lhs:term `*` rhs:atom #multiply | atom #atom
+        rule atom = `(` expr `)` | number
+        rule number token = [0-9]+
+        ",
+    );
+    let subtraction = parse_grammar_source(
+        "
+        grammar subtraction extends arithmetic
+        rule sum += lhs:sum `-` rhs:term #subtract
+        ",
+    );
+    Grammar::compose(base, [subtraction]).unwrap()
+}
+
+pub fn ordered() -> Grammar<'static> {
+    Grammar::compile(
+        "
+        rule root = root `!` #bang | `a` #first | root `?` #question
+            | root empty #stalled | `b` #second | word #word
+        rule word raw token = word [y] | [x]
+        rule empty = [c]?
+        ",
+    )
+    .unwrap()
+}
