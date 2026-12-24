@@ -1,4 +1,4 @@
-# Grammar Source
+# Grammar syntax
 
 [`Grammar::compile`](crate::Grammar::compile) checks the source and links rule references. It
 accepts named and headerless grammars. To inspect a partial grammar,
@@ -6,6 +6,11 @@ accepts named and headerless grammars. To inspect a partial grammar,
 For caller-supplied rules, put them in [`ParsedGrammarSource::rules`](crate::ParsedGrammarSource::rules) and
 call [`Grammar::from_source`](crate::Grammar::from_source). This checks references, parameter counts
 and inheritance. A grammar can have one header before its first rule.
+
+A rule starts with `rule`, a name and a definition operator. Use `=`
+to introduce a rule. In a [dialect](crate::Grammar), `+=` prepends
+alternatives, `-=` removes named alternatives and `:=` replaces a rule.
+Use `super.name` to call the previous layer's definition.
 
 Indent a continuation further than the `rule` line. A leading `|` or `=>`
 can also align with `rule`. Blank lines and whole-line comments can separate
@@ -28,7 +33,8 @@ assert_eq!(parsed.matched().unwrap().named_children().count(), 2);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Use an explicit empty literal for an alternative that consumes nothing.
+Write two adjacent backticks for an empty literal. This lets an
+alternative succeed without consuming input.
 The reader accepts up to 64 levels of nesting in expressions and action
 descriptors. This bound applies only to writing a grammar. A recursive
 rule can match deeper input.
@@ -52,7 +58,7 @@ successful call contributes to its parent. Recognition, trivia policy and
 source coordinates stay the same.
 
 ```rust
-use arbeto::{Grammar};
+use arbeto::Grammar;
 
 let grammar = Grammar::compile(
     "grammar expressions
@@ -114,9 +120,19 @@ assert!(field.annotation("recovery-sync").is_some());
 
 ## Expressions
 
+Arbeto tries alternatives from left to right. The first success wins,
+even if a later alternative could consume more. For example, put
+`` `==` `` before `` `=` ``. A later failure in the caller does not reopen
+the choice. Repetition is greedy. Use parentheses to group a sequence
+or choice before applying a suffix.
+
 | Syntax | Meaning |
 | --- | --- |
 | `item` | Call a rule |
+| `(item \| other)` | Group a choice |
+| `key:item` | Bind the match to `key` |
+| `list<item, sep>` | Pass expressions to a parameterized rule |
+| `item #label` | Name a top-level alternative |
 | `` `record` `` | Match exact text, including a prefix of a longer word |
 | `` k`if` `` | Match a keyword, shorthand for `` `if` !word-char `` |
 | `` i`prefix` `` | Match text ignoring ASCII case |
@@ -149,14 +165,63 @@ assert!(parser.parse("word", "iffy", 0).is_ok());
 
 ASCII case-insensitive strings have no implicit word boundary. Use
 `` i`if` ![A-Za-z_0-9] `` for a keyword followed by a non-identifier
-character or EOF. The leaf keeps the grammar spelling in `literal()` and
-the original input in `text`.
+character or EOF. The leaf keeps the grammar spelling in [`literal()`](crate::SyntaxKind::literal)
+and the original input in [`text()`](crate::SyntaxNode::text).
 
 Character classes support negation (`[^a-z]`), escapes
 (`\\`, `\]`, `\-`, `\n`, `\r`, `\t`), and ASCII shorthand classes
 (`\d`, `\D`, `\w`, `\W`, `\s`, `\S`). Use `\u{...}` with one to six hex digits
 for a Unicode scalar, including either end of a range such as
 `[\u{10000}-\u{EFFFF}]`. Escape the backslash to match a literal `\u{` sequence.
+
+## Captures and parameterized rules
+
+Use a binding such as `from:station` when the same rule plays different
+roles. [`child_by_binding`](crate::SyntaxNode::child_by_binding) returns the
+first direct child with that name. Use
+[`children_by_binding`](crate::SyntaxNode::children_by_binding) for all
+matches in source order. An optional capture can be absent.
+
+```rust
+let grammar = arbeto::Grammar::compile("
+    rule route = from:station (`via` stop:station)* `to` dest:station
+    rule station token = [A-Z]+
+")?;
+let parsed = grammar.parser().parse("route", "BOS via PVD via NHV to NYC", 0)?;
+let route = parsed.matched().unwrap();
+let stops: Vec<_> = route.children_by_binding("stop").map(|s| s.text()).collect();
+assert_eq!(route.child_by_binding("from").unwrap().text(), "BOS");
+assert_eq!(stops, ["PVD", "NHV"]);
+assert_eq!(route.child_by_binding("dest").unwrap().text(), "NYC");
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+To reuse a pattern with different elements or separators, give the rule
+parameters. Arguments are grammar expressions. Keep the opening `<`
+next to the rule name when calling it. The compiler checks the argument
+count. Choose a rule without parameters as the parser's entry point.
+
+```rust
+let grammar = arbeto::Grammar::compile("
+    rule list<item, sep> = item (sep item)*
+    rule stations = list<station, `,`>
+    rule version = list<number, `.`>
+    rule station token = [A-Z]+
+    rule number token = [0-9]+
+")?;
+let mut parser = grammar.parser();
+let parsed = parser.parse("stations", "BOS, PVD, NYC", 0)?;
+let names: Vec<_> = parsed.matched().unwrap().named_children()
+    .map(|s| s.text()).collect();
+assert_eq!(names, ["BOS", "PVD", "NYC"]);
+assert!(parser.parse("version", "0.1.0", 0).is_ok());
+assert!(parser.parse("stations", "BOS,", 0).is_err());
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Here `list` passes its children through to the calling rule. Bind the
+element inside `list` if you need to capture just the elements. A binding
+on the whole application can also pick up the separators.
 
 ## Named alternatives
 
@@ -211,12 +276,49 @@ assert_eq!(failure.context.last().unwrap().rule, "number");
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+## Sharing a prefix
+
+A comparison like `atom relop atom | atom` may parse the first `atom`
+twice. If an atom can contain another comparison, retries can multiply
+with every pair of parentheses. Move the common call before the choice.
+The presence of the `op` binding tells you which form matched.
+
+```rust
+use arbeto::{Grammar, Span};
+
+let grammar = Grammar::compile("
+    rule expr = lhs:atom (op:^relop rhs:atom | !relop)
+    rule relop token = `<=` | `<`
+    rule atom = number | `(` expr `)`
+    rule number token = [0-9]+
+")?;
+let mut parser = grammar.parser();
+let parsed = parser.parse("expr", "(1) <= 2", 0)?;
+let expr = parsed.matched().unwrap();
+assert_eq!(expr.child_by_binding("op").unwrap().text(), "<=");
+assert_eq!(expr.child_by_binding("rhs").unwrap().text(), "2");
+
+let plain = parser.parse("expr", "(1)", 0)?;
+assert!(plain.matched().unwrap().child_by_binding("op").is_none());
+assert_eq!(parser.parse("expr", "1<=", 0).unwrap_err().span, Span::new(3, 3));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The cut commits the first arm once the operator matches. The second
+arm accepts a plain atom when there is no operator. An optional suffix
+would let the parser discard an incomplete comparison and report the
+operator as trailing input.
+
 ## Transforms
 
 Transforms produce [`TransformOutput`](crate::TransformOutput) and optional [`GrammarAction`](crate::GrammarAction) values.
 Use [`GrammarAction::argument`](crate::GrammarAction::argument) for literal values and [`SyntaxNode::captures`](crate::SyntaxNode::captures)
 to read the direct children selected by a named argument. Argument order
-doesn't matter.
+doesn't matter. A bare name selects a binding if one exists, otherwise
+it selects a rule. Append `*` to select all matching children. Values
+can also be booleans, integers, quoted strings, lists, records or nested
+calls. See [`GrammarActionTerm`](crate::GrammarActionTerm) for the Rust
+representation.
 
 ```rust
 use arbeto::{
