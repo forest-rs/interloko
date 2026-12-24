@@ -28,6 +28,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (name, grammar, root) in [
         ("interloko", languages::interloko(), "source-file"),
         ("shapes", languages::shapes(), "root"),
+        ("arithmetic", languages::arithmetic(), "expr"),
+        ("ordered", languages::ordered(), "root"),
         ("smalltalk", languages::smalltalk(), "method"),
         ("moo", languages::moo(), "verb"),
     ] {

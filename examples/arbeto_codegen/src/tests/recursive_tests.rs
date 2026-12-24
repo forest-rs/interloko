@@ -274,3 +274,83 @@ fn nested_comments_share_the_budget_but_leave_one_trivia_leaf() {
         1
     );
 }
+
+mod arithmetic {
+    include!(concat!(env!("OUT_DIR"), "/arithmetic.rs"));
+}
+
+mod ordered {
+    include!(concat!(env!("OUT_DIR"), "/ordered.rs"));
+}
+
+#[test]
+fn growth_preserves_precedence_left_bindings_and_callback_marks() {
+    let grammar = crate::languages::arithmetic();
+    let mut parser = arithmetic::Parser::default();
+    for text in [
+        "1",
+        " -2 * 3 + 4 ",
+        "1 - 2 - 3",
+        "1 + 2 * (3 - 4) = 5",
+        "(1+2)*3",
+        "1 +",
+        "()",
+        "(1=2",
+        "1 * 2 =",
+    ] {
+        compare(&grammar, "expr", text, arithmetic::reduce);
+        let expected = grammar.parser().parse("expr", text, 21);
+        let actual = parser.parse(text, 21);
+        assert_eq!(
+            actual.as_ref().ok().map(|p| p.root()),
+            expected.as_ref().ok().map(|p| p.root()),
+            "{text}"
+        );
+    }
+    let tree = parser.parse("1 - 2 - 3", 21).unwrap();
+    let sum = tree.matched().unwrap().child_by_rule("sum").unwrap();
+    assert_eq!(sum.child_by_binding("lhs").unwrap().text(), "1 - 2");
+}
+
+#[test]
+fn growth_stops_at_the_winning_seed_and_discards_empty_tails() {
+    let grammar = crate::languages::ordered();
+    for text in ["a", "a!", "a?", "ac", "b", "b?!c?!", "bc", "xyy!", "?"] {
+        compare(&grammar, "root", text, ordered::reduce);
+        let expected = grammar.parser().parse("root", text, 7);
+        let actual = ordered::parse(text, 7);
+        assert_eq!(
+            actual.as_ref().ok().map(|p| p.root()),
+            expected.as_ref().ok().map(|p| p.root()),
+            "{text}"
+        );
+    }
+    assert!(ordered::parse("a?", 7).is_err());
+    let chain = format!("b{}", "!".repeat(20_000));
+    let tree = ordered::parse(&chain, 7).unwrap();
+    assert_eq!(tree.root().leaves().count(), 20_001);
+    assert_eq!(tree.matched().unwrap().text(), chain);
+}
+
+#[test]
+fn growth_retries_share_the_budget_and_restore_the_initial_mark() {
+    let mut out = Trace::default();
+    let mut parser = arithmetic::Parser::default();
+    parser.reduce("4", 3, &mut out).unwrap();
+    let saved = out.0.clone();
+    let text = "(1+2)*3-4";
+    let work = parser.reduce(text, 3, &mut Trace::default()).unwrap();
+    for limit in 0..work {
+        let mut cursor = text;
+        assert!(matches!(
+            parser.reduce_prefix_with_limit(&mut cursor, 3, &mut out, limit),
+            Err(ReduceError::WorkLimit { .. })
+        ));
+        assert_eq!(cursor, text);
+        assert_eq!(out.0, saved);
+    }
+    let mut cursor = "1+2-";
+    parser.reduce_prefix(&mut cursor, 3, &mut out).unwrap();
+    assert_eq!(cursor, "-");
+    assert_eq!(out.0.last().unwrap().1, saved.len());
+}

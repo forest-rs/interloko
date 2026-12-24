@@ -2,7 +2,10 @@
 //! separates ordinary Rust calls from rules that need a continuation.
 
 use super::*;
-use crate::grammar::{First, program::Program};
+use crate::grammar::{
+    First,
+    program::{Arm, Program},
+};
 
 // Instantiations have their own generated functions and continuations,
 // but syntax and reducer origins always refer to the actual declaration.
@@ -63,6 +66,7 @@ pub(super) struct Rule<'a, 'g> {
     args: Vec<Argument<'a, 'g>>,
     pub target: ResolvedRule<'a, 'g>,
     pub skip: bool,
+    pub growth: Option<Growth<'g>>,
     // At entry only a branch needs a placeholder. Tokens can wait until
     // success, and unconditional inline rules only emit their children.
     // The winning alternative still decides the final shape at exit.
@@ -72,6 +76,73 @@ pub(super) struct Rule<'a, 'g> {
     pub calls: BTreeMap<usize, Site>,
     // Generated block number for the start of a resumable rule.
     pub entry: Option<usize>,
+}
+
+// Seeds and tails use the same lowered operands as the interpreter.
+// Keep source indices even though the driver tries seeds and tails separately.
+pub(super) struct Growth<'g> {
+    pub seeds: Vec<Part<'g>>,
+    pub tails: Vec<Part<'g>>,
+}
+
+pub(super) struct Part<'g> {
+    pub index: u32,
+    pub branch: usize,
+    pub label: Option<&'g str>,
+    pub binding: Option<&'g str>,
+    pub body: core::ops::Range<usize>,
+}
+
+impl Part<'_> {
+    pub fn blocks(&self) -> usize {
+        // One checkpoint and one success block per arm.
+        self.body.len() + 2
+    }
+}
+
+impl Growth<'_> {
+    pub fn seed_blocks(&self) -> usize {
+        self.seeds.iter().map(Part::blocks).sum()
+    }
+
+    pub fn blocks(&self) -> usize {
+        // All paths return through the same exit.
+        self.seed_blocks() + self.tails.iter().map(Part::blocks).sum::<usize>() + 1
+    }
+}
+
+fn growth<'g>(target: &ResolvedRule<'_, 'g>) -> Result<Option<Growth<'g>>, GenerateError> {
+    let Some(group) = target.program().1.growth.as_deref() else {
+        return Ok(None);
+    };
+    let fail = |kind| unsupported(target.rule.name, kind);
+    if matches!(target.rule.shape, RuleShape::Inline | RuleShape::Collapse) {
+        return Err(fail("inline or collapsing left recursion"));
+    }
+    let mut seeds = Vec::new();
+    let mut tails = Vec::new();
+    for (index, arm) in group.arms.iter().enumerate() {
+        let (parts, body, binding, label) = match arm {
+            Arm::Seed(body) => (&mut seeds, body, None, None),
+            Arm::Tail {
+                binding,
+                label,
+                body,
+            } => (&mut tails, body, *binding, *label),
+            Arm::Nested(_) => return Err(fail("nested left-recursive choices")),
+        };
+        parts.push(Part {
+            index: u32::try_from(index).map_err(|_| fail("too many alternatives"))?,
+            branch: if group.label.is_some() { 0 } else { index },
+            label: group.label.or(label),
+            binding,
+            body: body.clone(),
+        });
+    }
+    if seeds.is_empty() {
+        return Err(fail("left recursion without a seed"));
+    }
+    Ok(Some(Growth { seeds, tails }))
 }
 
 // Restrict arguments to one operation so a forwarded parameter can be
@@ -120,9 +191,10 @@ pub(super) fn link<'a, 'g>(
         }
         let fail = |kind| unsupported(target.rule.name, kind);
         let (program, def) = target.program();
-        if def.growth.is_some() {
-            return Err(fail("left recursion"));
-        }
+        let growth = match id {
+            Key::Plain(_) => growth(&target)?,
+            Key::Applied(_) => None,
+        };
         if target.rule.params.len() != args.len() {
             return Err(fail("parameters"));
         }
@@ -135,8 +207,22 @@ pub(super) fn link<'a, 'g>(
             RuleShape::Inline if id != root_id && !target.branch(0).1 => RuleShape::Inline,
             _ => RuleShape::Node,
         };
-        let mut pcs = def.body.clone();
-        while let Some(pc) = pcs.next() {
+        // Link either the ordinary body or the already lowered seed and
+        // tail ranges. Do not link the removed self call as a real edge.
+        let mut parts = growth.iter().flat_map(|g| g.seeds.iter().chain(&g.tails));
+        let mut pcs = if growth.is_some() {
+            0..0
+        } else {
+            def.body.clone()
+        };
+        loop {
+            let Some(pc) = pcs.next() else {
+                let Some(part) = parts.next() else { break };
+                let origins = target.owner.origins(target.rule.name);
+                author = target.owner.branch(origins, part.branch);
+                pcs = part.body.clone();
+                continue;
+            };
             let mut caller = author;
             let op = match program.op(pc) {
                 Op::Parameter(i) => {
@@ -217,8 +303,9 @@ pub(super) fn link<'a, 'g>(
                 _ => {}
             }
         }
-        remaining.insert(id, calls.len());
-        if calls.is_empty() {
+        // Growing rules resume even if all their operands are direct calls.
+        remaining.insert(id, calls.len() + usize::from(growth.is_some()));
+        if calls.is_empty() && growth.is_none() {
             ready.push(id);
         }
         let skip = skips(grammar, &target);
@@ -228,6 +315,7 @@ pub(super) fn link<'a, 'g>(
                 key: id,
                 args,
                 target,
+                growth,
                 skip,
                 opening,
                 check_cycle: true,
@@ -266,7 +354,10 @@ pub(super) fn link<'a, 'g>(
     for id in remaining.keys() {
         let rule = rules.get_mut(id).unwrap();
         rule.entry = Some(next);
-        next += rule.target.program().1.body.len() + 1;
+        next += rule
+            .growth
+            .as_ref()
+            .map_or_else(|| rule.target.program().1.body.len() + 1, Growth::blocks);
     }
     select_replay(&mut rules);
     Ok(rules)

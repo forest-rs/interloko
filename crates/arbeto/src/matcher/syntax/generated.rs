@@ -76,6 +76,21 @@ impl Tree {
         }
     }
 
+    // A successful tail makes the previous root its first child. Moving
+    // all earlier children on each operator would make long chains quadratic.
+    // Instead stash the old header after the tail, followed by a relative
+    // back-link to its owning root. Both survive replay and suffix truncation.
+    pub(in crate::matcher) fn wrap(&mut self, from: usize, binding: Option<&'static str>) {
+        let mut previous = self.entries[from];
+        previous.kind = SyntaxKind::Region;
+        previous.binding_name = binding;
+        self.entries.push(previous);
+        self.leaf(SyntaxKind::Region, 0, None);
+        let len = self.entries.len() - from;
+        self.entries.last_mut().unwrap().subtree_len = len;
+        self.needs_compaction = true;
+    }
+
     pub(in crate::matcher) fn close(
         &mut self,
         from: usize,
@@ -209,16 +224,35 @@ impl Tree {
     }
 
     fn compact(&mut self) -> Vec<Entry<'static>> {
-        let len = self.entries.iter().filter(|e| e.subtree_len != 0).count();
+        // A relocated header contributes one entry. The adjacent
+        // back-link and the ordinary holes left by collapsed rules do not.
+        let len = self
+            .entries
+            .iter()
+            .filter(|e| e.subtree_len != 0 && !(e.kind == SyntaxKind::Region && e.origin.is_none()))
+            .count()
+            + 1;
         let mut entries = Vec::with_capacity(len);
         for (i, &entry) in self.entries.iter().enumerate() {
-            if entry.subtree_len == 0 {
-                continue;
+            if entry.subtree_len != 0 && (i == 0 || entry.kind != SyntaxKind::Region) {
+                let mut node = entry;
+                loop {
+                    let end = i + node.subtree_len;
+                    if node.subtree_len > 1 {
+                        self.open.push((end, entries.len()));
+                    }
+                    entries.push(node);
+                    let link = &self.entries[end - 1];
+                    if node.subtree_len <= 1
+                        || link.kind != SyntaxKind::Region
+                        || link.subtree_len != node.subtree_len
+                    {
+                        break;
+                    }
+                    node = self.entries[end - 2];
+                    node.kind = entry.kind;
+                }
             }
-            if entry.subtree_len > 1 {
-                self.open.push((i + entry.subtree_len, entries.len()));
-            }
-            entries.push(entry);
             while let Some(&(end, start)) = self.open.last() {
                 if end != i + 1 {
                     break;
@@ -228,6 +262,7 @@ impl Tree {
             }
         }
         debug_assert!(self.open.is_empty());
+        debug_assert_eq!(entries.len(), len);
         entries
     }
 }
