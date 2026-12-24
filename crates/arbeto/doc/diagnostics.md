@@ -44,8 +44,29 @@ assert_eq!(report.errors.first().map(|error| error.span), Some(Span::new(8, 12))
 ```
 
 Use [`Parser::explain`](crate::Parser::explain) to show which rules led
-to the error. Resolve a frame's declaration with [`Grammar::declaration`](crate::Grammar::declaration)
-to open the grammar alongside the input. For editor positions, build a
+to the error. A frame’s `declaration` identifies the effective rule, which
+may be the last edit in a dialect. Use [`origin`](crate::RuleContext::origin)
+to open the actual branch in its author’s source. When there is no branch,
+such as trailing input after a complete match, `origin` can be `None`.
+
+```rust
+use arbeto::{Grammar, parse_grammar_source};
+
+let base = "grammar base
+    rule item = `v` number #vector
+    rule number = [0-9]+";
+let child = "grammar child extends base
+    rule item += `flag` #flag";
+let grammar = Grammar::compose(parse_grammar_source(base), [parse_grammar_source(child)])?;
+let report = grammar.parser().explain("item", "v ?", 0).unwrap();
+let origin = report.context[0].origin.unwrap();
+let rule = grammar.declaration(origin.declaration).unwrap();
+let span = rule.alternative_span(origin.index).unwrap();
+assert_eq!(&base[span.start..span.end], "`v` number #vector");
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+For editor positions, build a
 [`LineIndex`](crate::LineIndex) for each source and convert its byte spans
 with the editor's position encoding.
 

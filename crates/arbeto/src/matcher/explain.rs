@@ -1,9 +1,9 @@
 //! Trace the selected expectation as it propagates through diagnostic replay.
 use super::{
-    Grammar, Output, ParseContext, ParseError, ParseFailure, ParseStorage, ResolvedRule, Return,
-    RuleUse, interpret_rule, match_region, repeated_item,
+    BodyFrame, Grammar, Guard, Op, Output, ParseContext, ParseError, ParseFailure, ParseStorage,
+    ResolvedRule, Return, RuleUse, interpret_rule, match_region, repeated_item,
 };
-use crate::{DeclarationId, Span};
+use crate::{AlternativeId, DeclarationId, Span};
 use alloc::vec::Vec;
 use core::num::NonZeroU32;
 
@@ -13,8 +13,12 @@ use core::num::NonZeroU32;
 pub struct RuleContext<'g> {
     /// Name of the invoked rule.
     pub rule: &'g str,
-    /// Effective declaration, resolved with [`Grammar::declaration`].
+    /// Effective declaration, which may be the latest edit to this rule.
     pub declaration: DeclarationId,
+    /// Authored branch that led to the first expectation, when known.
+    /// Resolve its declaration with [`Grammar::declaration`]. A region
+    /// boundary or discarded probe may have no identifiable branch.
+    pub origin: Option<AlternativeId>,
     /// Absolute input range from the start of this rule up to the error.
     /// The outermost range starts at the beginning of the region.
     pub span: Span,
@@ -36,6 +40,7 @@ impl<'g> ParseExplanation<'g> {
         self.context.push(RuleContext {
             rule: target.rule.name,
             declaration: target.id,
+            origin: None,
             span: Span::new(start, self.error.span.start),
         });
     }
@@ -95,14 +100,23 @@ pub(super) fn explain<'p, 'g>(
         // The required operand wins ties with a discarded probe. The
         // replay root already has its absolute start above.
         trace.report.context.truncate(prefix);
-        let mut path = trace.paths[root.get() as usize - 1].1;
+        let (frame, mut path) = trace.frame(root);
+        trace.report.context[prefix - 1].origin = frame.origin;
         while let Some(id) = path {
-            let (frame, next) = trace.paths[id.get() as usize - 1];
+            let (frame, next) = trace.frame(id);
             trace.report.context.push(frame);
             path = next;
         }
     }
     Some(trace.report)
+}
+
+// Attach the branch before failures merge, then resolve it in the
+// enclosing rule. Keep this state out of ordinary parse failures.
+#[derive(Clone, Copy)]
+enum Step<'g> {
+    Branch(usize),
+    Rule(RuleContext<'g>),
 }
 
 /// A probe that ends a repetition can have the exact same expectation
@@ -111,7 +125,7 @@ pub(super) fn explain<'p, 'g>(
 pub(super) struct Trace<'g> {
     offset: usize,
     report: ParseExplanation<'g>,
-    paths: Vec<(RuleContext<'g>, Option<NonZeroU32>)>,
+    paths: Vec<(Step<'g>, Option<NonZeroU32>)>,
     capture_probe: bool,
 }
 
@@ -119,6 +133,56 @@ impl<'g> Trace<'g> {
     fn matches(&self, failure: &ParseFailure<'g>) -> bool {
         self.report.error.span.start == self.offset + failure.span.start
             && self.report.error.expected.first() == failure.expected.first()
+    }
+
+    fn frame(&self, id: NonZeroU32) -> (RuleContext<'g>, Option<NonZeroU32>) {
+        let (Step::Rule(frame), next) = self.paths[id.get() as usize - 1] else {
+            unreachable!("an enclosing rule consumes each branch");
+        };
+        (frame, next)
+    }
+
+    fn push(&mut self, error: &mut ParseFailure<'g>, step: Step<'g>) {
+        self.paths.push((step, error.path));
+        error.path = NonZeroU32::new(
+            self.paths
+                .len()
+                .try_into()
+                .expect("explanation path overflow"),
+        );
+    }
+
+    // A failed arm never reaches its commit instruction. Recover the
+    // same index success would have used before merging the alternatives.
+    pub(super) fn choice(
+        &mut self,
+        error: &mut ParseFailure<'g>,
+        frame: &BodyFrame<'_, 'g>,
+        guard: Guard,
+    ) {
+        if !self.matches(error) {
+            return;
+        }
+        let branch = |pc| match frame.env.program.op(pc) {
+            Op::Commit { branch, .. } => branch,
+            _ => None,
+        };
+        let index = match guard {
+            Guard::Retry(dest) => branch(dest - 1),
+            Guard::Last => branch(frame.end - 1),
+            // A cut replaces the retry address.
+            Guard::Committed => (frame.pc..frame.end).find_map(branch),
+            _ => None,
+        };
+        if let Some(index) = index {
+            self.push(error, Step::Branch(index));
+        }
+    }
+
+    pub(super) fn branch(&mut self, error: &mut ParseFailure<'g>, index: usize) {
+        if self.matches(error) {
+            self.push(error, Step::Branch(index));
+        }
     }
 
     pub(super) fn enclose(
@@ -130,18 +194,21 @@ impl<'g> Trace<'g> {
         if !self.matches(error) {
             return;
         }
+        let origin = match error.path.map(|id| self.paths[id.get() as usize - 1]) {
+            Some((Step::Branch(index), next)) => {
+                error.path = next;
+                Some(target.branch(index).0)
+            }
+            _ if target.rule.expression.alternatives().len() == 1 => Some(target.branch(0).0),
+            _ => None,
+        };
         let frame = RuleContext {
             rule: target.rule.name,
             declaration: target.id,
+            origin,
             span: Span::new(self.offset + start, self.report.error.span.start),
         };
-        self.paths.push((frame, error.path));
-        error.path = NonZeroU32::new(
-            self.paths
-                .len()
-                .try_into()
-                .expect("explanation path overflow"),
-        );
+        self.push(error, Step::Rule(frame));
     }
 }
 
@@ -176,6 +243,66 @@ impl<'g, 's, O: Output<'g, 's>> ParseContext<'_, '_, 'g, 's, O> {
 #[cfg(test)]
 mod tests {
     use crate::{Grammar, Span};
+    #[test]
+    fn explain_follows_the_author_of_a_failed_branch_through_edits() {
+        use crate::parse_grammar_source as source;
+        let base = "grammar base
+            rule item = `v` number #vector | `p` number #point
+            rule number = [0-9]+";
+        let child = "grammar child extends base
+            rule item += `f` number #flag
+            rule file = item";
+        let grammar = Grammar::compose(source(base), [source(child)]).unwrap();
+        for (input, text, branch) in [
+            ("v ?", base, "`v` number #vector"),
+            ("p ?", base, "`p` number #point"),
+            ("f ?", child, "`f` number #flag"),
+        ] {
+            for root in ["item", "file"] {
+                let report = grammar.parser().explain(root, input, 20).unwrap();
+                let frame = report.context.iter().find(|f| f.rule == "item").unwrap();
+                let origin = frame.origin.unwrap();
+                let rule = grammar.declaration(origin.declaration).unwrap();
+                let span = rule.alternative_span(origin.index).unwrap();
+                assert_eq!(&text[span.start..span.end], branch);
+                assert_eq!(
+                    frame.declaration,
+                    grammar.effective_rule("item").unwrap().declaration_id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn committed_growth_and_tied_expectations_keep_their_branch() {
+        let grammar = Grammar::compile(
+            "
+            rule expr = expr ^`-` number #sub | number #atom | `x` #name
+            rule number = [0-9]+
+        ",
+        )
+        .unwrap();
+        for (input, index) in [("1-", 0), ("?", 1)] {
+            let report = grammar.parser().explain("expr", input, 0).unwrap();
+            assert_eq!(report.context[0].origin.unwrap().index, index);
+        }
+    }
+
+    #[test]
+    fn cut_and_boundary_failures_have_distinct_origins() {
+        let grammar = Grammar::compile(
+            "
+            rule entry = ^`v` (`x` | `y`) #value | `v` #empty
+        ",
+        )
+        .unwrap();
+        let mut parser = grammar.parser();
+        let report = parser.explain("entry", "v ?", 0).unwrap();
+        assert_eq!(report.context[0].origin.unwrap().index, 0);
+        let report = parser.explain("entry", "vx ?", 0).unwrap();
+        assert_eq!(report.context[0].origin, None);
+    }
+
     #[test]
     fn explain_follows_the_required_coordinate_past_a_digit_probe() {
         let grammar = Grammar::compile(
