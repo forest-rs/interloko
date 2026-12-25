@@ -8,10 +8,9 @@ use positions::Positions;
 use alloc::vec::Vec;
 use core::{fmt, ops::Range};
 
-use crate::matcher::{IndexedRule, SubtreeIndex, SubtreeWork};
+use crate::matcher::{IndexedRule, LocalSyntax, SubtreeIndex, SubtreeWork};
 use crate::{
     Parse, ParseError, ParseErrorRef, ParseMetrics, Parser, RecoveryReport, Span, SyntaxNode,
-    SyntaxTree,
 };
 
 /// The current parses of independently delimited regions in one source file.
@@ -71,7 +70,7 @@ enum Mode {
 /// An owned region, returned by [`AppendSession::finish`].
 #[derive(Debug)]
 pub struct Region<'g> {
-    tree: SyntaxTree<'g>,
+    tree: LocalSyntax<'g>,
     index: SubtreeIndex,
     /// Diagnostics in source order, including any unparsed suffix.
     pub errors: Vec<ParseError<'g>>,
@@ -85,7 +84,7 @@ impl<'g> Region<'g> {
     /// The entire region, including trivia and damaged bytes.
     #[must_use]
     pub fn root(&self) -> SyntaxNode<'_, 'g, '_> {
-        self.tree.root()
+        self.tree.root_at(0)
     }
 
     fn from_parse(parse: Parse<'g, '_>, index: SubtreeIndex) -> Self {
@@ -322,11 +321,10 @@ impl<'a, 'g> Document<'a, 'g> {
     /// Visit every region in source order in linear time, including gaps
     /// in the offsets. For random access use [`Self::region`].
     pub fn regions(&self) -> impl ExactSizeIterator<Item = RegionView<'_, 'g>> {
-        let mut end = 0;
-        self.regions.iter().enumerate().map(move |(index, region)| {
-            end = self.positions.next_end(index, end);
-            region.view(end)
-        })
+        self.regions
+            .iter()
+            .zip(self.positions.ends())
+            .map(|(region, end)| region.view(end))
     }
 
     /// Release spare region, source, syntax and index capacity and drop
