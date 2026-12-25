@@ -469,3 +469,39 @@ fn a_committed_operator_requires_an_operand_even_for_prefixes() {
     parser.reduce_prefix(&mut rest, 20, &mut out).unwrap();
     assert_eq!(rest, ";");
 }
+
+#[test]
+fn scoped_trees_lend_source_text_and_run_only_on_success() {
+    let mut parser = json::Parser::default();
+    let source = String::from(" [14, 3]");
+    let retained = parser.parse(&source, 17).unwrap();
+    let first = parser
+        .parse_scoped(&source, 17, |parsed| {
+            assert_eq!(parsed, &retained);
+            parsed.root().find_rule("number").unwrap().text()
+        })
+        .unwrap();
+    assert!(matches!(
+        parser.parse_scoped("[", 0, |_| panic!("incomplete input")),
+        Err(ReduceError::NoMatch { .. })
+    ));
+    assert_eq!(
+        parser.parse_scoped_with_limits(
+            "[[]]",
+            30,
+            arbeto::ParseLimits::default().with_nesting(1),
+            |_| panic!("cancelled parse"),
+        ),
+        Err(ReduceError::NestingLimit { offset: 31 })
+    );
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = parser.parse_scoped("null", 0, |_| panic!("consumer panicked"));
+    }));
+    assert!(panic.is_err());
+    let next = parser
+        .parse_scoped("true", 45, |p| p.root().span())
+        .unwrap();
+    assert_eq!(next, Span::new(45, 49));
+    assert_eq!(first, "14");
+    assert_eq!(retained.root().text(), source);
+}

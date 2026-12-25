@@ -51,6 +51,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let parsed = vector::parse("1 23 4", 20)?;
     assert_eq!(parsed.root().find_rule("number").unwrap().text(), "1");
 
+    let mut parser = vector::Parser::default();
+    let first = parser.parse_scoped("5 6 7", 0, |tree| {
+        tree.root().find_rule("number").unwrap().text()
+    })?;
+    assert_eq!(first, "5");
+
     let mut numbers = Vec::new();
     let mut out = CollectInto::new(&mut numbers, |item| {
         (item.rule == "number").then_some((item.text, item.span))
@@ -85,6 +91,12 @@ the parser generator cannot emit. For an occasional lookup, use
   A failed match leaves both the slice and the output unchanged.
 - For repeated inputs, keep a `vector::Parser::default()` and call
   the same methods on it to reuse stack and syntax scratch space.
+- If you finish reading each tree before parsing the next input, use
+  `parser.parse_scoped(source, offset, |tree| ...)`. The callback runs once
+  on success. Its result can borrow the source text. Nodes stay inside the
+  callback so the parser can reuse the tree buffer too. For bounded input
+  use `parse_scoped_with_limits(source, offset, limits, callback)`.
+  Dropping the parser releases its retained buffers.
 - For a work budget, use `parse_with_limit`, `reduce_with_limit` or
   `reduce_prefix_with_limit`. Successful reductions return the work spent.
   [`ReduceError`](crate::ReduceError) distinguishes a mismatch from a work
