@@ -317,7 +317,7 @@ impl Rule<'_, '_> {
             }
         }
         match op {
-            Op::Branch(_) | Op::Cut(_) => {}
+            Op::Branch(_) | Op::Cut(_) | Op::Enter(_) | Op::Leave => {}
             Op::Call(_) | Op::Apply(_) => {
                 let id = self.calls[pc].id;
                 let child = &rules[&id];

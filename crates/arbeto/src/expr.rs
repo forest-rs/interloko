@@ -34,6 +34,16 @@ pub enum RuleExpression<'g> {
     CharacterClass(&'g str),
     /// Consume source until the next literal delimiter, without consuming it.
     UntilLiteral(&'g str),
+    /// A delimited group counted by a caller's nesting limit.
+    /// Both delimiters are nonempty, case-sensitive literals.
+    Nest {
+        /// Literal that enters the group on a successful match.
+        open: &'g str,
+        /// Expression inside the delimiters.
+        body: Box<RuleExpression<'g>>,
+        /// Literal that completes the group.
+        close: &'g str,
+    },
     /// A sequence of expressions.
     Sequence(Vec<RuleExpression<'g>>),
     /// An ordered choice between alternatives.
@@ -341,6 +351,19 @@ impl<'g> RuleExpression<'g> {
         Self::UntilLiteral(value)
     }
 
+    /// Mark a group for nesting limits. Empty delimiters are invalid.
+    #[must_use]
+    pub fn nest(open: &'g str, body: Self, close: &'g str) -> Option<Self> {
+        if open.is_empty() || close.is_empty() {
+            return None;
+        }
+        Some(Self::Nest {
+            open,
+            body: Box::new(body),
+            close,
+        })
+    }
+
     /// Creates a sequence, collapsing a single item to that item.
     #[must_use]
     pub fn sequence(items: Vec<Self>) -> Self {
@@ -437,6 +460,9 @@ impl fmt::Display for RuleExpression<'_> {
             Self::AsciiCaselessLiteral(value) => write!(formatter, "i`{value}`"),
             Self::CharacterClass(value) => write!(formatter, "[{value}]"),
             Self::UntilLiteral(value) => write!(formatter, "until(`{value}`)"),
+            Self::Nest { open, body, close } => {
+                write!(formatter, "nest(`{open}`, {body}, `{close}`)")
+            }
             Self::Sequence(items) | Self::Choice(items) => {
                 let (separator, parent) = if matches!(self, Self::Choice(_)) {
                     (" | ", Choice)
@@ -599,7 +625,8 @@ impl<'g> RuleExpression<'g> {
                     item.visit(visit);
                 }
             }
-            Self::Optional(item)
+            Self::Nest { body: item, .. }
+            | Self::Optional(item)
             | Self::OneOrMore(item)
             | Self::ZeroOrMore(item)
             | Self::And(item)

@@ -778,6 +778,23 @@ fn parse_rule_term(term: &str, depth: usize) -> RuleExpression<'_> {
     {
         return expression_at(inner, depth + 1);
     }
+    if let Some(args) = trimmed
+        .strip_prefix("nest(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        fn literal(arg: &str) -> Option<&str> {
+            arg.strip_prefix('`')?
+                .strip_suffix('`')
+                .filter(|s| !s.contains('`'))
+        }
+        if let [open, body, close] = split_top_level(args, ',').as_slice()
+            && let (Some(open), Some(close)) = (literal(open), literal(close))
+            && let Some(group) = RuleExpression::nest(open, expression_at(body, depth + 1), close)
+        {
+            return group;
+        }
+        return RuleExpression::rule(trimmed);
+    }
     if let Some(inner) = trimmed
         .strip_prefix("until(")
         .and_then(|inner| inner.strip_suffix(')'))
@@ -989,6 +1006,41 @@ fn split_on(input: &str, separator: impl Fn(char) -> bool, keep_empty: bool) -> 
 mod fragment_tests {
     use super::*;
     use GrammarSourceDiagnosticCode as Code;
+
+    #[test]
+    fn nested_groups_preserve_the_syntax_and_bindings_of_an_ordinary_sequence() {
+        let source = "nest(`«`, item:word (`,` word)*, `»`)";
+        let expr = try_parse_rule_expression(source).unwrap();
+        assert_eq!(alloc::format!("{expr}"), source);
+        let marked = crate::Grammar::compile(
+            "rule list = nest(`«`, item:word (`,` word)*, `»`)
+             rule word = [a-z]+",
+        )
+        .unwrap();
+        let plain = crate::Grammar::compile(
+            "rule list = `«` item:word (`,` word)* `»`
+             rule word = [a-z]+",
+        )
+        .unwrap();
+        let facts = marked.consumption();
+        let list = marked.effective_rule("list").unwrap();
+        assert_eq!(facts.minimum_bytes(list.declaration_id), Some(5));
+        for text in [" «a, b»", "«a,", "«»"] {
+            let actual = marked.parser().inspect("list", text, 10);
+            let expected = plain.parser().inspect("list", text, 10);
+            assert_eq!(actual.root(), expected.root());
+            assert_eq!(actual.errors, expected.errors);
+        }
+        for bad in [
+            "nest(``, word, `)`)",
+            "nest(`(`, word, ``)",
+            "nest(open, word, close)",
+            "nest(`(`,, `)`)",
+            "nest(`(`, word)",
+        ] {
+            assert!(try_parse_rule_expression(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn fragments_and_declarations_reject_the_same_syntax() {

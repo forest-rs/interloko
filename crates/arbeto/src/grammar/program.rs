@@ -98,6 +98,9 @@ pub(crate) enum Op<'g> {
     /// Bind children emitted since the matching checkpoint.
     Bind(&'g str),
     Match(usize),
+    /// The preceding literal matched. Its width identifies the opener after trivia.
+    Enter(usize),
+    Leave,
     Call(Call),
     Apply(usize),
     Parameter(usize),
@@ -539,6 +542,13 @@ impl<'g> Program<'g> {
             AsciiCaselessLiteral(text) => self.emit_terminal(pool, Terminal::Caseless(text)),
             CharacterClass(text) => self.emit_terminal(pool, Terminal::Class(text)),
             UntilLiteral(text) => self.emit_terminal(pool, Terminal::Until(text)),
+            Nest { open, body, close } => {
+                self.emit_terminal(pool, Terminal::Literal(open));
+                self.code.push(Op::Enter(open.len()));
+                self.lower(grammar, body, pool, scope.without_label());
+                self.emit_terminal(pool, Terminal::Literal(close));
+                self.code.push(Op::Leave);
+            }
         }
     }
 

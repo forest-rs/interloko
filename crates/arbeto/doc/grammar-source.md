@@ -143,6 +143,7 @@ or choice before applying a suffix.
 | `&item`, `!item` | Test for a match or a mismatch without consuming input |
 | `^item` | Commit to the current alternative if the item matches |
 | `` until(`end`) `` | Read up to the delimiter |
+| `` nest(`(`, items?, `)`) `` | Match the delimiters and body as one group for nesting limits |
 | `item => emit-item(name: name)` | Attach a transform |
 
 Literal matching is independent of trivia. A `raw` rule can match

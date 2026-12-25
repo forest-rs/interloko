@@ -193,6 +193,11 @@ impl<'a, 'g> Builder<'a, 'g> {
             },
             CharacterClass(_) => Bounds::ONE,
             UntilLiteral(_) => Bounds::ZERO,
+            Nest { open, body, close } => {
+                let inner = self.expression(scope, body);
+                let delimiters = self.bounds.literal(open.len().saturating_add(close.len()));
+                self.bounds.sum(inner, delimiters)
+            }
             Rule(_) | Super(_) | Apply { .. } => {
                 let target = self.entry.reference(scope.author, scope.params, expr);
                 let args = match expr {
