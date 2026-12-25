@@ -150,6 +150,12 @@ Literal matching is independent of trivia. A `raw` rule can match
 `` `#x` [0-9a-fA-F]+ `` against `#x41`. To match a backtick itself,
 use the single-character class `` [`] ``. The delimiter in `until` is exact too.
 
+In `nest`, both delimiters must be nonempty backtick literals. The body can
+be any ordinary expression. Matching and tree shape follow the same rules as
+a sequence of the opener, body and closer. Generated parsers can bound the
+number of simultaneously open groups with `ParseLimits::with_nesting`.
+Nesting is unlimited by default.
+
 For keywords, define `word-char` as a **raw** rule so the test checks
 the very next character. Dialects can override it like any other rule.
 

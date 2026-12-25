@@ -50,6 +50,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             codegen::parser(&grammar, root)?,
         )?;
     }
+    for (name, source) in [
+        (
+            "direct_nest",
+            "rule file = (nest(`«`, `x`, `»`) | nest(`«`, `y`, `»`))+",
+        ),
+        (
+            "test_nest",
+            "rule file = !nest(`(`, nest(`(`, `x`, `)`), `)`) [a-z]*",
+        ),
+        (
+            "retry_nest",
+            "
+            rule file = [(] child [)] `!` | nest(`(`, child, `)`) | child `z` | child `w`
+            rule child = nest(`(`, child?, `)`) | `x`
+        ",
+        ),
+        (
+            "cut_nest",
+            "
+            rule file = nest(`(`, value:^item, `)`) `!` | nest(`(`, item, `)`)
+            rule item = nest(`[`, item `!`, `]`) | nest(`[`, item, `]`) | `x`
+        ",
+        ),
+    ] {
+        fs::write(
+            out.join(format!("{name}.rs")),
+            codegen::parser(&Grammar::compile(source)?, "file")?,
+        )?;
+    }
     // Exercise nullable roots and speculative callbacks in the prefix tests.
     let probe = Grammar::compile(
         "

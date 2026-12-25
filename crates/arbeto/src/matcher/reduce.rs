@@ -169,6 +169,11 @@ pub enum ReduceError<E> {
         /// Byte position at the start of the denied operation.
         offset: usize,
     },
+    /// A marked group exceeded the caller's nesting limit.
+    NestingLimit {
+        /// Absolute byte offset of the offending opening delimiter.
+        offset: usize,
+    },
     /// An unsupported cycle revisited a rule without consuming input.
     /// Direct left-recursive choices use seed growth and are supported.
     Cycle {
@@ -191,6 +196,7 @@ impl<E: fmt::Display> fmt::Display for ReduceError<E> {
         match self {
             Self::NoMatch { offset } => write!(f, "no complete match at byte {offset}"),
             Self::WorkLimit { offset } => write!(f, "work limit reached at byte {offset}"),
+            Self::NestingLimit { offset } => write!(f, "nesting limit reached at byte {offset}"),
             Self::Cycle { offset } => write!(f, "recursive cycle at byte {offset}"),
             Self::OffsetOverflow => f.write_str("source offset overflow"),
             Self::Output { span, error } => {

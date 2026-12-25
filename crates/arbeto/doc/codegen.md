@@ -90,6 +90,42 @@ the parser generator cannot emit. For an occasional lookup, use
   [`ReduceError`](crate::ReduceError) distinguishes a mismatch from a work
   limit or cancellation.
 
+## Limit nested groups
+
+Mark the groups that count toward depth in your grammar. For example, a
+list reader could generate a parser named `list` from these rules.
+
+```text
+rule list = nest(`[`, (value (`,` value)*)?, `]`)
+rule value = list | [0-9]+
+```
+
+The caller can set separate work and nesting limits for each generated
+`parse_with_limits`, `reduce_with_limits` or `reduce_prefix_with_limits` call.
+
+```rust,ignore
+use arbeto::{ParseLimits, ReduceError};
+
+let limits = ParseLimits::default().with_work(50_000).with_nesting(1);
+let mut rest = "[[1]] [2]";
+let result = list::reduce_prefix_with_limits(&mut rest, 20, &mut (), limits);
+assert_eq!(result, Err(ReduceError::NestingLimit { offset: 21 }));
+assert_eq!(rest, "[[1]] [2]");
+```
+
+The second opener exceeds the limit. Siblings such as `[1, 2]` share one
+level. Only a matched opener counts. Delimiters inside strings or comments
+do not count unless those rules also use `nest`.
+
+An excess opener cancels the whole call, even during lookahead or a failed
+alternative. The error points to the first byte of the opener, after trivia.
+The input and output roll back as on work exhaustion. With a nesting limit,
+the parser checks every opener again instead of replaying matches saved at
+a different depth. The interpreter matches the same syntax without a depth
+limit. Only retry an ordinary mismatch for diagnostics.
+
+## Recursion and shared prefixes
+
 For left-associative expressions, write the recursive alternative first.
 With `` rule sum = lhs:sum `-` rhs:number #sub | number #atom ``, parsing
 `9-4-2` yields a `#sub` whose `lhs` spans `9-4`. A reducer sees the
@@ -126,5 +162,5 @@ can use `grammar.parser().explain("vector", text, 20)`. The report
 includes an absolute span, expected fragments and the enclosing rules.
 You can compile the grammar lazily on the first failure.
 
-Handle work limits, cancellation, cycles and offset overflow separately.
+Handle work and nesting limits, cancellation, cycles and offset overflow separately.
 Replaying a work-limit failure in the interpreter would bypass the budget.

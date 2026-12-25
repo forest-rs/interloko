@@ -38,6 +38,8 @@ pub mod codegen;
 #[cfg(feature = "generated")]
 #[doc(hidden)]
 pub use matcher::generated as __generated;
+#[cfg(feature = "generated")]
+pub use matcher::generated::ParseLimits;
 mod document;
 mod error;
 mod expr;

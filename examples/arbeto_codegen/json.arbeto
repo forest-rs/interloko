@@ -13,9 +13,9 @@ rule value raw =
 
 // Recognize an empty container first. Once a member starts, its error
 // should point inside the member, even in a nested object or array.
-rule object raw = `{` ws (`}` | member (`,` ws member)* `}`)
+rule object raw = nest(`{`, ws (&`}` | member (`,` ws member)*), `}`)
 rule member raw = string ws `:` ws value ws
-rule array raw = `[` ws (`]` | value ws (`,` ws value ws)* `]`)
+rule array raw = nest(`[`, ws (&`]` | value ws (`,` ws value ws)*), `]`)
 
 rule string raw token = ["] ([^"\\\u{0}-\u{1f}]+ | escape)* ["]
 rule escape raw = [\\] (["\\/bfnrt] | [u] hex hex hex hex)
