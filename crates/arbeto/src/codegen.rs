@@ -82,9 +82,10 @@ impl core::error::Error for GenerateError {}
 /// No grammar is compiled at parse time. Reducers manage their own storage.
 ///
 /// For repeated inputs, create `Parser::default()` in the generated module
-/// and call its methods to reuse stack and tree scratch capacity. Each
-/// method takes the same arguments as its free function. The parser borrows
-/// no input between calls. Dropping it releases all retained capacity.
+/// and call its methods to reuse stack and tree scratch capacity. Use
+/// `Parser::parse_scoped(source, offset, |parsed| ...)` when you only need
+/// the tree during the callback. The parser borrows no input between calls.
+/// Dropping it releases all retained capacity.
 ///
 /// Both `reduce` and `reduce_with_limit` return the work spent or a
 /// [`crate::ReduceError`]. The latter takes a fourth argument, the work
@@ -172,8 +173,40 @@ pub struct Parser {{ tree: ::arbeto::__generated::Tree, {fields} {storage} {triv
             "an explicit work allowance",
         ),
     ];
+    writeln!(output, r#"
+#[allow(dead_code)]
+impl Parser {{
+    fn match_tree(&mut self, mut source: &str, offset: usize, limits: ::arbeto::ParseLimits)
+        -> Result<(), ReduceError<::core::convert::Infallible>>
+    {{
+        self.tree.start();
+        State::run::<false>(&mut source, offset, &mut self.tree, (None, {trivia}), limits, {skip}, |s| rule_{id}(s, true{stack}))?;
+        Ok(())
+    }}
+
+    /// Inspect a complete tree and reuse its storage after the callback.
+    /// The result can borrow source text, but cannot keep syntax nodes.
+    /// On failure the callback does not run.
+    pub fn parse_scoped<'s, T>(&mut self, source: &'s str, offset: usize,
+        inspect: impl FnOnce(&::arbeto::Parse<'static, 's>) -> T)
+        -> Result<T, ReduceError<::core::convert::Infallible>>
+    {{
+        self.parse_scoped_with_limits(source, offset, ::arbeto::ParseLimits::default(), inspect)
+    }}
+
+    /// Inspect a successful parse under the supplied work and nesting limits.
+    pub fn parse_scoped_with_limits<'s, T>(&mut self, source: &'s str, offset: usize,
+        limits: ::arbeto::ParseLimits, inspect: impl FnOnce(&::arbeto::Parse<'static, 's>) -> T)
+        -> Result<T, ReduceError<::core::convert::Infallible>>
+    {{
+        self.match_tree(source, offset, limits)?;
+        Ok(self.tree.scoped(source, offset, inspect))
+    }}
+}}"#).unwrap();
     for (suffix, arg, pass, budget, kind) in limits {
-        writeln!(output, r#"
+        writeln!(
+            output,
+            r#"
 /// Parse a complete source region into a lossless tree with {kind}.
 #[allow(dead_code)]
 pub fn parse{suffix}(source: &str, offset: usize{arg})
@@ -185,14 +218,15 @@ pub fn parse{suffix}(source: &str, offset: usize{arg})
 #[allow(dead_code)]
 impl Parser {{
     /// Parse a complete source region with {kind}, reusing the parser's stack.
-    pub fn parse{suffix}<'s>(&mut self, mut source: &'s str, offset: usize{arg})
+    pub fn parse{suffix}<'s>(&mut self, source: &'s str, offset: usize{arg})
         -> Result<::arbeto::Parse<'static, 's>, ReduceError<::core::convert::Infallible>>
     {{
-        self.tree.start();
-        State::run::<false>(&mut source, offset, &mut self.tree, (None, {trivia}), {budget}, {skip}, |s| rule_{id}(s, true{stack}))?;
+        self.match_tree(source, offset, {budget})?;
         Ok(self.tree.finish(source, offset))
     }}
-}}"#).unwrap();
+}}"#
+        )
+        .unwrap();
     }
     for (suffix, cursor, description) in [
         ("", "&mut source", "Reduce a complete region"),

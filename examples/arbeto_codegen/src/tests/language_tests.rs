@@ -216,6 +216,11 @@ fn generated_syntax_omits_speculative_inline_and_collapsed_nodes() {
         let tree = parser.parse(source, offset).unwrap();
         let expected = interpreter.parse("verb", source, offset).unwrap();
         assert_eq!(tree.root(), expected.root());
+        parser
+            .parse_scoped(source, offset, |scoped| {
+                assert_eq!(scoped, &tree);
+            })
+            .unwrap();
         let text: alloc::string::String = tree.root().leaves().map(|n| n.text()).collect();
         assert_eq!(text, source);
     }

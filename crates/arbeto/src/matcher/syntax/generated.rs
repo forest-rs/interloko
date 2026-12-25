@@ -18,6 +18,9 @@ pub struct Tree {
     entries: Vec<Entry<'static>>,
     pub(in crate::matcher) root: usize,
     open: Vec<(usize, usize)>,
+    // Only scoped parses with collapsed branches or relocated headers
+    // need a second reusable buffer.
+    compacted: Vec<Entry<'static>>,
     needs_compaction: bool,
     metrics: ParseMetrics,
     replay: Vec<Replay>,
@@ -202,14 +205,42 @@ impl Tree {
         self.leaf(SyntaxKind::Region, 0, None);
     }
 
-    /// Copy just the winning entries into one exactly sized index.
-    /// Pair each branch's end in scratch with its start in the output
-    /// to compute subtree lengths without revisiting any descendants.
+    /// Produce an independent, exactly sized index.
     pub fn finish<'s>(&mut self, source: &'s str, offset: usize) -> Parse<'static, 's> {
+        self.complete(source, offset, false)
+    }
+
+    /// Lend the winning entries for one inspection. A panic simply drops
+    /// the loaned vector. The next start resets all speculative state.
+    pub fn scoped<'s, T>(
+        &mut self,
+        source: &'s str,
+        offset: usize,
+        inspect: impl FnOnce(&Parse<'static, 's>) -> T,
+    ) -> T {
+        let parsed = self.complete(source, offset, true);
+        let result = inspect(&parsed);
+        if self.needs_compaction {
+            self.compacted = parsed.entries;
+        } else {
+            self.entries = parsed.entries;
+        }
+        result
+    }
+
+    fn complete<'s>(&mut self, source: &'s str, offset: usize, scoped: bool) -> Parse<'static, 's> {
         self.entries[0].width = source.len();
         self.entries[0].subtree_len = self.entries.len();
         let entries = if self.needs_compaction {
-            self.compact()
+            let mut output = if scoped {
+                core::mem::take(&mut self.compacted)
+            } else {
+                Vec::with_capacity(self.compact_len())
+            };
+            self.compact(&mut output);
+            output
+        } else if scoped {
+            core::mem::take(&mut self.entries)
         } else {
             self.entries.clone()
         };
@@ -223,16 +254,20 @@ impl Tree {
         }
     }
 
-    fn compact(&mut self) -> Vec<Entry<'static>> {
+    fn compact_len(&self) -> usize {
         // A relocated header contributes one entry. The adjacent
         // back-link and the ordinary holes left by collapsed rules do not.
-        let len = self
-            .entries
+        self.entries
             .iter()
             .filter(|e| e.subtree_len != 0 && !(e.kind == SyntaxKind::Region && e.origin.is_none()))
             .count()
-            + 1;
-        let mut entries = Vec::with_capacity(len);
+            + 1
+    }
+
+    // Pair each branch's end in scratch with its start in the output
+    // to compute subtree lengths without revisiting any descendants.
+    fn compact(&mut self, entries: &mut Vec<Entry<'static>>) {
+        entries.clear();
         for (i, &entry) in self.entries.iter().enumerate() {
             if entry.subtree_len != 0 && (i == 0 || entry.kind != SyntaxKind::Region) {
                 let mut node = entry;
@@ -262,7 +297,6 @@ impl Tree {
             }
         }
         debug_assert!(self.open.is_empty());
-        debug_assert_eq!(entries.len(), len);
-        entries
+        debug_assert_eq!(entries.len(), self.compact_len());
     }
 }

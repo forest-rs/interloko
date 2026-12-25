@@ -10,6 +10,20 @@ pub mod list {
 
 /// Direct captures from the nonempty branch of a list.
 ///
+/// Extract borrowed text while reusing the parser's tree storage.
+///
+/// ```rust
+/// use arbeto_codegen_example::{cons::Bindings, list};
+/// let mut parser = list::Parser::default();
+/// let first = parser.parse_scoped("(a b c)", 0, |parsed| {
+///     Bindings::cast(parsed.matched().unwrap()).unwrap().first().text()
+/// })?;
+/// assert_eq!(first, "a");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// Keep the parse when you need to revisit nodes later.
+///
 /// ```rust
 /// use arbeto_codegen_example::{cons::Bindings, list};
 /// let tree = list::parse("(a (b c) d . e)", 12)?;
