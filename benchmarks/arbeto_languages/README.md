@@ -31,8 +31,8 @@ before measurement.
   scopes without printing or parsing.
 - **Format + apply region + undo** starts with an Arbeto document, locates
   the region, formats it, applies the edits to a local string, maps a cursor,
-  replaces that region and restores it. Length changes relocate subsequent
-  regions. The driver checks the result against formatting the retained tree.
+  replaces that region and restores it. Length changes update the position
+  index. The driver checks the result against formatting the retained tree.
 
 The generator knows each record's boundaries. General Turtle hosts must
 establish safe boundaries before using the region path. Neither benchmark

@@ -33,12 +33,12 @@ impl Snapshot {
     fn check(&self, grammar: &Grammar<'static>, document: &Document<'_, 'static>) {
         let mut parser = grammar.parser();
         assert_eq!(document.regions().len(), self.spans.len());
-        for (region, span) in document.regions().iter().zip(&self.spans) {
+        for (region, span) in document.regions().zip(&self.spans) {
             let fresh = parser.inspect("verb", &self.file[span.start..span.end], span.start);
             assert!(fresh.errors.is_empty());
             assert_eq!(region.root(), fresh.root());
-            assert_eq!(region.errors, fresh.errors);
-            assert_eq!(region.metrics, fresh.metrics);
+            assert!(region.errors().eq(&fresh.errors));
+            assert_eq!(region.metrics(), &fresh.metrics);
         }
     }
 }

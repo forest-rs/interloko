@@ -100,7 +100,44 @@ pub struct ParseError<'g> {
     pub expected: Vec<ExpectedFragment<'g>>,
 }
 
+/// A borrowed diagnostic with a span in the current source coordinates.
+/// Use [`ParseError::from`] to retain a copy independently of the document.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ParseErrorRef<'a, 'g> {
+    /// Absolute byte span, possibly empty at an insertion point.
+    pub span: Span,
+    /// Fragments that could have matched here.
+    pub expected: &'a [ExpectedFragment<'g>],
+}
+
+impl PartialEq<&ParseError<'_>> for ParseErrorRef<'_, '_> {
+    fn eq(&self, other: &&ParseError<'_>) -> bool {
+        self.span == other.span && self.expected == other.expected
+    }
+}
+
+impl<'g> From<ParseErrorRef<'_, 'g>> for ParseError<'g> {
+    fn from(error: ParseErrorRef<'_, 'g>) -> Self {
+        Self {
+            span: error.span,
+            expected: error.expected.to_vec(),
+        }
+    }
+}
+
 impl fmt::Display for ParseError<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        ParseErrorRef {
+            span: self.span,
+            expected: &self.expected,
+        }
+        .fmt(f)
+    }
+}
+
+impl core::error::Error for ParseErrorRef<'_, '_> {}
+
+impl fmt::Display for ParseErrorRef<'_, '_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "parse error at {}..{}", self.span.start, self.span.end)?;
         if let Some((first, others)) = self.expected.split_first() {

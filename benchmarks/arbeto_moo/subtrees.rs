@@ -38,17 +38,17 @@ impl Snapshot {
         let mut attempts = 0;
         let mut damaged = 0;
         assert_eq!(doc.regions().len(), self.spans.len());
-        for (i, (region, span)) in doc.regions().iter().zip(&self.spans).enumerate() {
+        for (i, (region, span)) in doc.regions().zip(&self.spans).enumerate() {
             let body = &self.file[span.start..span.end];
             let fresh = parser.inspect("verb", body, span.start);
             assert!(
                 region.root() == fresh.root(),
                 "syntax differs for verb {i} in {body:?}"
             );
-            assert_eq!(region.errors, fresh.errors, "verb {i}");
-            assert_eq!(region.recovery, fresh.recovery);
+            assert!(region.errors().eq(&fresh.errors), "verb {i}");
+            assert_eq!(region.recovery(), &fresh.recovery);
             damaged += usize::from(!fresh.errors.is_empty());
-            attempts += region.metrics.rule_attempts;
+            attempts += region.metrics().rule_attempts;
             fresh_attempts += fresh.metrics.rule_attempts;
         }
         if label == "edit" || label == "undo edit" {
@@ -70,7 +70,7 @@ fn apply_edit(
     file: &str,
 ) -> DocumentChange {
     let index = doc.region_for_edit(removed).unwrap();
-    let old = doc.regions()[index].root().span();
+    let old = doc.region(index).unwrap().root().span();
     let end = old.end - (removed.end - removed.start) + inserted;
     doc.replace_region(doc.revision(), index, &file[old.start..end])
         .unwrap()
@@ -100,11 +100,11 @@ fn one_verb(grammar: &Grammar<'static>, verbs: &[(&str, &str)], original: &Snaps
             apply_edit(&mut indexed, removed, inserted, &new.file)
         );
         assert_eq!(full.regions().len(), indexed.regions().len());
-        for (a, b) in full.regions().iter().zip(indexed.regions()) {
+        for (a, b) in full.regions().zip(indexed.regions()) {
             assert!(a.root() == b.root());
-            assert_eq!(a.errors, b.errors);
-            assert_eq!(a.recovery, b.recovery);
-            assert_eq!(a.metrics, b.metrics);
+            assert!(a.errors().eq(b.errors()));
+            assert_eq!(a.recovery(), b.recovery());
+            assert_eq!(a.metrics(), b.metrics());
         }
     }
     measure_batch("one verb by snapshot (1000 pairs)", || {

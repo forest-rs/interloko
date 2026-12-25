@@ -3,8 +3,7 @@
 When the host already knows the boundaries of independent records, use
 [`Document`](crate::Document) to keep their syntax across revisions. [`Document::update`](crate::Document::update)
 checks the new span map, compares complete records and parses the changed
-window. Reused records keep their syntax and shift their errors to the new
-file offsets. Include delimiters that the grammar inspects, such as the
+window. Include delimiters that the grammar inspects, such as the
 line containing `.` after a LambdaMOO verb. An incomplete record needs a
 new boundary from the host before it can be parsed safely in isolation.
 
@@ -31,7 +30,7 @@ let index = doc.region_for_edit(Span::new(5, 8)).unwrap();
 let change = doc.replace_region(1, index, after).unwrap();
 
 assert_eq!(change.reused_subtrees, 2);
-assert_eq!(doc.regions()[0].root().text(), after);
+assert_eq!(doc.region(0).unwrap().root().text(), after);
 ```
 
 [`Document::region_for_edit`](crate::Document::region_for_edit) looks up an edit by its old byte range.
@@ -41,6 +40,15 @@ framing rules to resolve it or supply an updated region map.
 A length change shifts later spans and diagnostics automatically. Continue
 using [`Document::update`](crate::Document::update) when inserting or removing records, changing
 gaps, or when an edit might change where the next record starts in the grammar.
+
+Use `doc.region(i)` for a single record and `doc.regions()` for a linear
+walk in source order. Both give you a [view](crate::RegionView) with syntax
+and diagnostics in the current file's byte coordinates. The document keeps
+positions relative to each record and resolves them as you read. Changing a
+record's length costs a logarithmic number of index updates, even if many
+later records have errors. To keep a diagnostic across revisions, copy it
+with [`ParseError::from`](crate::ParseError::from). Its span then refers to
+the revision you copied it from.
 
 ## Keep diagnostics while typing
 
@@ -62,11 +70,11 @@ let mut doc = Document::recovering_with_subtrees(
 ).unwrap();
 let input = "(a)(b(c)";
 doc.update(0, input, &[Span::new(0, input.len())])?;
-assert_eq!(doc.regions()[0].errors.len(), 1);
+assert_eq!(doc.region(0).unwrap().errors().len(), 1);
 
 let change = doc.replace_region(1, 0, "(a)(b)(c)")?;
 assert!(change.reused_subtrees > 0);
-assert!(doc.regions()[0].errors.is_empty());
+assert!(!doc.region(0).unwrap().has_errors());
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 

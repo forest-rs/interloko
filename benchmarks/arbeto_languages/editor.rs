@@ -53,7 +53,7 @@ fn smalltalk_edits() {
                         let change = doc
                             .replace_region(doc.revision(), 0, black_box(text))
                             .unwrap();
-                        assert_eq!(doc.regions()[0].errors.len(), errors);
+                        assert_eq!(doc.region(0).unwrap().errors().len(), errors);
                         black_box(change);
                     }
                 }
@@ -157,15 +157,19 @@ fn turtle_formatting() {
         measure_batch("highlight retained region x1000", || {
             for _ in 0..1000 {
                 let i = doc.region_for_edit(black_box(caret)).unwrap();
-                arbeto::highlight::visit_tree(doc.regions()[i].root(), &scopes, |e, scope| {
-                    black_box((e.span, scope));
-                });
+                arbeto::highlight::visit_tree(
+                    doc.region(i).unwrap().root(),
+                    &scopes,
+                    |e, scope| {
+                        black_box((e.span, scope));
+                    },
+                );
             }
         });
         let original = LINE.trim_end();
         let mut cycle = || {
             let i = doc.region_for_edit(caret).unwrap();
-            let region = &doc.regions()[i];
+            let region = doc.region(i).unwrap();
             let root = region.root().named_children().next().unwrap();
             let mut edits = FormatEdits::new(&source);
             edits
@@ -195,9 +199,9 @@ fn turtle_formatting() {
                 black_box(cycle());
             }
         });
-        assert_eq!(doc.regions()[mid].root().text(), original);
+        assert_eq!(doc.region(mid).unwrap().root().text(), original);
         assert_eq!(
-            doc.regions().last().unwrap().root().span(),
+            doc.region(count - 1).unwrap().root().span(),
             *spans.last().unwrap()
         );
     }
