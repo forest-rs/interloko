@@ -68,7 +68,10 @@ assert_eq!(&base[span.start..span.end], "`v` number #vector");
 
 For editor positions, build a
 [`LineIndex`](crate::LineIndex) for each source and convert its byte spans
-with the editor's position encoding.
+with the editor's position encoding. After each edit, pass the old byte span
+and the inserted text to [`LineIndex::replace`](crate::LineIndex::replace).
+For a batch of edits, use the coordinates of the text immediately before
+each replacement.
 
 Indexed parses also expose [`ParseMetrics`](crate::ParseMetrics).
 The counters show memo hits, misses and entries compared during lookups.
