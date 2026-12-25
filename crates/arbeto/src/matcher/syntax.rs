@@ -55,24 +55,33 @@ pub struct Parse<'g, 's> {
 /// parser counters belong to the parse and are not part of the snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyntaxTree<'g> {
-    entries: Vec<Entry<'g>>,
-    source: String,
+    syntax: LocalSyntax<'g>,
     offset: usize,
 }
 
 impl<'g> SyntaxTree<'g> {
+    /// Visit the entire region, including trivia and any unparsed bytes.
+    #[must_use]
+    pub fn root(&self) -> SyntaxNode<'_, 'g, '_> {
+        self.syntax.root_at(self.offset)
+    }
+}
+
+// Documents supply the base from their position index. Only standalone
+// trees need to keep a fixed file offset alongside the syntax.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LocalSyntax<'g> {
+    entries: Vec<Entry<'g>>,
+    source: String,
+}
+
+impl<'g> LocalSyntax<'g> {
     pub(crate) fn compact(&mut self) {
         self.entries.shrink_to_fit();
         self.source.shrink_to_fit();
     }
 
-    /// Visit the entire region, including trivia and any unparsed bytes.
-    #[must_use]
-    pub fn root(&self) -> SyntaxNode<'_, 'g, '_> {
-        self.root_at(self.offset)
-    }
-
-    // The document index has already checked the end of this region.
+    // The caller has already checked the end of this region.
     pub(crate) fn root_at(&self, offset: usize) -> SyntaxNode<'_, 'g, '_> {
         SyntaxNode {
             entries: &self.entries,
@@ -87,21 +96,23 @@ impl<'g, 's> Parse<'g, 's> {
     /// the tree and discards its diagnostics and work counters.
     #[must_use]
     pub fn into_tree(self) -> SyntaxTree<'g> {
-        self.into_parts().0
+        SyntaxTree {
+            offset: self.offset,
+            syntax: self.into_parts().0,
+        }
     }
 
     pub(crate) fn into_parts(
         self,
     ) -> (
-        SyntaxTree<'g>,
+        LocalSyntax<'g>,
         Vec<ParseError<'g>>,
         ParseMetrics,
         RecoveryReport<'g>,
     ) {
-        let tree = SyntaxTree {
+        let tree = LocalSyntax {
             entries: self.entries,
             source: String::from(self.source),
-            offset: self.offset,
         };
         (tree, self.errors, self.metrics, self.recovery)
     }
@@ -620,7 +631,7 @@ mod tests {
             let tree = g.parser().inspect("root", &input, 12);
             let entries = tree.entries.as_ptr();
             let snapshot = tree.into_tree();
-            assert_eq!(snapshot.entries.as_ptr(), entries);
+            assert_eq!(snapshot.syntax.entries.as_ptr(), entries);
             snapshot
         };
         let root = snapshot.root();

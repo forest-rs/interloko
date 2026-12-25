@@ -3,7 +3,7 @@
 
 use alloc::vec::Vec;
 
-use super::{Builder, SyntaxElement, SyntaxEvent, SyntaxTree, events};
+use super::{Builder, LocalSyntax, SyntaxElement, SyntaxEvent, events};
 use crate::DeclarationId;
 use crate::matcher::{Decision, MatchArena, NodeId};
 
@@ -47,7 +47,7 @@ impl<'g> Scratch<'g> {
         parser: &mut crate::Parser<'_, 'g>,
         root: &'g str,
         item: DeclarationId,
-        tree: &mut SyntaxTree<'g>,
+        tree: &mut LocalSyntax<'g>,
         index: &mut Index,
         chunk: &str,
     ) -> (
@@ -89,7 +89,7 @@ impl<'g> Scratch<'g> {
     // Swapping allocations would pass large buffers to unrelated regions.
     pub(crate) fn replace(
         &mut self,
-        tree: &mut SyntaxTree<'g>,
+        tree: &mut LocalSyntax<'g>,
         index: &mut Index,
         parse: super::Parse<'g, '_>,
         next: Index,
@@ -101,7 +101,6 @@ impl<'g> Scratch<'g> {
         tree.source.clear();
         tree.source.reserve_exact(parse.source.len());
         tree.source.push_str(parse.source);
-        tree.offset = parse.offset;
         tree.entries.clear();
         tree.entries.reserve_exact(parse.entries.len());
         tree.entries.extend_from_slice(&parse.entries);
@@ -151,7 +150,7 @@ impl Index {
 }
 
 pub(crate) struct Previous<'a, 'g> {
-    tree: &'a SyntaxTree<'g>,
+    tree: &'a LocalSyntax<'g>,
     index: &'a Index,
     prefix: usize,
     suffix: usize,
@@ -159,7 +158,7 @@ pub(crate) struct Previous<'a, 'g> {
 }
 
 impl<'a, 'g> Previous<'a, 'g> {
-    pub(crate) fn edit(tree: &'a SyntaxTree<'g>, index: &'a Index, source: &str) -> Self {
+    pub(crate) fn edit(tree: &'a LocalSyntax<'g>, index: &'a Index, source: &str) -> Self {
         let prefix = tree
             .source
             .bytes()

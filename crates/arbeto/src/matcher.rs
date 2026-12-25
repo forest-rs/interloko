@@ -22,6 +22,7 @@ pub use explain::{ParseExplanation, RuleContext};
 pub use parser::{Parser, RecoveryReport};
 pub use reads::RuleRead;
 pub use reduce::{CollectInto, ReduceError, Reducer, Reduction};
+pub(crate) use syntax::LocalSyntax;
 use syntax::reuse::Edit;
 pub(crate) use syntax::reuse::{
     Index as SubtreeIndex, IndexedRule, Previous, Scratch as SubtreeWork,
