@@ -14,6 +14,16 @@ none after undo. The indexed path tracks the grammar’s `terminated` rule
 so it can reuse complete statements on either side. Each row covers ten
 edit and undo pairs with 16, 256 or 1,024 unchanged statements.
 
+## Turtle region edits
+
+The generator supplies 1 to 50,000 independent triples separated by CRLF.
+Each pair locates a number by byte range, replaces one digit with `12` and restores
+it. Both edits check the final record's position and the number of parsed
+bytes. Compare the front, middle and end rows to see how the cost depends
+on the number of following records. A separate row walks every span.
+Removing and restoring the first record measures a full update with a
+changed region map, including the work of comparing the other records.
+
 ## Turtle formatting
 
 The driver builds 100, 1,000 and 10,000 copies of a 26-byte Turtle record.

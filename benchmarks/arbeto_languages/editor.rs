@@ -1,4 +1,4 @@
-//! Range formatting with a fresh tree, a retained tree and a mutable document.
+//! Editing and formatting with fresh trees, retained trees and mutable documents.
 
 #[path = "../../examples/arbeto_languages/src/turtle/format.rs"]
 mod format;
@@ -16,6 +16,7 @@ const LINE: &str = "<s><p>[<q>1,2,3;<z>\"π\"].\n";
 
 fn main() {
     smalltalk_edits();
+    turtle_regions();
     turtle_formatting();
 }
 
@@ -59,6 +60,64 @@ fn smalltalk_edits() {
                 }
             });
         }
+    }
+}
+
+fn turtle_regions() {
+    const RECORD: &str = "<s><p>1.";
+    let grammar = Grammar::compile(include_str!(
+        "../../examples/arbeto_languages/turtle.arbeto"
+    ))
+    .unwrap();
+    for count in [1, 100, 1_000, 10_000, 50_000] {
+        println!("Turtle, {count} independent records");
+        let mut source = String::new();
+        let mut spans = Vec::with_capacity(count);
+        for i in 0..count {
+            source.push_str("\r\n");
+            let start = source.len();
+            // Distinguish the first record so removing it reuses the suffix.
+            source.push_str(if i == 0 { "<s><p>0." } else { RECORD });
+            spans.push(Span::new(start, source.len()));
+        }
+        let mut doc = Document::new(grammar.parser(), "triple-statement");
+        doc.update(0, &source, &spans).unwrap();
+        assert!(doc.regions().all(|r| !r.has_errors()));
+        for (label, index) in [("front", 0), ("middle", count / 2), ("end", count - 1)] {
+            let number = spans[index].end - 2;
+            let edit = Span::new(number, number + 1);
+            let original = &source[spans[index].start..spans[index].end];
+            measure_batch(&format!("{label} grow + undo x100"), || {
+                for _ in 0..100 {
+                    let i = doc.region_for_edit(black_box(edit)).unwrap();
+                    for text in ["<s><p>12.", original] {
+                        let change = doc.replace_region(doc.revision(), i, text).unwrap();
+                        assert_eq!(change.parsed_bytes, text.len());
+                        let end = doc.region(count - 1).unwrap().root().span().end;
+                        assert_eq!(end, source.len() + text.len() - original.len());
+                        black_box(change);
+                    }
+                }
+            });
+            if count == 1 {
+                break;
+            }
+        }
+        measure_batch("walk spans x10", || {
+            for _ in 0..10 {
+                for region in doc.regions() {
+                    black_box(region.root().span());
+                }
+            }
+        });
+        // Removing the first record changes the framing. The host presents
+        // the remaining records at their original offsets, then restores it.
+        measure_batch("remove first record + undo", || {
+            for map in [&spans[1..], &spans[..]] {
+                black_box(doc.update(doc.revision(), &source, map).unwrap());
+            }
+        });
+        assert!(doc.regions().map(|r| r.root().span()).eq(spans));
     }
 }
 
