@@ -43,7 +43,7 @@ fn collect<'a, 'g>(
         };
         let optional = if count == Many { Many } else { Optional };
         match expr {
-            Expr::Transform { input, .. } | Expr::Cut(input) => {
+            Expr::Transform { input, .. } | Expr::Cut(input) | Expr::Nest { body: input, .. } => {
                 pending.push((context, input, count))
             }
             Expr::Alternative { inner, .. } => pending.push((context, inner.as_ref(), count)),

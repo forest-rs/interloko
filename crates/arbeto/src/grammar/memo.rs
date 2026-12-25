@@ -124,7 +124,7 @@ fn prefix<'g>(
     use RuleExpression::*;
     match expr {
         Rule(_) => call(expr),
-        Literal(s) | AsciiCaselessLiteral(s) => Some(!s.is_empty()),
+        Literal(s) | AsciiCaselessLiteral(s) | Nest { open: s, .. } => Some(!s.is_empty()),
         CharacterClass(_) => Some(true),
         UntilLiteral(_) => Some(false),
         Sequence(parts) => {

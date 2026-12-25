@@ -17,7 +17,7 @@ impl First {
     fn of(expr: &RuleExpression<'_>, call: &mut impl FnMut(&str) -> Self) -> Self {
         use RuleExpression::*;
         match expr {
-            Literal(text) | AsciiCaselessLiteral(text) => {
+            Literal(text) | AsciiCaselessLiteral(text) | Nest { open: text, .. } => {
                 let Some(&b) = text.as_bytes().first() else {
                     return Self::ANY;
                 };

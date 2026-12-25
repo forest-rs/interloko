@@ -1833,6 +1833,7 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
             let op = program.op(self.pc);
             self.pc += 1;
             let next = match op {
+                Op::Enter(_) | Op::Leave => continue,
                 Op::Match(i) => {
                     match_terminal(context, program, i, self.pos, self.raw).map(|m| m.end)
                 }

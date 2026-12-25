@@ -1506,6 +1506,13 @@ pub(crate) fn check_references<'g>(
     use GrammarSourceDiagnosticCode as Code;
     expression.visit(&mut |expression| {
         let (name, parent, arity) = match expression {
+            RuleExpression::Nest { open, close, .. } if open.is_empty() || close.is_empty() => {
+                diagnostics.push(GrammarSourceDiagnostic::new(
+                    rule.source_span,
+                    Code::InvalidExpression,
+                ));
+                return;
+            }
             RuleExpression::Rule(name) if !rule.params.contains(name) => (*name, false, 0),
             RuleExpression::Apply { rule, args } => (*rule, false, args.len()),
             RuleExpression::Super(name) => (*name, true, 0),
