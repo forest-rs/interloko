@@ -17,6 +17,7 @@ const LINE: &str = "<s><p>[<q>1,2,3;<z>\"π\"].\n";
 fn main() {
     smalltalk_edits();
     turtle_regions();
+    turtle_positions();
     turtle_formatting();
 }
 
@@ -263,5 +264,57 @@ fn turtle_formatting() {
             doc.region(count - 1).unwrap().root().span(),
             *spans.last().unwrap()
         );
+    }
+}
+
+// The host owns record framing. An edit inside a quoted string leaves it
+// intact. The malformed final record supplies a diagnostic that must move.
+fn turtle_positions() {
+    use arbeto::{LineIndex, PositionEncoding::Utf16};
+    const RECORD: &str = "<s><p>\"🍂\".";
+    let grammar = Grammar::compile(include_str!(
+        "../../examples/arbeto_languages/turtle.arbeto"
+    ))
+    .unwrap();
+    for count in [1_000, 50_000] {
+        let mut source = String::new();
+        let mut spans = Vec::with_capacity(count);
+        for i in 0..count {
+            let start = source.len();
+            source.push_str(if i == count - 1 { "<s><p>?" } else { RECORD });
+            spans.push(Span::new(start, source.len()));
+            source.push_str("\r\n");
+        }
+        let mut doc = Document::new(grammar.parser(), "triple-statement");
+        doc.update(0, &source, &spans).unwrap();
+        let mut lines = LineIndex::new(&source);
+        let mut first = RECORD.to_owned();
+        let at = first.find('🍂').unwrap();
+        let mut range = lines.range(Span::new(at, at + 4), Utf16).unwrap();
+        let diagnostic =
+            |doc: &Document<'_, '_>| doc.region(count - 1).unwrap().errors().next().unwrap().span;
+        let expected = LineIndex::new(&source)
+            .range(diagnostic(&doc), Utf16)
+            .unwrap();
+        println!("Turtle editor, {count} CRLF records");
+        measure_batch("rebuild line index", || {
+            black_box(LineIndex::new(black_box(&source)));
+        });
+        measure_batch("UTF-16 edit + diagnostic + undo x100", || {
+            for _ in 0..100 {
+                for value in ["木🌲", "🍂"] {
+                    let edit = lines.span(range.clone(), Utf16).unwrap();
+                    let i = doc.region_for_edit(edit).unwrap();
+                    first.replace_range(edit.start..edit.end, value);
+                    doc.replace_region(doc.revision(), i, &first).unwrap();
+                    lines.replace(edit, value).unwrap();
+                    range.end.column = range.start.column + value.encode_utf16().count();
+                    let moved = lines.range(diagnostic(&doc), Utf16).unwrap();
+                    assert_eq!(black_box(moved), expected);
+                }
+            }
+        });
+        assert_eq!(first, RECORD);
+        assert!(!doc.region(0).unwrap().has_errors());
     }
 }

@@ -52,3 +52,16 @@ Allocation counts use a separate build with `stats_alloc`. Bytes measure
 cumulative allocation traffic. The timing build warms up
 once, then prints the median and range of seven runs. Each row reports
 totals for the indicated batch size.
+
+## UTF-16 editor positions
+
+The editor benchmark changes a non-BMP character in the first Turtle
+record, then projects a diagnostic from the last record back to UTF-16.
+Replacing one scalar with two changes both the byte width and the column
+count. The last diagnostic must keep its editor range across edit and undo.
+
+One batch contains 100 edit and undo pairs. It includes converting the
+editor range, locating and replacing the record, maintaining the line
+index, and querying the diagnostic after each change. The host keeps text
+per record. Opening the file and establishing the CRLF framing happen
+before measurement. The separate snapshot row builds one index from scratch.
