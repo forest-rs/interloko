@@ -406,7 +406,13 @@ fn editing_one_framed_statement_relocates_the_next_highlights() {
     doc.update(0, &source, &[Span::new(0, first.len()), tail])
         .unwrap();
     let i = doc.region_for_edit(Span::new(3, 3)).unwrap();
-    let node = doc.regions()[i].root().named_children().next().unwrap();
+    let node = doc
+        .region(i)
+        .unwrap()
+        .root()
+        .named_children()
+        .next()
+        .unwrap();
     let mut edits = FormatEdits::new(&source);
     edits
         .format_node(&mut parser, node, 80, |n| {
@@ -421,12 +427,12 @@ fn editing_one_framed_statement_relocates_the_next_highlights() {
         assert_eq!(update.parsed, 0..1);
         let offset = text.len() + 1;
         let fresh = parser.parse("triple-statement", last, offset).unwrap();
-        let reused = doc.regions()[1].root();
+        let reused = doc.region(1).unwrap().root();
         assert_eq!(reused, fresh.root());
         assert_eq!(
             arbeto::highlight::render_tree(reused, &colors),
             arbeto::highlight::render_tree(fresh.root(), &colors)
         );
     }
-    assert_eq!(doc.regions()[1].root().span(), tail);
+    assert_eq!(doc.region(1).unwrap().root().span(), tail);
 }

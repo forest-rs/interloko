@@ -507,18 +507,18 @@ mod tests {
             let spans = frames(&file).unwrap();
             let update = doc.update(doc.revision(), &file, &spans).unwrap();
             assert_eq!(update.parsed, 0..count);
-            for (region, span) in doc.regions().iter().zip(spans) {
+            for (region, span) in doc.regions().zip(spans) {
                 let text = &file[span.start..span.end];
                 let fresh = grammar.parser().inspect("program", text, span.start);
                 assert_eq!(region.root(), fresh.root());
-                assert_eq!(region.errors, fresh.errors);
+                assert!(region.errors().eq(&fresh.errors));
                 assert_eq!(
                     region.root().leaves().map(|n| n.text()).collect::<String>(),
                     text
                 );
             }
-            assert_eq!(doc.regions()[0].errors.is_empty(), body != "return foo(;");
-            assert!(!doc.regions()[1].errors.is_empty());
+            assert_eq!(doc.region(0).unwrap().has_errors(), body == "return foo(;");
+            assert!(doc.region(1).unwrap().has_errors());
         }
         // An inserted terminator invalidates the host framing. Keep the
         // last accepted revision until the record count is consistent.

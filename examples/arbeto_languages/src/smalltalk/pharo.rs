@@ -276,13 +276,13 @@ fn check_edit(grammar: &arbeto::Grammar<'static>, file: &str, class: &str, spans
         let current = method_spans(source, class);
         let change = doc.update(doc.revision(), source, &current).unwrap();
         assert_eq!(change.parsed, middle..middle + 1);
-        assert_eq!(doc.regions()[middle].errors.is_empty(), !damaged);
-        for (region, span) in doc.regions().iter().zip(current) {
+        assert_eq!(doc.region(middle).unwrap().has_errors(), damaged);
+        for (region, span) in doc.regions().zip(current) {
             let text = &source[span.start..span.end];
             let fresh = parser.parse_recovering("in-file", text, span.start);
             assert_eq!(region.root(), fresh.root());
-            assert_eq!(region.errors, fresh.errors);
-            assert_eq!(region.recovery, fresh.recovery);
+            assert!(region.errors().eq(&fresh.errors));
+            assert_eq!(region.recovery(), &fresh.recovery);
         }
     }
 }

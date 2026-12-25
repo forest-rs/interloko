@@ -335,11 +335,11 @@ fn highlight_and_format_intact_statements_during_an_edit() {
             .update(doc.revision(), &source, &[Span::new(0, source.len())])
             .unwrap();
         reused += delta.reused_subtrees;
-        let region = &doc.regions()[0];
+        let region = doc.region(0).unwrap();
         let fresh = parser.parse_recovering("method", &source, 0);
         assert_eq!(region.root(), fresh.root());
-        assert_eq!(region.errors, fresh.errors);
-        assert_eq!(region.recovery, fresh.recovery);
+        assert!(region.errors().eq(&fresh.errors));
+        assert_eq!(region.recovery(), &fresh.recovery);
         assert_eq!(
             arbeto::highlight::render_tree(region.root(), &colors),
             arbeto::highlight::render_tree(fresh.root(), &colors)
@@ -362,7 +362,7 @@ fn highlight_and_format_intact_statements_during_an_edit() {
         assert!(formatted.contains("self log: 2."));
         assert!(formatted.contains("\r\n"));
         assert!(formatted.contains("\"π\""));
-        if !region.errors.is_empty() {
+        if region.has_errors() {
             assert!(formatted.contains(&format!("self log: {inner}.")));
         }
     }

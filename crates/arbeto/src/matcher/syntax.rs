@@ -66,17 +66,18 @@ impl<'g> SyntaxTree<'g> {
         self.source.shrink_to_fit();
     }
 
-    pub(crate) fn relocate(&mut self, offset: usize) {
-        self.offset = offset;
-    }
-
     /// Visit the entire region, including trivia and any unparsed bytes.
     #[must_use]
     pub fn root(&self) -> SyntaxNode<'_, 'g, '_> {
+        self.root_at(self.offset)
+    }
+
+    // The document index has already checked the end of this region.
+    pub(crate) fn root_at(&self, offset: usize) -> SyntaxNode<'_, 'g, '_> {
         SyntaxNode {
             entries: &self.entries,
             text: &self.source,
-            offset: self.offset,
+            offset,
         }
     }
 }

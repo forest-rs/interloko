@@ -53,10 +53,12 @@ mod source;
 mod tests;
 mod tree;
 
-pub use document::{AppendChange, AppendSession, Document, DocumentChange, DocumentError, Region};
+pub use document::{
+    AppendChange, AppendSession, Document, DocumentChange, DocumentError, Region, RegionView,
+};
 pub use error::{
     ExpectedFragment, GrammarError, GrammarSourceDiagnostic, GrammarSourceDiagnosticCode,
-    ParseError, RootError,
+    ParseError, ParseErrorRef, RootError,
 };
 pub use expr::{
     GrammarAction, GrammarActionArg, GrammarActionTerm, RuleExpression, TransformOutput,
