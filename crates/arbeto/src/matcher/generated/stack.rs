@@ -16,7 +16,7 @@ struct Call {
 }
 
 struct Retry {
-    depth: usize,
+    depth: NonZeroUsize,
     mark: Mark,
     // Every retry jumps forward, so block zero cannot be a target.
     target: Option<NonZeroUsize>,
@@ -25,7 +25,9 @@ struct Retry {
 #[derive(Default)]
 pub struct Stack {
     calls: Vec<Call>,
-    retries: Vec<Retry>,
+    // None unwinds a nesting scope. Every real checkpoint has an active
+    // call, so the marker fits without widening the stack entries.
+    retries: Vec<Option<Retry>>,
     // No child call can intervene between selecting a label and finish.
     label: Option<&'static str>,
 }
@@ -147,7 +149,7 @@ impl Stack {
         origin: Origin,
         binding: Option<&'static str>,
     ) -> Result<bool, ReduceError<R::Error>> {
-        let before = self.retries.pop().unwrap().mark;
+        let before = self.pop_retry().mark;
         let label = self.label.take();
         if before.pos == s.pos {
             s.rewind(before);
@@ -173,6 +175,7 @@ impl Stack {
         let frame = self.calls.pop().unwrap();
         // Save before the caller can attach a binding or roll back.
         if frame.emit
+            && s.nesting.is_none()
             && let Some(slot) = replay
         {
             if let Some(tree) = s.out.tree() {
@@ -185,39 +188,77 @@ impl Stack {
     }
 
     #[inline]
+    pub fn enter<'s, R: Output<'s>>(
+        &mut self,
+        s: &mut State<'_, 's, R>,
+        width: usize,
+    ) -> Step<R::Error> {
+        if s.nesting.is_some() {
+            s.enter(width)?;
+            self.retries.push(None);
+        }
+        Ok(())
+    }
+
+    #[inline]
+    pub fn close<'s, R: Output<'s>>(&mut self, s: &mut State<'_, 's, R>) {
+        if s.nesting.is_some() {
+            let scope = self.retries.pop().unwrap();
+            debug_assert!(scope.is_none());
+            s.leave();
+        }
+    }
+
+    #[inline]
     pub fn save(&mut self, mark: Mark, target: Option<usize>) {
-        self.retries.push(Retry {
-            depth: self.calls.len(),
+        self.retries.push(Some(Retry {
+            depth: NonZeroUsize::new(self.calls.len()).unwrap(),
             mark,
             target: target.map(|pc| NonZeroUsize::new(pc).unwrap()),
-        });
+        }));
+    }
+
+    #[inline]
+    fn pop_retry(&mut self) -> Retry {
+        self.retries.pop().flatten().expect("active checkpoint")
     }
 
     #[inline]
     pub fn bind<'s, R: Output<'s>>(&mut self, s: &mut State<'_, 's, R>, name: &'static str) {
-        s.bind(self.retries.pop().unwrap().mark, name);
+        s.bind(self.pop_retry().mark, name);
     }
 
     // Keep the mark for successful binding, acceptance or growth. On
     // failure the driver now unwinds past this choice to its caller.
     #[inline]
     pub fn cut(&mut self, captures: usize) {
-        let index = self.retries.len() - 1 - captures;
-        debug_assert_eq!(self.retries[index].depth, self.calls.len());
-        self.retries[index].target = None;
+        // Nesting scopes are transparent to the grammar's cut distance.
+        let choice = self
+            .retries
+            .iter_mut()
+            .rev()
+            .flatten()
+            .nth(captures)
+            .unwrap();
+        debug_assert_eq!(choice.depth.get(), self.calls.len());
+        choice.target = None;
     }
 
     #[inline]
     pub fn accept(&mut self) {
-        self.retries.pop().unwrap();
+        self.pop_retry();
     }
 
     fn retry<'s, R: Output<'s>>(&mut self, s: &mut State<'_, 's, R>) -> Option<usize> {
         // A text exclusion can reject a branch after it selected a label.
         self.label = None;
         while let Some(retry) = self.retries.pop() {
+            let Some(retry) = retry else {
+                s.leave();
+                continue;
+            };
             if let Some(target) = retry.target {
-                self.calls.truncate(retry.depth);
+                self.calls.truncate(retry.depth.get());
                 s.rewind(retry.mark);
                 return Some(target.get());
             }
@@ -230,7 +271,7 @@ impl Stack {
         s: &mut State<'_, 's, R>,
         positive: bool,
     ) -> Step<R::Error> {
-        s.rewind(self.retries.pop().unwrap().mark);
+        s.rewind(self.pop_retry().mark);
         if positive { Ok(()) } else { Err(s.miss()) }
     }
 
@@ -240,7 +281,7 @@ impl Stack {
         operand: usize,
         after: usize,
     ) -> Result<usize, ReduceError<R::Error>> {
-        let retry = self.retries.last_mut().unwrap();
+        let retry = self.retries.last_mut().and_then(Option::as_mut).unwrap();
         if retry.mark.pos == s.pos {
             // Only the first, required iteration of a plus may be empty.
             if retry.target.is_some() {

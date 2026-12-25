@@ -40,6 +40,23 @@ pub mod cons {
 /// }
 /// assert_eq!(numbers, [("12", Span::new(5, 7)), ("-7", Span::new(14, 16))]);
 /// ```
+///
+/// Objects and arrays share one nesting limit. On failure, the next
+/// record and all previously committed output remain available.
+///
+/// ```rust
+/// use arbeto::{ParseLimits, ReduceError};
+/// use arbeto_codegen_example::json;
+///
+/// let limits = ParseLimits::default().with_nesting(1);
+/// let mut rest = "[[1]] [2]";
+/// let result = json::reduce_prefix_with_limits(&mut rest, 20, &mut (), limits);
+/// assert_eq!(result, Err(ReduceError::NestingLimit { offset: 21 }));
+/// assert_eq!(rest, "[[1]] [2]");
+/// json::reduce_prefix_with_limits(&mut rest, 20, &mut (), limits.with_nesting(2))?;
+/// assert_eq!(rest, "[2]");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub mod json {
     include!(concat!(env!("OUT_DIR"), "/json.rs"));
 }
@@ -180,6 +197,7 @@ mod tests {
     }
 
     mod language_tests;
+    mod nesting;
     mod recursive_tests;
 
     mod probe {

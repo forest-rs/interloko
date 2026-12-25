@@ -91,6 +91,11 @@ impl core::error::Error for GenerateError {}
 /// allowance. Instruction counts and mismatch hints can differ from the
 /// interpreter. Errors restore the reducer's original mark.
 ///
+/// Use `parse_with_limits`, `reduce_with_limits` or `reduce_prefix_with_limits`
+/// with `arbeto::ParseLimits` as the last argument to bound both work and
+/// the number of simultaneously open `nest` groups. See the
+/// [guide](self#limit-nested-groups) for cancellation and rollback.
+///
 /// To consume one record at a time, use `reduce_prefix` or
 /// `reduce_prefix_with_limit` with `&mut &'s str` as the first argument.
 /// Success advances the slice past leading trivia and one root match,
@@ -144,12 +149,32 @@ pub fn parser(grammar: &Grammar<'_>, root: &str) -> Result<String, GenerateError
 pub struct Parser {{ tree: ::arbeto::__generated::Tree, {fields} {storage} {trivia_field} }}"
     )
     .unwrap();
-    for (suffix, arg, pass, budget) in [
-        ("", "", "", "None"),
-        ("_with_limit", ", limit: usize", ", limit", "Some(limit)"),
-    ] {
+    let limits = [
+        (
+            "",
+            "",
+            "",
+            "::arbeto::ParseLimits::default()",
+            "the default limits",
+        ),
+        (
+            "_with_limits",
+            ", limits: ::arbeto::ParseLimits",
+            ", limits",
+            "limits",
+            "independent work and nesting limits",
+        ),
+        (
+            "_with_limit",
+            ", limit: usize",
+            ", limit",
+            "::arbeto::ParseLimits::default().with_work(limit)",
+            "an explicit work allowance",
+        ),
+    ];
+    for (suffix, arg, pass, budget, kind) in limits {
         writeln!(output, r#"
-/// Parse a complete source region into a lossless tree.
+/// Parse a complete source region into a lossless tree with {kind}.
 #[allow(dead_code)]
 pub fn parse{suffix}(source: &str, offset: usize{arg})
     -> Result<::arbeto::Parse<'static, '_>, ReduceError<::core::convert::Infallible>>
@@ -159,7 +184,7 @@ pub fn parse{suffix}(source: &str, offset: usize{arg})
 
 #[allow(dead_code)]
 impl Parser {{
-    /// Parse a complete source region, reusing the parser's stack.
+    /// Parse a complete source region with {kind}, reusing the parser's stack.
     pub fn parse{suffix}<'s>(&mut self, mut source: &'s str, offset: usize{arg})
         -> Result<::arbeto::Parse<'static, 's>, ReduceError<::core::convert::Infallible>>
     {{
@@ -180,20 +205,11 @@ impl Parser {{
         let prefix = !suffix.is_empty();
         let input = if prefix { "&mut &'s str" } else { "&'s str" };
         let binding = if prefix { "" } else { "mut " };
-        for (limit, arg, pass, budget, kind) in [
-            ("", "", "", "None", "the default"),
-            (
-                "_with_limit",
-                ", limit: usize",
-                ", limit",
-                "Some(limit)",
-                "an explicit",
-            ),
-        ] {
+        for (limit, arg, pass, budget, kind) in limits {
             let name = alloc::format!("reduce{suffix}{limit}");
             let args = alloc::format!("source: {input}, offset: usize, out: &mut R{arg}");
             writeln!(output, r#"
-/// {description} with {kind} work allowance.
+/// {description} with {kind}.
 #[allow(dead_code)]
 pub fn {name}<'s, R: Reducer<'static, 's>>({args})
     -> Result<usize, ReduceError<R::Error>>
@@ -203,7 +219,7 @@ pub fn {name}<'s, R: Reducer<'static, 's>>({args})
 
 #[allow(dead_code)]
 impl Parser {{
-    /// {description} with {kind} work allowance.
+    /// {description} with {kind}.
     pub fn {name}<'s, R: Reducer<'static, 's>>(&mut self, {binding}{args})
         -> Result<usize, ReduceError<R::Error>>
     {{
@@ -317,7 +333,16 @@ impl Rule<'_, '_> {
             }
         }
         match op {
-            Op::Branch(_) | Op::Cut(_) | Op::Enter(_) | Op::Leave => {}
+            Op::Branch(_) | Op::Cut(_) => {}
+            Op::Enter(width) if self.entry.is_some() => {
+                code.line(format_args!("stack.enter(s, {width})?;"))
+            }
+            Op::Leave if self.entry.is_some() => code.line("stack.close(s);"),
+            Op::Enter(width) => code.open(format_args!("s.nested({width}, |s| {{")),
+            Op::Leave => {
+                code.line("Ok(())");
+                code.close("})?;");
+            }
             Op::Call(_) | Op::Apply(_) => {
                 let id = self.calls[pc].id;
                 let child = &rules[&id];

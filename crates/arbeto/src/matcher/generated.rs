@@ -13,6 +13,41 @@ pub use stack::Stack;
 
 pub use super::syntax::generated::Tree;
 
+/// Per-call limits for generated parsers.
+///
+/// By default, work is bounded by input size and nesting is unlimited.
+/// Pass these limits to `parse_with_limits`, `reduce_with_limits` or
+/// `reduce_prefix_with_limits`. The interpreter recognizes the same groups
+/// as ordinary sequences.
+///
+/// ```rust
+/// use arbeto::ParseLimits;
+/// let limits = ParseLimits::default().with_work(50_000).with_nesting(64);
+/// ```
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ParseLimits {
+    work: Option<usize>,
+    nesting: Option<usize>,
+}
+
+impl ParseLimits {
+    /// Set the work allowance independently of nesting.
+    #[must_use]
+    pub const fn with_work(mut self, work: usize) -> Self {
+        self.work = Some(work);
+        self
+    }
+
+    /// Limit simultaneously open `nest` groups, including speculative matches
+    /// and lookahead. Zero allows only flat input. An excess opener cancels
+    /// the call with [`ReduceError::NestingLimit`] before entering its body.
+    #[must_use]
+    pub const fn with_nesting(mut self, depth: usize) -> Self {
+        self.nesting = Some(depth);
+        self
+    }
+}
+
 pub type Origin = (usize, usize, RuleShape);
 
 // The generated grammar is shared by the two destinations. Ordinary
@@ -93,6 +128,7 @@ pub struct State<'a, 's, R> {
     out: &'a mut R,
     reductions: Option<&'a mut Reductions>,
     trivia: Option<&'a mut Stack>,
+    nesting: Option<usize>,
     remaining: usize,
     farthest: usize,
     pos: usize,
@@ -111,7 +147,7 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
         offset: usize,
         out: &mut R,
         scratch: (Option<&mut Reductions>, Option<&mut Stack>),
-        limit: Option<usize>,
+        limits: ParseLimits,
         skip: impl Fn(&mut State<'_, 's, R>) -> Step<R::Error>,
         root: impl FnOnce(&mut State<'_, 's, R>) -> Step<R::Error>,
     ) -> Result<usize, ReduceError<R::Error>> {
@@ -121,16 +157,24 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
             .ok_or(ReduceError::OffsetOverflow)?;
         let initial = out.mark();
         let (mut reductions, trivia) = scratch;
+        // A saved match may have succeeded at a shallower depth. Rerun it
+        // to check its openers, without recording a journal we cannot use.
+        if limits.nesting.is_some() {
+            reductions = None;
+        }
         if let Some(storage) = &mut reductions {
             storage.reset(initial);
         }
-        let budget = limit.unwrap_or_else(|| reduction_budget(source.len()));
+        let budget = limits
+            .work
+            .unwrap_or_else(|| reduction_budget(source.len()));
         let mut s = State {
             source,
             offset,
             out,
             reductions,
             trivia,
+            nesting: limits.nesting,
             remaining: budget,
             farthest: 0,
             pos: 0,
@@ -160,6 +204,37 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
         if result.is_err() && s.out.mark() != initial {
             s.out.rollback(initial);
         }
+        result
+    }
+
+    // The literal has already matched. Its UTF-8 width locates the
+    // opener independently of any preceding trivia.
+    #[inline]
+    fn enter(&mut self, width: usize) -> Step<R::Error> {
+        if let Some(left) = &mut self.nesting {
+            *left = left.checked_sub(1).ok_or(ReduceError::NestingLimit {
+                offset: self.offset + self.pos - width,
+            })?;
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn leave(&mut self) {
+        if let Some(left) = &mut self.nesting {
+            *left += 1;
+        }
+    }
+
+    #[inline]
+    pub fn nested(
+        &mut self,
+        width: usize,
+        body: impl FnOnce(&mut Self) -> Step<R::Error>,
+    ) -> Step<R::Error> {
+        self.enter(width)?;
+        let result = body(self);
+        self.leave();
         result
     }
 
@@ -324,6 +399,9 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
 
     #[inline]
     pub fn replay(&mut self, slot: usize) -> Result<bool, ReduceError<R::Error>> {
+        if self.nesting.is_some() {
+            return Ok(false);
+        }
         if let Some(tree) = self.out.tree()
             && let Some((end, n)) = tree.replay(slot, self.pos)
         {
@@ -512,7 +590,7 @@ mod tests {
                     start,
                     &mut (),
                     (None, None),
-                    None,
+                    Default::default(),
                     |_| Ok(()),
                     |s| s.class::<MASK, NEGATED>(&[], true, true, "", false),
                 );
