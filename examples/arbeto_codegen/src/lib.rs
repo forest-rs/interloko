@@ -1,7 +1,26 @@
-//! Parse or reduce fixed input formats without compiling a grammar at runtime.
+//! Parse, reduce and edit fixed input formats with generated parsers.
 #![no_std]
 
 pub mod stl;
+
+/// A generated Turtle statement parser and an editor document.
+///
+/// ```rust
+/// use arbeto::Span;
+/// use arbeto_codegen_example::turtle::Language;
+///
+/// let language = Language::new()?;
+/// let mut doc = language.document();
+/// doc.update(0, "<s><p>1.\n<t><q>?.", &[Span::new(0, 8), Span::new(9, 17)])?;
+/// assert!(doc.region(1).unwrap().has_errors());
+/// let change = doc.replace_region(doc.revision(), 1, "<t><q>2.")?;
+/// assert_eq!(change.reused_bytes, 8);
+/// assert!(!doc.region(1).unwrap().has_errors());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub mod turtle {
+    include!(concat!(env!("OUT_DIR"), "/turtle.rs"));
+}
 
 /// A small list grammar with empty and nonempty alternatives.
 pub mod list {
@@ -210,6 +229,7 @@ mod tests {
         }
     }
 
+    mod document;
     mod language_tests;
     mod nesting;
     mod recursive_tests;

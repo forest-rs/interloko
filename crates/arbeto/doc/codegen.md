@@ -83,7 +83,9 @@ the parser generator cannot emit. For an occasional lookup, use
   [`Parser::parse`](crate::Parser::parse). Keep the original grammar
   composition to resolve actions or compile selectors. A generated parser
   returns a [`ReduceError`](crate::ReduceError) on failure. Use the
-  interpreter for recovery, detailed diagnostics and incremental edits.
+  interpreter for recovery and detailed diagnostics.
+- For independent records that change over time, generate a
+  [document](document()) and keep its syntax between edits.
 - Use `vector::reduce(source, offset, &mut ())` to check a complete input.
   Supply a [`Reducer`](crate::Reducer) to build values instead.
 - Use `vector::reduce_prefix(&mut rest, offset, &mut out)` to consume
@@ -101,6 +103,46 @@ the parser generator cannot emit. For an occasional lookup, use
   `reduce_prefix_with_limit`. Successful reductions return the work spent.
   [`ReduceError`](crate::ReduceError) distinguishes a mismatch from a work
   limit or cancellation.
+
+## Edit independent records
+
+Use [`document()`] in `build.rs` when the host knows where each record
+begins and ends. It emits the parser above and embeds the grammar sources.
+For example, generate `vector.rs` with the following call.
+
+```rust
+let source = "
+    rule vector = number number number
+    rule number token = [0-9]+
+";
+let module = arbeto::codegen::document(source, &[], "vector")?;
+# assert!(module.contains("pub struct Language"));
+# Ok::<(), arbeto::codegen::GenerateError>(())
+```
+
+Include the module as above. Create one `Language` per dialect. Use
+`language.grammar()` for highlighting and formatting selectors. Each
+document has its own parser scratch space and revision.
+
+```rust,ignore
+use arbeto::Span;
+
+let language = vector::Language::new()?;
+let mut doc = language.document();
+let input = "1 2 3\n4 ? 6";
+doc.update(0, input, &[Span::new(0, 5), Span::new(6, 11)])?;
+assert!(doc.region(1).unwrap().has_errors());
+let change = doc.replace_region(doc.revision(), 1, "4 5 6")?;
+assert_eq!(change.parsed, 1..2);
+assert_eq!(change.reused_bytes, 5);
+```
+
+The generated parser handles each changed record. On a mismatch the
+runtime parser inspects that record to explain the error. Use
+`language.document_with_limits(limits)` to bound generated recognition
+per record. Exceeding a limit rejects the whole update. The limit does
+not cover the runtime diagnostic pass. For recovery inside a record or reuse of
+its subtrees, see [`Document`](crate::Document).
 
 ## Limit nested groups
 
