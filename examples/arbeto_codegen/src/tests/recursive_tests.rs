@@ -25,6 +25,35 @@ fn recursive_forwarding_keeps_distinct_arguments_and_one_declaration() {
     }
 }
 
+mod prefixes {
+    include!(concat!(env!("OUT_DIR"), "/prefixes.rs"));
+}
+
+#[test]
+fn optional_prefixes_preserve_retries_trivia_and_recursive_calls() {
+    let grammar = crate::languages::prefixes();
+    for (source, accepted) in [
+        ("()", true),
+        ("((rel))", true),
+        ("(custom REL.target)", true),
+        ("custom @a@bREL", true),
+        (":x .name", true),
+        ("(rel.)", false),
+        ("custom", false),
+        ("@a", false),
+    ] {
+        let expected = grammar.parser().parse("root", source, 7);
+        assert_eq!(expected.is_ok(), accepted, "{source}");
+        let actual = prefixes::parse(source, 7);
+        assert_eq!(
+            actual.as_ref().ok().map(|t| t.root()),
+            expected.as_ref().ok().map(|t| t.root()),
+            "{source}"
+        );
+        compare(&grammar, "root", source, prefixes::reduce);
+    }
+}
+
 mod shapes {
     include!(concat!(env!("OUT_DIR"), "/shapes.rs"));
 }

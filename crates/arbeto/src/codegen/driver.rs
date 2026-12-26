@@ -233,14 +233,11 @@ fn emit_body(
             | Op::Try(Guard::Retry(retry) | Guard::Optional(retry) | Guard::Negative(retry))
             | Op::Run(Guard::Optional(retry)) => {
                 code.line("s.charge(1)?;");
-                // A failed leading call takes the retry edge directly.
+                // An impossible first byte takes the retry edge directly.
                 // This includes the first probe of a star or optional.
-                if let Some(site) = rule.calls.get(&pc)
-                    && site.first != crate::grammar::First::ANY
-                {
+                if let Some(mask) = rule.guard(pc) {
                     code.line(format_args!(
-                        "if !s.allows({}) {{ pc = {}; continue; }}",
-                        site.first.0,
+                        "if !s.allows({mask}) {{ pc = {}; continue; }}",
                         addr(retry)
                     ));
                 }

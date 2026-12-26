@@ -399,6 +399,25 @@ impl Rule<'_, '_> {
         )
     }
 
+    // Test before allocating a retry point. Call masks already include
+    // possible trivia. A literal can only inspect the current byte when
+    // there is no implicit skip before it.
+    fn guard(&self, pc: usize) -> Option<u128> {
+        if let Some(site) = self.calls.get(&pc) {
+            return (site.first != crate::grammar::First::ANY).then_some(site.first.0);
+        }
+        let (program, op) = self.instruction(pc);
+        if !self.skip
+            && let Op::Match(index) = op
+            && let (Terminal::Literal(lit), _) = program.terminal(index)
+            && let Some(&b) = lit.as_bytes().first()
+            && b.is_ascii()
+        {
+            return Some(1u128 << b);
+        }
+        None
+    }
+
     fn visible(&self) -> &'static str {
         if self.target.rule.shape == RuleShape::Token {
             "false"
@@ -549,6 +568,7 @@ fn rule_{id}<'s, R: Output<'s>>(s: &mut State<'_, 's, R>, emit: bool) -> Step<R:
                 _ => None,
             })
             .collect();
+        let mut guarded_ends = Vec::new();
         let mut choices = Vec::new();
         let mut pc = def.body.start;
         while pc < def.body.end {
@@ -557,6 +577,14 @@ fn rule_{id}<'s, R: Output<'s>>(s: &mut State<'_, 's, R>, emit: bool) -> Step<R:
                 continue;
             }
             pc += 1;
+            // Both ? and * can skip the whole operand on the first miss.
+            // A class run already handled by operand needs no extra guard.
+            if let Op::Try(Guard::Optional(end)) | Op::Run(Guard::Optional(end)) = op
+                && let Some(mask) = self.guard(pc)
+            {
+                code.open(format_args!("if s.allows({mask}) {{"));
+                guarded_ends.push(end);
+            }
             match op {
                 Op::Choice => {
                     choices.push((pc, false));
@@ -571,11 +599,8 @@ fn rule_{id}<'s, R: Output<'s>>(s: &mut State<'_, 's, R>, emit: bool) -> Step<R:
                     } else {
                         "s.alternative(|s, _cut| {"
                     };
-                    if matches!(op, Op::TryCall { .. })
-                        && let first = self.calls[&pc].first
-                        && first != crate::grammar::First::ANY
-                    {
-                        code.open(format_args!("if s.allows({}) && {attempt}", first.0));
+                    if let Some(mask) = self.guard(pc) {
+                        code.open(format_args!("if s.allows({mask}) && {attempt}"));
                     } else {
                         code.open(format_args!("if {attempt}"));
                     }
@@ -620,6 +645,10 @@ fn rule_{id}<'s, R: Output<'s>>(s: &mut State<'_, 's, R>, emit: bool) -> Step<R:
                     code.close("}");
                 }
                 _ => unreachable!("unsupported operations rejected by linking"),
+            }
+            if guarded_ends.last() == Some(&pc) {
+                guarded_ends.pop();
+                code.close("}");
             }
         }
         if !target.rule.excluded_text.is_empty() {
