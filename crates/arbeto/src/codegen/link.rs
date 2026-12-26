@@ -68,6 +68,7 @@ pub(super) struct Rule<'a, 'g> {
     args: Vec<Argument<'a, 'g>>,
     pub target: ResolvedRule<'a, 'g>,
     pub skip: bool,
+    pub reduce: bool,
     pub growth: Option<Growth<'g>>,
     // At entry only a branch needs a placeholder. Tokens can wait until
     // success, and unconditional inline rules only emit their children.
@@ -360,6 +361,7 @@ pub(super) fn link<'a, 'g>(
                 target,
                 growth,
                 skip,
+                reduce: true,
                 opening,
                 check_cycle: true,
                 replay: None,

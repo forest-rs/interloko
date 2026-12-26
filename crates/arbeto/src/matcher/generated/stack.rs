@@ -105,7 +105,7 @@ impl Stack {
     }
 
     #[inline]
-    pub fn finish<'s, R: Output<'s>, const SPLICE: bool, const TRIVIA: bool>(
+    pub fn finish<'s, R: Output<'s>, const SPLICE: bool, const TRIVIA: bool, const REDUCE: bool>(
         &mut self,
         s: &mut State<'_, 's, R>,
         name: &'static str,
@@ -114,15 +114,16 @@ impl Stack {
     ) -> Result<usize, ReduceError<R::Error>> {
         let frame = self.calls.last().unwrap();
         let label = self.label.take();
+        let keep = if R::SYNTAX { !SPLICE } else { REDUCE };
         if TRIVIA && frame.resume == Self::DONE {
             s.finish(frame.start, name, origin, label, true)?;
-        } else if frame.emit && !(SPLICE && R::SYNTAX) {
+        } else if frame.emit && keep {
             s.finish(frame.start, name, origin, label, false)?;
         }
         Ok(self.leave(s, replay))
     }
 
-    pub fn seed<'s, R: Output<'s>>(
+    pub fn seed<'s, R: Output<'s>, const REDUCE: bool>(
         &mut self,
         s: &mut State<'_, 's, R>,
         name: &'static str,
@@ -132,7 +133,7 @@ impl Stack {
         let frame = self.calls.last_mut().unwrap();
         frame.seed = index;
         let label = self.label.take();
-        if frame.emit {
+        if frame.emit && (R::SYNTAX || REDUCE) {
             s.finish(frame.start, name, origin, label, false)?;
         }
         Ok(())
@@ -142,7 +143,7 @@ impl Stack {
         index < self.calls.last().unwrap().seed
     }
 
-    pub fn extend<'s, R: Output<'s>>(
+    pub fn extend<'s, R: Output<'s>, const REDUCE: bool>(
         &mut self,
         s: &mut State<'_, 's, R>,
         name: &'static str,
@@ -156,7 +157,7 @@ impl Stack {
             return Ok(false);
         }
         let frame = self.calls.last().unwrap();
-        if frame.emit {
+        if frame.emit && (R::SYNTAX || REDUCE) {
             if origin.2 != crate::RuleShape::Token
                 && let Some(tree) = s.out.tree()
             {

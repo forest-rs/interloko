@@ -506,3 +506,85 @@ fn scoped_trees_lend_source_text_and_run_only_on_success() {
     assert_eq!(first, "14");
     assert_eq!(retained.root().text(), source);
 }
+
+mod numbers {
+    include!(concat!(env!("OUT_DIR"), "/numbers.rs"));
+}
+
+mod words {
+    include!(concat!(env!("OUT_DIR"), "/words.rs"));
+}
+
+#[test]
+fn selected_reductions_keep_growth_marks_and_all_syntax() {
+    let mut parser = numbers::Parser::default();
+    let mut trace = Trace::default();
+    let text = "1 + 2 * 3";
+    parser.reduce(text, 20, &mut trace).unwrap();
+    let items: Vec<_> = trace
+        .0
+        .iter()
+        .map(|(m, from)| (m.rule, m.text, *from))
+        .collect();
+    // The first choice in expr tries an equality and rolls back. Term
+    // grows from a seed while sum grows silently around its children.
+    assert_eq!(
+        items,
+        [
+            ("number", "1", 0),
+            ("term", "1", 0),
+            ("number", "2", 2),
+            ("term", "2", 2),
+            ("number", "3", 4),
+            ("term", "2 * 3", 2),
+        ]
+    );
+    assert_eq!(trace.0[4].0.span, Span::new(28, 29));
+    let saved = trace.0.clone();
+    assert!(parser.reduce("3 +", 32, &mut trace).is_err());
+    assert_eq!(trace.0, saved);
+    for input in [text, "3 - 4 - 5", "(1 + 2) * (3 - 4) = 6"] {
+        let tree = parser.parse(input, 20).unwrap();
+        let expected = arithmetic::parse(input, 20).unwrap();
+        assert_eq!(tree.root(), expected.root());
+    }
+}
+
+#[test]
+fn selected_prefix_keeps_inline_parents_and_respects_opaque_tokens() {
+    let mut rest = "((42)) next";
+    let mut trace = Trace::default();
+    words::reduce_prefix(&mut rest, 7, &mut trace).unwrap();
+    assert_eq!(rest, " next");
+    // The selected digit is inside a token. Its lexeme is never exposed.
+    let names: Vec<_> = trace.0.iter().map(|(m, _)| m.rule).collect();
+    assert_eq!(names, ["digits", "item", "item", "item"]);
+    assert_eq!(trace.0[0].0.span, Span::new(9, 11));
+    let saved = trace.0.clone();
+    assert!(matches!(
+        words::reduce("stop", 20, &mut trace),
+        Err(ReduceError::Output { .. })
+    ));
+    assert_eq!(trace.0, saved);
+    assert!(words::reduce("(blocked)", 0, &mut trace).is_err());
+    assert_eq!(trace.0, saved);
+    let tree = words::parse("(!)", 7).unwrap();
+    assert_eq!(tree.root(), shapes::parse("(!)", 7).unwrap().root());
+}
+
+#[test]
+fn replay_of_an_unselected_prefix_keeps_its_selected_descendants() {
+    let text = format!("{}1+2*3{}", "(".repeat(30), ")".repeat(30));
+    let mut expected = Vec::new();
+    let mut actual = Vec::new();
+    arithmetic::reduce(
+        &text,
+        23,
+        &mut arbeto::CollectInto::new(&mut expected, |m| {
+            matches!(m.rule, "number" | "term").then_some(m)
+        }),
+    )
+    .unwrap();
+    numbers::reduce(&text, 23, &mut arbeto::CollectInto::new(&mut actual, Some)).unwrap();
+    assert_eq!(actual, expected);
+}
