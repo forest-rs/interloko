@@ -12,6 +12,27 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 
 ## [Unreleased]
 
+### Added
+
+- Generate a `Language` with `codegen::document` to edit independent
+  records. The generated parser handles successful matches. The same
+  grammar supplies diagnostics, highlighting and formatting.
+- Inspect a generated tree with `Parser::parse_scoped` and reuse its
+  storage on the next call.
+- Mark nested groups with `nest` and set work and nesting limits per
+  generated parse or reduction. A nesting error points to the opening
+  delimiter that exceeded the limit.
+- Apply byte edits to a `LineIndex` with `replace` and keep converting
+  positions in UTF-8, UTF-16 or UTF-32.
+
+### Changed
+
+- `Document::region` and the `regions` iterator return views with current
+  file coordinates. Changing one record's length updates the position
+  index without visiting later records or their diagnostics.
+- `LineIndex` stores character widths and line breaks independently of
+  the source text.
+
 ## [0.1.0][] (2026-12-24)
 
 Arbeto is a parser for composable grammars. It requires Rust 1.91 or
