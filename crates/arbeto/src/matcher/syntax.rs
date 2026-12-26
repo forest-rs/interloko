@@ -648,11 +648,14 @@ impl<'g, 's> events::Sink<'g, 's> for Builder<'g> {
 
 impl<'g> Builder<'g> {
     fn new(context: &mut ParseContext<'_, '_, 'g, '_>, root: Option<super::NodeId>) -> Self {
-        // Recorded matches include speculative nodes and omit default trivia.
-        // Bound the estimate by the winning prefix so a failed parse or a large
-        // unparsed suffix cannot reserve a second copy of the match arena.
+        // A short record can have both a named node and a leaf per byte.
+        // Allow for that density, but cap the extra reservation at 1 KiB.
+        // Recorded matches include speculative nodes, so only the winning
+        // prefix counts toward the byte limit. The region adds one entry.
         let capacity = root.map_or(2, |id| {
-            1 + context.arena.nodes.len().min(context.node_end(id))
+            let bytes = context.node_end(id);
+            let limit = bytes + bytes.min(1024 / size_of::<Entry>());
+            1 + context.arena.nodes.len().min(limit)
         });
         let mut entries = context
             .edit
@@ -744,6 +747,24 @@ impl<'g> Builder<'g> {
 mod tests {
     use super::*;
     use crate::Grammar;
+
+    #[test]
+    fn dense_records_fit_without_reserving_for_a_speculative_suffix() {
+        let grammar = Grammar::compile(
+            "rule root raw = item+ `!` | [x]
+             rule item raw = [x]",
+        )
+        .unwrap();
+        let mut parser = grammar.parser();
+        let dense = parser.parse("root", "xxxxxxxxxxxx!", 0).unwrap();
+        assert_eq!(dense.entries.len(), 27);
+        assert_eq!(dense.entries.capacity(), dense.entries.len());
+
+        let input = "x".repeat(4096);
+        let short = parser.inspect("root", &input, 0);
+        assert_eq!(short.matched().unwrap().text(), "x");
+        assert!(short.entries.capacity() < 10);
+    }
 
     #[test]
     fn indexed_matches_and_events_agree_on_inherited_terminals() {
