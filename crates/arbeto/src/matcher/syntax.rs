@@ -76,6 +76,17 @@ pub(crate) struct LocalSyntax<'g> {
 }
 
 impl<'g> LocalSyntax<'g> {
+    // Each region keeps its own buffers. Never transfer excess capacity
+    // from a large record to the next one the parser happens to see.
+    pub(crate) fn overwrite(&mut self, parse: &Parse<'g, '_>) {
+        self.source.clear();
+        self.source.reserve_exact(parse.source.len());
+        self.source.push_str(parse.source);
+        self.entries.clear();
+        self.entries.reserve_exact(parse.entries.len());
+        self.entries.extend_from_slice(&parse.entries);
+    }
+
     pub(crate) fn compact(&mut self) {
         self.entries.shrink_to_fit();
         self.source.shrink_to_fit();

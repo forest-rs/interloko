@@ -98,12 +98,7 @@ impl<'g> Scratch<'g> {
         crate::ParseMetrics,
         crate::RecoveryReport<'g>,
     ) {
-        tree.source.clear();
-        tree.source.reserve_exact(parse.source.len());
-        tree.source.push_str(parse.source);
-        tree.entries.clear();
-        tree.entries.reserve_exact(parse.entries.len());
-        tree.entries.extend_from_slice(&parse.entries);
+        tree.overwrite(&parse);
         self.entries = parse.entries;
         self.entries.clear();
         index.anchors.clear();

@@ -455,7 +455,8 @@ impl<'a, 'g> Document<'a, 'g> {
     /// [`Self::update`] with the new region map. A length change shifts later
     /// spans and diagnostics by updating a logarithmic number of index
     /// entries. No later records or diagnostics are visited.
-    /// A same-length edit touches only the named region. Identical text
+    /// Generated parsers also look up the region start for absolute errors.
+    /// A same-length edit leaves the position index unchanged. Identical text
     /// advances the revision without parsing.
     pub fn replace_region(
         &mut self,
@@ -475,22 +476,14 @@ impl<'a, 'g> Document<'a, 'g> {
         }
         let len = old.text().len();
         #[cfg(feature = "generated")]
-        let generated = if self.generated.is_some() {
-            Some(self.generate(text, self.positions.end(index) - len)?)
-        } else {
-            None
-        };
-        if len != text.len() {
-            self.positions
-                .resize(index, len, text.len())
-                .ok_or(DocumentError::OffsetOverflow)?;
+        if self.generated.is_some() {
+            return self.replace_generated(revision, index, len, text);
         }
-        #[cfg(feature = "generated")]
-        if let Some(region) = generated {
-            let change = self.begin_change(revision, index..index + 1, 1);
-            self.regions[index] = region;
-            return Ok(self.finish_change(change));
-        }
+        let resize = self
+            .positions
+            .prepare_resize(index, len, text.len())
+            .ok_or(DocumentError::OffsetOverflow)?;
+        resize();
         Ok(self.replace_window(revision, index..index + 1, core::iter::once(text)))
     }
 
