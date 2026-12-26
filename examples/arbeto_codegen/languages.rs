@@ -15,6 +15,21 @@ pub fn smalltalk() -> Grammar<'static> {
     Grammar::compile(include_str!("../arbeto_languages/smalltalk.arbeto")).unwrap()
 }
 
+pub fn prefixes() -> Grammar<'static> {
+    Grammar::compile(
+        "
+        rule root raw = `(` root? `)` | field | `:` spaced
+        rule field raw = prefix? tag* i`rel` (`.` name)?
+        rule prefix raw = `custom` [ ]+
+        rule tag raw = `@` name
+        rule name raw = [a-z]+
+        rule spaced = `x` (`.` name)?
+        rule trivia raw = [ ]+
+        ",
+    )
+    .unwrap()
+}
+
 pub fn shapes() -> Grammar<'static> {
     let mut source = parse_grammar_source(
         "
