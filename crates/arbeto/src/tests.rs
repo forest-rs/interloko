@@ -5269,6 +5269,28 @@ fn first_sets_respect_super_dynamic_dispatch_and_local_bindings() {
 }
 
 #[test]
+fn first_sets_look_through_nullable_prefixes_without_rejecting_empty_matches() {
+    let rules = test_rules(
+        "rule root raw = declaration | [x] | padding
+         rule declaration raw = ![q] (modifier | [!]?) padding i`rel`
+         rule modifier raw = `custom`
+         rule padding raw = [ ]*",
+    );
+    let g = Grammar::unchecked(rules);
+    // Neither a modifier nor the required keyword can start with x.
+    let parsed = g.parser().inspect("root", "x", 0);
+    assert!(parsed.errors.is_empty());
+    assert_eq!(parsed.metrics.rule_attempts, 1);
+
+    for text in ["", " ", "x", "rel", "REL", "!rel", " rel", "custom rel"] {
+        assert!(g.parser().parse("root", text, 12).is_ok(), "{text:?}");
+    }
+    for text in [" !rel", "q", "λ"] {
+        assert!(g.parser().parse("root", text, 12).is_err(), "{text:?}");
+    }
+}
+
+#[test]
 fn first_sets_allow_nullable_unicode_and_trivia_switches() {
     let rules = test_rules(
         "rule root raw = word tail?
