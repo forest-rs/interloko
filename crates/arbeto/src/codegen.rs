@@ -214,7 +214,7 @@ impl Parser {{
         Ok(self.tree.scoped(source, offset, inspect))
     }}
 }}"#).unwrap();
-    for (suffix, arg, pass, budget, kind) in limits {
+    for (suffix, arg, _, budget, kind) in limits {
         writeln!(
             output,
             r#"
@@ -223,7 +223,9 @@ impl Parser {{
 pub fn parse{suffix}(source: &str, offset: usize{arg})
     -> Result<::arbeto::Parse<'static, '_>, ReduceError<::core::convert::Infallible>>
 {{
-    Parser::default().parse{suffix}(source, offset{pass})
+    let mut parser = Parser::default();
+    parser.match_tree(source, offset, {budget})?;
+    Ok(parser.tree.into_parse(source, offset))
 }}
 
 #[allow(dead_code, reason = "consumers choose which parser entry points to use")]

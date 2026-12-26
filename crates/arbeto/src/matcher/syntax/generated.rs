@@ -262,6 +262,17 @@ impl Tree {
         self.complete(source, offset, false)
     }
 
+    /// Finish a one-shot parse. The parser is about to be dropped, so a
+    /// contiguous index can move into the result without cloning its entries.
+    pub fn into_parse<'s>(mut self, source: &'s str, offset: usize) -> Parse<'static, 's> {
+        if self.needs_compaction {
+            return self.finish(source, offset);
+        }
+        let mut parsed = self.complete(source, offset, true);
+        parsed.entries.shrink_to_fit();
+        parsed
+    }
+
     /// Lend the winning entries for one inspection. A panic simply drops
     /// the loaned vector. The next start resets all speculative state.
     pub fn scoped<'s, T>(
