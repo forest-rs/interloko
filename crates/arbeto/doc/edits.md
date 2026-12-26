@@ -7,6 +7,10 @@ window. Include delimiters that the grammar inspects, such as the
 line containing `.` after a LambdaMOO verb. An incomplete record needs a
 new boundary from the host before it can be parsed safely in isolation.
 
+For a fixed grammar, `codegen::document` generates a `Language` whose
+`document()` returns this same type. The generated parser handles changed
+records and the runtime grammar supplies diagnostics on mismatches.
+
 When a single region contains many statements, [`Document::with_subtrees`](crate::Document::with_subtrees)
 can reuse statements inside the region too. Pick a rule that normally
 produces a single subtree. The parser checks the input it examined,

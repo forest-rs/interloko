@@ -3,6 +3,8 @@
 
 mod bindings;
 pub use bindings::bindings;
+mod document;
+pub use document::document;
 mod driver;
 mod link;
 
@@ -24,6 +26,8 @@ use crate::{DeclarationId, Grammar, RuleShape, TriviaMode, TriviaPolicy};
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GenerateError {
+    /// The embedded document grammar could not be compiled.
+    Grammar(String),
     /// No entry rule has this name.
     UnknownRoot(String),
     /// A reachable rule needs an operation the generator cannot emit.
@@ -38,6 +42,7 @@ pub enum GenerateError {
 impl fmt::Display for GenerateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Grammar(message) => f.write_str(message),
             Self::UnknownRoot(root) => write!(f, "unknown root rule {root:?}"),
             Self::Unsupported { rule, construct } => {
                 write!(f, "cannot generate rule {rule:?} with {construct}")

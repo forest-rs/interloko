@@ -1,0 +1,85 @@
+use crate::{json, turtle};
+use arbeto::{DocumentError, ParseLimits, ReduceError, Span};
+
+#[test]
+fn work_stops_at_the_absolute_offset_before_opening_a_document() {
+    let language = json::Language::new().unwrap();
+    let mut doc = language.document_with_limits(ParseLimits::default().with_work(0));
+    let spans = [Span::new(1, 2)];
+    assert_eq!(
+        doc.update(0, " 1", &spans),
+        Err(DocumentError::Generated(ReduceError::WorkLimit {
+            offset: 1
+        }))
+    );
+    assert_eq!(doc.revision(), 0);
+    assert_eq!(doc.regions().len(), 0);
+    assert_eq!(
+        doc.update(1, " 1", &spans),
+        Err(DocumentError::StaleRevision {
+            supplied: 1,
+            current: 0
+        })
+    );
+}
+
+#[test]
+fn a_late_limit_failure_cannot_commit_an_earlier_region_or_move_its_neighbors() {
+    let language = json::Language::new().unwrap();
+    let limits = ParseLimits::default().with_nesting(1);
+    let mut doc = language.document_with_limits(limits);
+    doc.update(0, "1 ?", &[Span::new(0, 1), Span::new(2, 3)])
+        .unwrap();
+    let before = doc.region(1).unwrap().errors().next().unwrap().span;
+    let rejected = doc.update(1, "null π [[]]", &[Span::new(0, 4), Span::new(8, 12)]);
+    assert_eq!(
+        rejected,
+        Err(DocumentError::Generated(ReduceError::NestingLimit {
+            offset: 9
+        }))
+    );
+    assert_eq!(doc.region(0).unwrap().root().text(), "1");
+    assert_eq!(doc.region(1).unwrap().errors().next().unwrap().span, before);
+    assert_eq!(
+        doc.replace_region(1, 1, " [[]]"),
+        Err(DocumentError::Generated(ReduceError::NestingLimit {
+            offset: 4
+        }))
+    );
+    assert_eq!(doc.revision(), 1);
+    doc.replace_region(1, 0, "true").unwrap();
+    assert_eq!(doc.region(1).unwrap().root().span(), Span::new(5, 6));
+    doc.compact();
+    assert_eq!(
+        doc.replace_region(2, 1, "[[]]"),
+        Err(DocumentError::Generated(ReduceError::NestingLimit {
+            offset: 6
+        }))
+    );
+    doc.replace_region(2, 1, "[4]").unwrap();
+    assert!(!doc.region(1).unwrap().has_errors());
+}
+
+#[test]
+fn generated_records_match_fresh_inspection_through_damage_repair_and_reframing() {
+    let language = turtle::Language::new().unwrap();
+    let mut fresh = language.grammar().parser();
+    let mut doc = language.document();
+    let input = "<s><p>1.\r\n<t><q>2.";
+    let spans = [Span::new(0, 8), Span::new(10, 18)];
+    doc.update(0, input, &spans).unwrap();
+    for (i, text) in [(1, "<t><q>?."), (0, "<tree><p>\"🍂\"."), (1, "<t><q>3.")] {
+        let change = doc.replace_region(doc.revision(), i, text).unwrap();
+        assert_eq!(change.parsed, i..i + 1);
+        for region in doc.regions() {
+            let root = region.root();
+            let parsed = fresh.inspect("triple-statement", root.text(), root.span().start);
+            assert_eq!(root, parsed.root());
+            assert!(region.errors().eq(&parsed.errors));
+            assert_eq!(region.recovery(), &parsed.recovery);
+        }
+    }
+    doc.update(doc.revision(), input, &spans).unwrap();
+    let unchanged = doc.update(doc.revision(), input, &spans).unwrap();
+    assert_eq!(unchanged.parsed_bytes, 0);
+}

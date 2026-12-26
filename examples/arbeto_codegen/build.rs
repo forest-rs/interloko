@@ -7,6 +7,14 @@ mod messages;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::write(
+        out.join("turtle.rs"),
+        codegen::document(
+            include_str!("../arbeto_languages/turtle.arbeto"),
+            &[include_str!("../arbeto_languages/sparql.arbeto")],
+            "triple-statement",
+        )?,
+    )?;
     let grammar = Grammar::compile(include_str!("facet.arbeto"))?;
     fs::write(out.join("facet.rs"), codegen::parser(&grammar, "facet")?)?;
     fs::write(
@@ -34,8 +42,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out.join("dotted.rs"),
         codegen::bindings(&lists, "dotted-tail", None)?,
     )?;
-    let json = Grammar::compile(include_str!("json.arbeto"))?;
-    fs::write(out.join("json.rs"), codegen::parser(&json, "document")?)?;
+
+    fs::write(
+        out.join("json.rs"),
+        codegen::document(include_str!("json.arbeto"), &[], "document")?,
+    )?;
     for (name, grammar, root) in [
         ("interloko", languages::interloko(), "source-file"),
         ("shapes", languages::shapes(), "root"),

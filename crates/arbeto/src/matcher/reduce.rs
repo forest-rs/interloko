@@ -155,7 +155,7 @@ impl<'g, 's, T, F: Fn(Reduction<'g, 's>) -> Option<T>> Reducer<'g, 's> for Colle
 }
 
 /// Failure of [`Parser::reduce`](crate::Parser::reduce). Every offset is absolute.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ReduceError<E> {
     /// The rule failed or left trailing input. The byte position is a

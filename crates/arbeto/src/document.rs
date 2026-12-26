@@ -1,6 +1,8 @@
 //! Incremental parsing of framed regions and growing inputs.
 
 mod append;
+#[cfg(feature = "generated")]
+pub(crate) mod generated;
 mod positions;
 pub use append::{AppendChange, AppendSession};
 use positions::Positions;
@@ -51,6 +53,8 @@ pub struct Document<'a, 'g> {
     parser: Parser<'a, 'g>,
     rule: &'g str,
     mode: Mode,
+    #[cfg(feature = "generated")]
+    generated: Option<alloc::boxed::Box<dyn generated::RegionParser>>,
     scratch: SubtreeWork<'g>,
     revision: u64,
     // Keep whole-region reuse accounting independent of unchanged input.
@@ -207,6 +211,10 @@ pub enum DocumentError {
     OffsetOverflow,
     /// The revision counter cannot advance. Start a new document.
     RevisionExhausted,
+    /// A generated parser stopped before the update could commit.
+    /// Ordinary mismatches instead produce region diagnostics.
+    #[cfg(feature = "generated")]
+    Generated(crate::ReduceError<core::convert::Infallible>),
 }
 
 impl fmt::Display for DocumentError {
@@ -220,12 +228,22 @@ impl fmt::Display for DocumentError {
             }
             Self::UnknownRegion { index } => write!(f, "unknown region {index}"),
             Self::OffsetOverflow => f.write_str("document offset overflow"),
+            #[cfg(feature = "generated")]
+            Self::Generated(error) => error.fmt(f),
             Self::RevisionExhausted => f.write_str("document revision exhausted"),
         }
     }
 }
 
-impl core::error::Error for DocumentError {}
+impl core::error::Error for DocumentError {
+    #[cfg(feature = "generated")]
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Generated(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 impl<'a, 'g> Document<'a, 'g> {
     /// Start at revision zero. Each new region uses [`Parser::inspect`].
@@ -235,6 +253,8 @@ impl<'a, 'g> Document<'a, 'g> {
             parser,
             rule,
             mode: Mode::Inspect,
+            #[cfg(feature = "generated")]
+            generated: None,
             scratch: SubtreeWork::default(),
             revision: 0,
             bytes: 0,
@@ -336,6 +356,10 @@ impl<'a, 'g> Document<'a, 'g> {
             region.index.compact();
             region.tree.compact();
         }
+        #[cfg(feature = "generated")]
+        if let Some(parser) = &mut self.generated {
+            parser.release();
+        }
         self.parser.release_storage();
         self.scratch = SubtreeWork::default();
     }
@@ -376,6 +400,22 @@ impl<'a, 'g> Document<'a, 'g> {
             .count();
         let replaced = prefix..self.regions.len() - suffix;
         let parsed = prefix..spans.len() - suffix;
+        #[cfg(feature = "generated")]
+        if self.generated.is_some() {
+            // Stage all changed regions before committing the new framing.
+            let mut added = Vec::with_capacity(parsed.len());
+            for span in &spans[parsed] {
+                added.push(self.generate(text(span), span.start)?);
+            }
+            let change = self.begin_change(revision, replaced, added.len());
+            self.positions.rebuild(spans);
+            if self.regions.is_empty() {
+                self.regions = added;
+            } else {
+                self.regions.splice(change.replaced.clone(), added);
+            }
+            return Ok(self.finish_change(change));
+        }
         self.positions.rebuild(spans);
         Ok(self.replace_window(revision, replaced, spans[parsed].iter().map(text)))
     }
@@ -434,10 +474,22 @@ impl<'a, 'g> Document<'a, 'g> {
             return Ok(self.replace_window(revision, end..end, core::iter::empty()));
         }
         let len = old.text().len();
+        #[cfg(feature = "generated")]
+        let generated = if self.generated.is_some() {
+            Some(self.generate(text, self.positions.end(index) - len)?)
+        } else {
+            None
+        };
         if len != text.len() {
             self.positions
                 .resize(index, len, text.len())
                 .ok_or(DocumentError::OffsetOverflow)?;
+        }
+        #[cfg(feature = "generated")]
+        if let Some(region) = generated {
+            let change = self.begin_change(revision, index..index + 1, 1);
+            self.regions[index] = region;
+            return Ok(self.finish_change(change));
         }
         Ok(self.replace_window(revision, index..index + 1, core::iter::once(text)))
     }
@@ -460,22 +512,12 @@ impl<'a, 'g> Document<'a, 'g> {
         replaced: Range<usize>,
         inputs: impl ExactSizeIterator<Item = &'s str>,
     ) -> DocumentChange {
-        let parsed = replaced.start..replaced.start + inputs.len();
-        let mut reused_bytes = self.bytes;
-        let mut reused_nodes = self.nodes;
-        for old in &self.regions[replaced.clone()] {
-            reused_bytes -= old.root().text().len();
-            reused_nodes -= old.root().subtree_len();
-        }
-        let mut parsed_bytes = 0;
+        let change = self.begin_change(revision, replaced.clone(), inputs.len());
         let scratch = &mut self.scratch;
-        scratch.nodes = 0;
-        scratch.reused = 0;
         if let Mode::Subtrees(item) = self.mode
-            && parsed.len() == replaced.len()
+            && inputs.len() == replaced.len()
         {
             for (region, input) in self.regions[replaced.clone()].iter_mut().zip(inputs) {
-                parsed_bytes += input.len();
                 let (parse, index) = self.parser.inspect_edit(
                     self.rule,
                     input,
@@ -493,7 +535,6 @@ impl<'a, 'g> Document<'a, 'g> {
             }
         } else {
             let added = inputs.map(|input| {
-                parsed_bytes += input.len();
                 let (parse, index) = match self.mode {
                     Mode::Subtrees(item) => self
                         .parser
@@ -511,22 +552,46 @@ impl<'a, 'g> Document<'a, 'g> {
             });
             self.regions.splice(replaced.clone(), added);
         }
-        self.revision = revision;
-        self.bytes = reused_bytes + parsed_bytes;
-        self.nodes = reused_nodes
-            + self.regions[parsed.clone()]
-                .iter()
-                .map(|region| region.root().subtree_len())
-                .sum::<usize>();
+        self.finish_change(change)
+    }
+
+    // Measure the retiring window before replacing any of its trees.
+    fn begin_change(
+        &mut self,
+        revision: u64,
+        replaced: Range<usize>,
+        count: usize,
+    ) -> DocumentChange {
+        let mut reused_bytes = self.bytes;
+        let mut reused_nodes = self.nodes;
+        for old in &self.regions[replaced.clone()] {
+            reused_bytes -= old.root().text().len();
+            reused_nodes -= old.root().subtree_len();
+        }
+        self.scratch.nodes = 0;
+        self.scratch.reused = 0;
         DocumentChange {
             revision,
+            parsed: replaced.start..replaced.start + count,
             replaced,
-            parsed,
-            parsed_bytes,
+            parsed_bytes: 0,
             reused_bytes,
-            reused_nodes: reused_nodes + scratch.nodes,
-            reused_subtrees: scratch.reused,
+            reused_nodes,
+            reused_subtrees: 0,
         }
+    }
+
+    fn finish_change(&mut self, mut change: DocumentChange) -> DocumentChange {
+        self.revision = change.revision;
+        self.nodes = change.reused_nodes;
+        for new in &self.regions[change.parsed.clone()] {
+            change.parsed_bytes += new.root().text().len();
+            self.nodes += new.root().subtree_len();
+        }
+        self.bytes = change.reused_bytes + change.parsed_bytes;
+        change.reused_nodes += self.scratch.nodes;
+        change.reused_subtrees = self.scratch.reused;
+        change
     }
 }
 
