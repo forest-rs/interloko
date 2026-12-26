@@ -354,7 +354,7 @@ impl<'a, 'g> Parser<'a, 'g> {
         source: &'s str,
         offset: usize,
         rule: super::IndexedRule,
-        scratch: &mut super::SubtreeWork<'g>,
+        scratch: &mut super::SubtreeWork,
         previous: Option<super::Previous<'_, 'g>>,
     ) -> (super::Parse<'g, 's>, super::SubtreeIndex) {
         let buffers = self.reads.get_or_insert_with(Default::default);

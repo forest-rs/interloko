@@ -32,7 +32,7 @@ pub struct AppendSession<'a, 'g> {
     parser: Parser<'a, 'g>,
     root: &'g str,
     item: DeclarationId,
-    scratch: SubtreeWork<'g>,
+    scratch: SubtreeWork,
     region: Region<'g>,
 }
 

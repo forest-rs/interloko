@@ -2,6 +2,8 @@
 //! and subtree lengths let a cursor skip descendants in constant time.
 
 mod batch;
+mod symbol;
+use symbol::{Code, Detail, Table};
 #[cfg(feature = "generated")]
 pub(super) mod generated;
 use batch::BATCH_SIZE;
@@ -16,11 +18,8 @@ use crate::tree::Selector;
 use crate::{Grammar, GrammarAction, ParseError, ParseMetrics, Span, SyntaxKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Entry<'g> {
-    kind: SyntaxKind<'g>,
-    origin: Option<crate::AlternativeId>,
-    alternative_name: Option<&'g str>,
-    binding_name: Option<&'g str>,
+struct Entry {
+    code: Code,
     width: usize,
     // During construction this is the previous open branch's index.
     // Finish replaces it with the number of entries including this one.
@@ -32,11 +31,12 @@ struct Entry<'g> {
 /// Create with [`Parser::inspect`](crate::Parser::inspect). The tree
 /// borrows grammar names and source text and can outlive the parser. A failed
 /// parse still has a region root and a [`SyntaxKind::RecoveryError`] leaf.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 #[doc = ""]
 #[doc = include_str!("../../doc/diagnostics.md")]
 pub struct Parse<'g, 's> {
-    entries: Vec<Entry<'g>>,
+    entries: Vec<Entry>,
+    table: Table<'g>,
     source: &'s str,
     offset: usize,
     /// Recovered failures in source order followed by any unparsed suffix
@@ -69,10 +69,19 @@ impl<'g> SyntaxTree<'g> {
 
 // Documents supply the base from their position index. Only standalone
 // trees need to keep a fixed file offset alongside the syntax.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) struct LocalSyntax<'g> {
-    entries: Vec<Entry<'g>>,
+    entries: Vec<Entry>,
+    table: Table<'g>,
     source: String,
+}
+
+impl Eq for LocalSyntax<'_> {}
+
+impl PartialEq for LocalSyntax<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.root_at(0) == other.root_at(0)
+    }
 }
 
 impl<'g> LocalSyntax<'g> {
@@ -85,6 +94,7 @@ impl<'g> LocalSyntax<'g> {
         self.entries.clear();
         self.entries.reserve_exact(parse.entries.len());
         self.entries.extend_from_slice(&parse.entries);
+        self.table = parse.table.clone();
     }
 
     pub(crate) fn compact(&mut self) {
@@ -96,9 +106,21 @@ impl<'g> LocalSyntax<'g> {
     pub(crate) fn root_at(&self, offset: usize) -> SyntaxNode<'_, 'g, '_> {
         SyntaxNode {
             entries: &self.entries,
+            table: self.table.view(),
             text: &self.source,
             offset,
         }
+    }
+}
+
+impl Eq for Parse<'_, '_> {}
+
+impl PartialEq for Parse<'_, '_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.root() == other.root()
+            && self.metrics == other.metrics
+            && self.errors == other.errors
+            && self.recovery == other.recovery
     }
 }
 
@@ -123,6 +145,7 @@ impl<'g, 's> Parse<'g, 's> {
     ) {
         let tree = LocalSyntax {
             entries: self.entries,
+            table: self.table,
             source: String::from(self.source),
         };
         (tree, self.errors, self.metrics, self.recovery)
@@ -151,6 +174,7 @@ impl<'g, 's> Parse<'g, 's> {
     pub fn root(&self) -> SyntaxNode<'_, 'g, 's> {
         SyntaxNode {
             entries: &self.entries,
+            table: self.table.view(),
             text: self.source,
             offset: self.offset,
         }
@@ -181,7 +205,8 @@ impl<'g, 's> Parse<'g, 's> {
 pub struct SyntaxNode<'a, 'g, 's> {
     // The suffix starts at this node. Only subtree() may expose descendants:
     // a walking cursor can have subsequent siblings after its last entry.
-    entries: &'a [Entry<'g>],
+    entries: &'a [Entry],
+    table: symbol::View<'a, 'g>,
     text: &'s str,
     offset: usize,
 }
@@ -197,7 +222,14 @@ impl core::fmt::Debug for SyntaxNode<'_, '_, '_> {
 
 impl PartialEq for SyntaxNode<'_, '_, '_> {
     fn eq(&self, other: &Self) -> bool {
-        self.offset == other.offset && self.text == other.text && self.subtree() == other.subtree()
+        self.offset == other.offset
+            && self.text == other.text
+            && self.subtree_len() == other.subtree_len()
+            && self.subtree().iter().zip(other.subtree()).all(|(a, b)| {
+                a.width == b.width
+                    && a.subtree_len == b.subtree_len
+                    && self.table.decode(a.code) == other.table.decode(b.code)
+            })
     }
 }
 
@@ -213,7 +245,7 @@ impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
     }
 
     #[inline]
-    fn subtree(self) -> &'a [Entry<'g>] {
+    fn subtree(self) -> &'a [Entry] {
         &self.entries[..self.subtree_len()]
     }
 
@@ -221,7 +253,7 @@ impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
     #[must_use]
     #[inline]
     pub fn element(self) -> SyntaxElement<'g, 's> {
-        let entry = &self.entries[0];
+        let entry = self.table.decode(self.entries[0].code);
         SyntaxElement {
             kind: entry.kind,
             origin: entry.origin,
@@ -236,7 +268,7 @@ impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
     #[must_use]
     #[inline]
     pub fn name(self) -> Option<&'g str> {
-        self.entries[0].kind.name()
+        self.table.rule(self.entries[0].code)
     }
 
     /// Whether this subtree is a rule or token with the given name.
@@ -252,7 +284,7 @@ impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
     pub fn action<'b>(self, grammar: &'b Grammar<'g>) -> Option<&'b GrammarAction<'g>> {
         self.name()?;
         grammar
-            .declaration(self.entries[0].origin?.declaration)?
+            .declaration(self.table.decode(self.entries[0].code).origin?.declaration)?
             .action
             .as_ref()
     }
@@ -269,7 +301,9 @@ impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
         let (selector, limit) = Selector::from_term(action.argument(argument)?)?;
         Some(
             self.children()
-                .filter(move |child| selector.matches(child.name(), child.entries[0].binding_name))
+                .filter(move |child| {
+                    selector.matches(child.name(), child.table.binding(child.entries[0].code))
+                })
                 .take(limit),
         )
     }
@@ -312,6 +346,7 @@ impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
                 remaining = rest;
             }
             Self {
+                table: self.table,
                 entries: &entries[i..],
                 text,
                 offset,
@@ -381,7 +416,7 @@ impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
         name: &'n str,
     ) -> impl Iterator<Item = Self> + use<'a, 'g, 's, 'n> {
         self.children()
-            .filter(move |child| child.entries[0].binding_name == Some(name))
+            .filter(move |child| child.table.binding(child.entries[0].code) == Some(name))
     }
 
     /// First direct child with this capture binding, including anonymous leaves.
@@ -414,6 +449,7 @@ impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
             let (child, rest) = entries.split_at(first.subtree_len);
             let (spelling, remaining) = text.split_at(first.width);
             let cursor = Self {
+                table: self.table,
                 entries: child,
                 text: spelling,
                 offset,
@@ -583,7 +619,8 @@ impl ParseMetrics {
 }
 
 struct Builder<'g> {
-    entries: Vec<Entry<'g>>,
+    entries: Vec<Entry>,
+    table: Table<'g>,
     open: usize,
 }
 
@@ -602,6 +639,7 @@ impl<'g> Builder<'g> {
         entries.reserve_exact(capacity);
         Self {
             entries,
+            table: Table::new(context.root_lookup.symbols()),
             open: usize::MAX,
         }
     }
@@ -609,24 +647,17 @@ impl<'g> Builder<'g> {
     fn push(&mut self, event: SyntaxEvent<'g, '_>) {
         match event {
             SyntaxEvent::Start(element) | SyntaxEvent::Token(element) => {
-                let subtree_len = if matches!(event, SyntaxEvent::Start(_)) {
-                    core::mem::replace(&mut self.open, self.entries.len())
-                } else {
-                    1
-                };
-                // The hint is usually close. Grow geometrically without
-                // doubling the retained buffer for a few extra trivia leaves.
-                if self.entries.len() == self.entries.capacity() {
-                    self.entries.reserve_exact(1 + self.entries.len() / 4);
-                }
-                self.entries.push(Entry {
+                let code = self.table.encode(Detail {
                     kind: element.kind,
                     origin: element.origin,
                     alternative_name: element.alternative_name,
                     binding_name: element.binding_name,
-                    width: element.text.len(),
-                    subtree_len,
                 });
+                self.record(
+                    code,
+                    element.text.len(),
+                    matches!(event, SyntaxEvent::Start(_)),
+                );
             }
             SyntaxEvent::Finish => {
                 let len = self.entries.len() - self.open;
@@ -635,14 +666,35 @@ impl<'g> Builder<'g> {
         }
     }
 
+    #[inline]
+    fn record(&mut self, code: Code, width: usize, branch: bool) {
+        let subtree_len = if branch {
+            core::mem::replace(&mut self.open, self.entries.len())
+        } else {
+            1
+        };
+        // The hint is usually close. Grow geometrically without
+        // doubling the retained buffer for a few extra trivia leaves.
+        if self.entries.len() == self.entries.capacity() {
+            self.entries.reserve_exact(1 + self.entries.len() / 4);
+        }
+        self.entries.push(Entry {
+            code,
+            width,
+            subtree_len,
+        });
+    }
+
     fn append_repair(&mut self, base: &Grammar<'g>, repair: Self) {
         // Drop only the region wrapper. Its outer trivia belongs to the
         // enclosing repetition and keeps sibling offsets exact.
         self.entries
             .extend(repair.entries.into_iter().skip(1).map(|mut entry| {
-                entry.origin = entry
+                let mut detail = repair.table.decode(entry.code);
+                detail.origin = detail
                     .origin
                     .filter(|id| base.declaration(id.declaration).is_some());
+                entry.code = self.table.keep(detail);
                 entry
             }));
     }
@@ -656,6 +708,7 @@ impl<'g> Builder<'g> {
         debug_assert_eq!(self.open, usize::MAX);
         Parse {
             entries: self.entries,
+            table: self.table,
             source: context.source,
             offset: context.source_offset,
             errors,
@@ -689,6 +742,55 @@ mod tests {
         assert_eq!(cursor.children().count(), 2);
         assert_eq!(cursor.leaves().map(|n| n.text()).collect::<String>(), "λ");
         assert_eq!(cursor.walk().last().unwrap().span(), Span::new(32, 32));
+    }
+
+    #[test]
+    fn snapshot_equality_uses_spelling_and_origin_across_grammars() {
+        fn snapshot(grammar: &str) -> SyntaxTree<'_> {
+            let grammar = Grammar::compile(grammar).unwrap();
+            let input = String::from("abc");
+            grammar
+                .parser()
+                .parse("root", &input, 27)
+                .unwrap()
+                .into_tree()
+        }
+
+        let original = snapshot(
+            "rule root = item:word #ok
+             rule word token = [a-z]+",
+        );
+        let root = original.root().find_rule("root").unwrap();
+        assert_eq!(root.element().alternative_name, Some("ok"));
+        let word = root.find_rule("word").unwrap().element();
+        assert_eq!(word.binding_name, Some("item"));
+        assert_eq!(word.origin.unwrap().declaration.index(), 1);
+        assert_eq!(word.span, Span::new(27, 30));
+
+        // An extra declaration shifts spelling IDs but leaves these origins intact.
+        assert_eq!(
+            original,
+            snapshot(
+                "rule root = item:word #ok
+                 rule word token = [a-z]+
+                 rule unused = `!`"
+            )
+        );
+        // Equal local IDs can refer to different labels in independent grammars.
+        assert_ne!(
+            original,
+            snapshot(
+                "rule root = item:word #other
+                 rule word token = [a-z]+"
+            )
+        );
+        assert_ne!(
+            original,
+            snapshot(
+                "rule word token = [a-z]+
+                 rule root = item:word #ok"
+            )
+        );
     }
 
     #[test]
