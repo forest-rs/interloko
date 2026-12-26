@@ -93,17 +93,27 @@ impl Positions {
 
     // Every affected block contains the old text and is bounded by the
     // final end. Check that end before touching any of the blocks.
-    pub fn resize(&mut self, index: usize, old: usize, new: usize) -> Option<()> {
-        self.end = (self.end - old).checked_add(new)?;
-        if let Some(entry) = self.entries.get_mut(index) {
-            entry.width = entry.width - old + new;
-        }
-        let mut i = index;
-        while i < self.entries.len() {
-            self.entries[i].sum = self.entries[i].sum - old + new;
-            i |= i + 1;
-        }
-        Some(())
+    pub fn prepare_resize(
+        &mut self,
+        index: usize,
+        old: usize,
+        new: usize,
+    ) -> Option<impl FnOnce() + '_> {
+        let end = (self.end - old).checked_add(new)?;
+        Some(move || {
+            if old == new {
+                return;
+            }
+            self.end = end;
+            if let Some(entry) = self.entries.get_mut(index) {
+                entry.width = entry.width - old + new;
+            }
+            let mut i = index;
+            while i < self.entries.len() {
+                self.entries[i].sum = self.entries[i].sum - old + new;
+                i |= i + 1;
+            }
+        })
     }
 }
 
@@ -117,7 +127,8 @@ mod tests {
         let spans: Vec<_> = (0..50_000).map(|i| Span::new(i * 3, i * 3 + 2)).collect();
         positions.rebuild(&spans);
         let before = positions.entries.clone();
-        positions.resize(0, 2, 3).unwrap();
+        let apply = positions.prepare_resize(0, 2, 3).unwrap();
+        apply();
         for (i, &old) in before.iter().enumerate() {
             assert_eq!(positions.entries[i].width - old.width, usize::from(i == 0));
             assert_eq!(
@@ -126,7 +137,8 @@ mod tests {
             );
         }
         assert_eq!(positions.end(49_999), 150_000);
-        positions.resize(0, 3, 2).unwrap();
+        let apply = positions.prepare_resize(0, 3, 2).unwrap();
+        apply();
         assert_eq!(positions.entries, before);
         assert_eq!(positions.end(49_999), 149_999);
     }
@@ -146,7 +158,8 @@ mod tests {
                 assert_eq!(positions.entries.capacity(), 0);
             }
             for index in (0..count).rev() {
-                positions.resize(index, 0, index % 5).unwrap();
+                let apply = positions.prepare_resize(index, 0, index % 5).unwrap();
+                apply();
                 for end in &mut ends[index..] {
                     *end += index % 5;
                 }

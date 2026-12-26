@@ -14,8 +14,11 @@ use core::fmt::Write;
 /// the specified root. Each region needs to be independent.
 ///
 /// Successful regions use generated code. On an ordinary mismatch the
-/// runtime parser inspects that region for diagnostics. A work limit or
-/// recursive cycle rejects the entire update. Like [`Document::new`](crate::Document::new),
+/// runtime parser inspects that region for diagnostics. A work limit,
+/// nesting limit or recursive cycle rejects the entire update.
+/// [`Document::replace_region`](crate::Document::replace_region) can reuse
+/// the region's text and tree buffers after a successful match. Like
+/// [`Document::new`](crate::Document::new),
 /// this operates on complete regions without recovery annotations or subtree reuse.
 pub fn document(base: &str, layers: &[&str], root: &str) -> Result<String, GenerateError> {
     let mut grammar = Grammar::compile(base).map_err(|e| GenerateError::Grammar(e.to_string()))?;
@@ -65,6 +68,13 @@ impl ::arbeto::__generated::RegionParser for Regions {{
         -> Result<::arbeto::Parse<'static, 's>, ReduceError<::core::convert::Infallible>>
     {{
         self.0.parse_with_limits(source, offset, self.1)
+    }}
+
+    fn replace(&mut self, source: &str, offset: usize,
+        store: &mut dyn FnMut(&::arbeto::Parse<'static, '_>))
+        -> Result<(), ReduceError<::core::convert::Infallible>>
+    {{
+        self.0.parse_scoped_with_limits(source, offset, self.1, store)
     }}
 
     fn release(&mut self) {{ self.0 = Parser::default(); }}

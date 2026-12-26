@@ -83,3 +83,26 @@ fn generated_records_match_fresh_inspection_through_damage_repair_and_reframing(
     let unchanged = doc.update(doc.revision(), input, &spans).unwrap();
     assert_eq!(unchanged.parsed_bytes, 0);
 }
+
+#[test]
+fn shrinking_then_rejecting_a_larger_edit_keeps_the_last_success() {
+    let language = json::Language::new().unwrap();
+    let mut doc = language.document_with_limits(ParseLimits::default().with_nesting(1));
+    doc.update(0, "[1,2,3] 4", &[Span::new(0, 7), Span::new(8, 9)])
+        .unwrap();
+    let changed = doc.replace_region(1, 0, "[1]").unwrap();
+    assert_eq!(changed.parsed_bytes, 3);
+    assert_eq!(changed.reused_bytes, 1);
+    assert_eq!(
+        doc.replace_region(2, 0, "[2,[3]]"),
+        Err(DocumentError::Generated(ReduceError::NestingLimit {
+            offset: 3
+        }))
+    );
+    assert_eq!(doc.revision(), 2);
+    assert_eq!(doc.region(0).unwrap().root().text(), "[1]");
+    assert_eq!(doc.region(1).unwrap().root().span(), Span::new(4, 5));
+    let unchanged = doc.replace_region(2, 0, "[1]").unwrap();
+    assert_eq!(unchanged.parsed_bytes, 0);
+    assert_eq!(unchanged.reused_bytes, 4);
+}
