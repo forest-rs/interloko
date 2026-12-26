@@ -214,6 +214,7 @@ fn generated_syntax_omits_speculative_inline_and_collapsed_nodes() {
     ] {
         let offset = usize::MAX - source.len();
         let tree = parser.parse(source, offset).unwrap();
+        assert_eq!(moo::parse(source, offset).unwrap(), tree);
         let expected = interpreter.parse("verb", source, offset).unwrap();
         assert_eq!(tree.root(), expected.root());
         parser

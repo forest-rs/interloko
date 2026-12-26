@@ -475,6 +475,7 @@ fn scoped_trees_lend_source_text_and_run_only_on_success() {
     let mut parser = json::Parser::default();
     let source = String::from(" [14, 3]");
     let retained = parser.parse(&source, 17).unwrap();
+    assert_eq!(json::parse(&source, 17).unwrap(), retained);
     let first = parser
         .parse_scoped(&source, 17, |parsed| {
             assert_eq!(parsed, &retained);
