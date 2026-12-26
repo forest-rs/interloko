@@ -17,6 +17,7 @@ name = "editor"
 path = "$root/benchmarks/arbeto_languages/editor.rs"
 [dependencies]
 arbeto = { path = "$root/crates/arbeto", features = ["format"] }
+arbeto_codegen_example = { path = "$root/examples/arbeto_codegen" }
 stats_alloc = { version = "0.1.10", optional = true }
 EOF
 rustc -V

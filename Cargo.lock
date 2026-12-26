@@ -30,6 +30,7 @@ name = "arbeto_languages"
 version = "0.1.0"
 dependencies = [
  "arbeto",
+ "arbeto_codegen_example",
 ]
 
 [[package]]
