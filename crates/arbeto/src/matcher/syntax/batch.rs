@@ -1,9 +1,7 @@
 //! A top-level repetition cannot backtrack over its successful iterations.
 //! Emit their syntax while the root is still open, then reuse match storage.
 
-use super::{
-    Builder, Parse, ParseError, RecoveryReport, SyntaxElement, SyntaxEvent, recovery_token,
-};
+use super::{Builder, Parse, ParseError, Recovery, RecoveryReport, SyntaxElement, SyntaxEvent};
 use crate::expr::RuleExpression;
 use crate::matcher::{ChildLink, NodeId, ParseContext, RuleFrame, events, match_input};
 use crate::{AlternativeId, RuleShape, Span, SyntaxKind};
@@ -165,19 +163,14 @@ impl<'g> Batch<'g> {
     }
 
     fn emit(&mut self, ctx: &mut ParseContext<'_, '_, 'g, '_>, link: ChildLink<'g>) {
-        let grammar = ctx.root_lookup;
         self.cursor = ctx.visit_tree(
             link,
             self.cursor,
-            &mut |element| {
-                recovery_token(
-                    grammar,
-                    &mut self.recovery.as_mut(),
-                    &mut self.errors,
-                    element,
-                )
-            },
-            &mut |event| self.builder.push(event),
+            self.recovery.as_mut().map(|report| Recovery {
+                report,
+                errors: &mut self.errors,
+            }),
+            &mut self.builder,
         );
     }
 
@@ -202,9 +195,7 @@ impl<'g> Batch<'g> {
         self.through(ctx, end);
         self.builder.entries[self.builder.open].width = end - ctx.arena.nodes[root].start;
         self.builder.push(SyntaxEvent::Finish);
-        events::end_region(ctx, true, self.cursor, error.as_ref(), |e| {
-            self.builder.push(e)
-        });
+        events::end_region(ctx, true, self.cursor, error.as_ref(), &mut self.builder);
         self.errors.extend(error.map(|failure| failure.error));
         self.builder.finish(
             ctx,

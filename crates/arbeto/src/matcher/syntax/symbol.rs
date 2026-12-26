@@ -129,6 +129,25 @@ impl<'g> Table<'g> {
     }
 
     #[inline]
+    pub fn matched(
+        &self,
+        decision: crate::matcher::Decision<'g>,
+        binding: Option<&str>,
+    ) -> Option<Code> {
+        use crate::matcher::Decision;
+        let (kind, name, branch, label) = match decision {
+            Decision::Rule(id, label) => (Kind::Rule, id.declaration.index(), id.index, label),
+            Decision::Token(id, label) => (Kind::Token, id.declaration.index(), id.index, label),
+            Decision::Terminal(id) => {
+                let (kind, name) = self.runtime().terminals[id.0];
+                (kind, name, 0, None)
+            }
+            _ => return None,
+        };
+        self.pack(kind, name, branch, label, binding)
+    }
+
+    #[inline]
     fn pack(
         &self,
         kind: Kind,

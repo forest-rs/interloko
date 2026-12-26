@@ -79,7 +79,7 @@ impl<'g, 's> Stream<'_, 'g, 's> {
             start
         });
         for i in 0..ctx.arena.pending.len() {
-            at = ctx.visit_tree(ctx.arena.pending[i], at, &mut |_| None, emit);
+            at = ctx.visit_tree(ctx.arena.pending[i], at, None, emit);
         }
         let through = ctx.source_offset + end;
         ctx.trivia_between(at, through, |t| emit(SyntaxEvent::Token(t)));
@@ -105,7 +105,7 @@ pub(super) fn visit<'a, 'g, 's>(
         return Err(error.error);
     }
     let (Some(header), Some(Stream::Discarded)) = (header, context.stream.take()) else {
-        emit_region(context, root, None, |_| None, emit);
+        emit_region(context, root, None, None, emit);
         return Ok(context.finish_metrics());
     };
 
@@ -132,18 +132,30 @@ pub(super) fn visit<'a, 'g, 's>(
         unreachable!("replay reached the same batch boundary")
     };
     for i in context.arena.children(root) {
-        at = context.visit_tree(context.arena.links[i], at, &mut |_| None, &mut emit);
+        at = context.visit_tree(context.arena.links[i], at, None, &mut emit);
     }
     context.trivia_between(at, end, |t| emit(SyntaxEvent::Token(t)));
     emit(SyntaxEvent::Finish);
-    end_region(context, true, end, None, emit);
+    end_region(context, true, end, None, &mut emit);
     Ok(context.finish_metrics())
 }
 
-/// A syntax builder can accept a complete indexed subtree at once.
-/// Ordinary event consumers always descend into the matched children.
+/// A tree builder can accept the match IDs directly, before we resolve
+/// spellings for public events. An editor may instead reuse a whole subtree.
 pub(super) trait Sink<'g, 's> {
     fn event(&mut self, event: SyntaxEvent<'g, 's>);
+
+    // Accept just this entry. The walker still emits its children and Finish.
+    fn matched(
+        &mut self,
+        _decision: Decision<'g>,
+        _width: usize,
+        _binding: Option<&'g str>,
+    ) -> bool {
+        false
+    }
+
+    // Accept the complete subtree. No more events are due for this node.
     fn subtree(&mut self, _node: NodeId, _element: SyntaxElement<'g, 's>) -> bool {
         false
     }
@@ -162,8 +174,8 @@ pub(super) fn emit_region<'g, 's>(
     context: &mut ParseContext<'_, '_, 'g, 's>,
     root: Option<NodeId>,
     error: Option<&super::RegionFailure<'g>>,
-    mut recover: impl FnMut(SyntaxElement<'g, 's>) -> Option<SyntaxKind<'g>>,
-    mut emit: impl Sink<'g, 's>,
+    recover: Option<super::syntax::Recovery<'_, 'g>>,
+    emit: &mut impl Sink<'g, 's>,
 ) {
     emit.event(begin_region(context));
     let start = context.source_offset;
@@ -174,8 +186,8 @@ pub(super) fn emit_region<'g, 's>(
                 binding: None,
             },
             start,
-            &mut recover,
-            &mut emit,
+            recover,
+            emit,
         )
     } else {
         start
@@ -202,7 +214,7 @@ pub(super) fn end_region<'g, 's>(
     matched: bool,
     cursor: usize,
     error: Option<&super::RegionFailure<'g>>,
-    mut emit: impl Sink<'g, 's>,
+    emit: &mut impl Sink<'g, 's>,
 ) {
     let source = context.source;
     let start = context.source_offset;
@@ -233,59 +245,23 @@ impl<'g, 's> ParseContext<'_, '_, 'g, 's> {
         &mut self,
         mut link: ChildLink<'g>,
         mut cursor: usize,
-        recover: &mut impl FnMut(SyntaxElement<'g, 's>) -> Option<SyntaxKind<'g>>,
+        mut recover: Option<super::syntax::Recovery<'_, 'g>>,
         emit: &mut impl Sink<'g, 's>,
     ) -> usize {
         loop {
             let node = &self.arena.nodes[link.node];
-            let decision = self.arena.decision(link.node);
             let span = Span::new(
                 self.source_offset + node.start,
                 self.source_offset + node.end,
             );
-            let (kind, origin, alternative_name) = match decision {
-                Decision::Rule(id, label) | Decision::Token(id, label) => {
-                    let name = self
-                        .root_lookup
-                        .declaration(id.declaration)
-                        .expect("matched declaration")
-                        .name;
-                    let kind = if matches!(decision, Decision::Rule(..)) {
-                        SyntaxKind::Rule { name }
-                    } else {
-                        SyntaxKind::Token { name }
-                    };
-                    (kind, Some(id), label)
-                }
-                Decision::Terminal(id) => (self.root_lookup.terminal_kind(id), None, None),
-                Decision::Leaf(kind) => (kind, None, None),
-                Decision::Inline => unreachable!("inline children are spliced into their parent"),
-            };
-            let element = SyntaxElement {
-                kind,
-                span,
-                text: &self.source[node.start..node.end],
-                alternative_name,
-                origin,
-                binding_name: link.binding,
-            };
             self.trivia_between(cursor, span.start, |t| emit.event(SyntaxEvent::Token(t)));
-            let recovery = element.kind.name().and_then(|_| recover(element));
-            if recovery.is_none() && emit.subtree(link.node, element) {
-                cursor = span.end;
-            } else if recovery.is_none() && matches!(element.kind, SyntaxKind::Rule { .. }) {
-                emit.event(SyntaxEvent::Start(element));
+            if self.emit_entry(link, span, recover.as_mut(), emit) {
                 cursor = span.start;
                 self.arena.ancestors.push(Ancestor {
                     remaining: self.arena.children(link.node),
                     end: span.end,
                 });
             } else {
-                let token = SyntaxElement {
-                    kind: recovery.unwrap_or(element.kind),
-                    ..element
-                };
-                emit.event(SyntaxEvent::Token(token));
                 cursor = span.end;
             }
 
@@ -305,6 +281,68 @@ impl<'g, 's> ParseContext<'_, '_, 'g, 's> {
                 emit.event(SyntaxEvent::Finish);
                 cursor = end;
             }
+        }
+    }
+
+    // Return whether the walker must descend and close this branch.
+    fn emit_entry(
+        &self,
+        link: ChildLink<'g>,
+        span: Span,
+        recover: Option<&mut super::syntax::Recovery<'_, 'g>>,
+        emit: &mut impl Sink<'g, 's>,
+    ) -> bool {
+        let node = &self.arena.nodes[link.node];
+        let decision = self.arena.decision(link.node);
+        // Only named matches can carry a recovery annotation. A direct
+        // match needs neither a source slice nor a lookup by declaration.
+        if (recover.is_none() || matches!(decision, Decision::Terminal(_)))
+            && emit.matched(decision, node.end - node.start, link.binding)
+        {
+            return matches!(decision, Decision::Rule(..));
+        }
+
+        let (kind, origin, alternative_name) = match decision {
+            Decision::Rule(id, label) | Decision::Token(id, label) => {
+                let name = self
+                    .root_lookup
+                    .declaration(id.declaration)
+                    .expect("matched declaration")
+                    .name;
+                let kind = if matches!(decision, Decision::Rule(..)) {
+                    SyntaxKind::Rule { name }
+                } else {
+                    SyntaxKind::Token { name }
+                };
+                (kind, Some(id), label)
+            }
+            Decision::Terminal(id) => (self.root_lookup.terminal_kind(id), None, None),
+            Decision::Leaf(kind) => (kind, None, None),
+            Decision::Inline => {
+                unreachable!("inline children are spliced into their parent")
+            }
+        };
+        let element = SyntaxElement {
+            kind,
+            span,
+            text: &self.source[node.start..node.end],
+            alternative_name,
+            origin,
+            binding_name: link.binding,
+        };
+        let recovery = recover.and_then(|recovery| recovery.token(self.root_lookup, element));
+        if recovery.is_none() && emit.subtree(link.node, element) {
+            false
+        } else if recovery.is_none() && matches!(element.kind, SyntaxKind::Rule { .. }) {
+            emit.event(SyntaxEvent::Start(element));
+            true
+        } else {
+            let token = SyntaxElement {
+                kind: recovery.unwrap_or(element.kind),
+                ..element
+            };
+            emit.event(SyntaxEvent::Token(token));
+            false
         }
     }
 
