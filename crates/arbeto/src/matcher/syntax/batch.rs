@@ -95,6 +95,7 @@ impl<'g> Batch<'g> {
         Some(Box::new(Self {
             builder: Builder {
                 entries: Vec::new(),
+                table: super::Table::new(ctx.root_lookup.symbols()),
                 open: usize::MAX,
             },
             errors: Vec::new(),

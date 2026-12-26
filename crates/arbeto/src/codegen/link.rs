@@ -64,6 +64,7 @@ pub(super) struct Site {
 
 pub(super) struct Rule<'a, 'g> {
     pub key: Key,
+    pub symbols: &'a crate::grammar::symbols::Symbols<'g>,
     args: Vec<Argument<'a, 'g>>,
     pub target: ResolvedRule<'a, 'g>,
     pub skip: bool,
@@ -354,6 +355,7 @@ pub(super) fn link<'a, 'g>(
             id,
             Rule {
                 key: id,
+                symbols: grammar.symbols(),
                 args,
                 target,
                 growth,

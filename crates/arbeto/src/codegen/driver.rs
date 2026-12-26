@@ -109,7 +109,10 @@ fn emit_rule(
             part.body.clone(),
             |code, _| {
                 if let Some(label) = part.label {
-                    code.line(format_args!("stack.label({label:?});"));
+                    code.line(format_args!(
+                        "stack.label(&({}, {label:?}));",
+                        rule.symbols.id(label)
+                    ));
                 }
                 let name = target.rule.name;
                 let origin = rule.origin(part.branch);
@@ -123,7 +126,7 @@ fn emit_rule(
                     ));
                     code.line(grow);
                 } else {
-                    let binding = part.binding;
+                    let binding = part.binding.map(|text| rule.symbols.id(text));
                     code.line(format_args!(
                         "if stack.extend(s, {name:?}, {origin}, {binding:?})? {{ {grow} }} else {{ {end} }}"
                     ));
@@ -253,7 +256,7 @@ fn emit_body(
                 continue;
             }
             Op::Bind(name) => {
-                code.line(format_args!("stack.bind(s, {name:?});"));
+                code.line(format_args!("stack.bind(s, {});", rule.symbols.id(name)));
                 continue;
             }
             Op::Accept => {
@@ -266,7 +269,10 @@ fn emit_body(
                 continue;
             }
             Op::Label(name) => {
-                code.line(format_args!("stack.label({name:?});"));
+                code.line(format_args!(
+                    "stack.label(&({}, {name:?}));",
+                    rule.symbols.id(name)
+                ));
                 continue;
             }
             _ => unreachable!("unsupported operations rejected by linking"),

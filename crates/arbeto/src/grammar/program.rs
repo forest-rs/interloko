@@ -10,6 +10,7 @@ use crate::class::Class;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Program<'g> {
+    pub(crate) symbols: super::symbols::Shared<super::symbols::Symbols<'g>>,
     definitions: Vec<Definition<'g>>,
     // Call-free bodies linked against this entry grammar, including
     // inherited tokens whose helper definitions may have changed.
@@ -161,7 +162,7 @@ pub(crate) enum Call {
 
 /// Dense across the grammar stack, including terminals from inherited bodies.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct TerminalId(usize);
+pub(crate) struct TerminalId(pub(crate) usize);
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum Terminal<'g> {
@@ -279,6 +280,8 @@ impl<'g> Program<'g> {
             };
             program.scans.push(scan);
         }
+        program.symbols =
+            super::symbols::Symbols::new(grammar, &program.code, &program.terminals).into();
         program
     }
 
@@ -636,17 +639,9 @@ fn scan_parts<'a, 'g>(
 
 impl<'g> Grammar<'g> {
     pub(crate) fn terminal_kind(&self, TerminalId(id): TerminalId) -> crate::SyntaxKind<'g> {
-        let mut owner = self;
-        while id < owner.program.first_terminal {
-            owner = owner.parent().expect("terminal owner");
-        }
-        match owner.program.terminals[id - owner.program.first_terminal].0 {
-            Terminal::Literal(value) | Terminal::Caseless(value) => {
-                crate::SyntaxKind::Literal { value }
-            }
-            Terminal::Class(value) => crate::SyntaxKind::CharacterClass { value },
-            Terminal::Until(delimiter) => crate::SyntaxKind::OpaqueRegion { delimiter },
-        }
+        let symbols = self.symbols();
+        let (kind, name) = symbols.terminals[id];
+        symbols.kinds[kind.slot(name, symbols.names.len())]
     }
 }
 

@@ -55,7 +55,7 @@ pub struct Document<'a, 'g> {
     mode: Mode,
     #[cfg(feature = "generated")]
     generated: Option<alloc::boxed::Box<dyn generated::RegionParser>>,
-    scratch: SubtreeWork<'g>,
+    scratch: SubtreeWork,
     revision: u64,
     // Keep whole-region reuse accounting independent of unchanged input.
     bytes: usize,

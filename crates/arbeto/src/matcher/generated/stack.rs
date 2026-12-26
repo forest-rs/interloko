@@ -29,7 +29,7 @@ pub struct Stack {
     // call, so the marker fits without widening the stack entries.
     retries: Vec<Option<Retry>>,
     // No child call can intervene between selecting a label and finish.
-    label: Option<&'static str>,
+    label: Option<&'static (usize, &'static str)>,
 }
 
 impl<'s, R: Output<'s>> State<'_, 's, R> {
@@ -100,7 +100,7 @@ impl Stack {
     }
 
     #[inline]
-    pub fn label(&mut self, label: &'static str) {
+    pub fn label(&mut self, label: &'static (usize, &'static str)) {
         self.label = Some(label);
     }
 
@@ -147,7 +147,7 @@ impl Stack {
         s: &mut State<'_, 's, R>,
         name: &'static str,
         origin: Origin,
-        binding: Option<&'static str>,
+        binding: Option<usize>,
     ) -> Result<bool, ReduceError<R::Error>> {
         let before = self.pop_retry().mark;
         let label = self.label.take();
@@ -224,7 +224,7 @@ impl Stack {
     }
 
     #[inline]
-    pub fn bind<'s, R: Output<'s>>(&mut self, s: &mut State<'_, 's, R>, name: &'static str) {
+    pub fn bind<'s, R: Output<'s>>(&mut self, s: &mut State<'_, 's, R>, name: usize) {
         s.bind(self.pop_retry().mark, name);
     }
 

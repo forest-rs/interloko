@@ -2,9 +2,7 @@
 //! Kept out of the public guide because the emitter owns this interface.
 use super::{matches_literal, reduction_budget, scan_window, skip_default_trivia};
 use crate::class::ClassRef;
-use crate::{
-    AlternativeId, DeclarationId, ReduceError, Reducer, Reduction, RuleShape, Span, SyntaxKind,
-};
+use crate::{AlternativeId, DeclarationId, ReduceError, Reducer, Reduction, RuleShape, Span};
 
 mod replay;
 pub use replay::Reductions;
@@ -65,6 +63,7 @@ pub trait Output<'s> {
         item: Reduction<'static, 's>,
         from: usize,
         shape: RuleShape,
+        label: Option<usize>,
     ) -> Result<(), Self::Error>;
 }
 
@@ -89,6 +88,7 @@ impl<'s, R: Reducer<'static, 's>> Output<'s> for R {
         item: Reduction<'static, 's>,
         from: usize,
         _: RuleShape,
+        _: Option<usize>,
     ) -> Result<(), Self::Error> {
         self.finish(item, from)
     }
@@ -115,8 +115,9 @@ impl<'s> Output<'s> for Tree {
         item: Reduction<'static, 's>,
         from: usize,
         shape: RuleShape,
+        label: Option<usize>,
     ) -> Result<(), Self::Error> {
-        self.close(from, item, shape);
+        self.close(from, item, shape, label);
         Ok(())
     }
 }
@@ -264,14 +265,14 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
     }
 
     #[inline]
-    pub fn skip(&mut self) -> Step<R::Error> {
+    pub fn skip(&mut self, space: usize, comment: usize) -> Step<R::Error> {
         let window = scan_window(self.source, self.pos, self.remaining, 2);
         let next = skip_default_trivia(window, self.pos);
         self.charge(next - self.pos)?;
         if let Some(tree) = self.out.tree() {
             let mut rest = &self.source[self.pos..next];
             while let Some((width, label)) = super::default_trivia_piece(rest) {
-                tree.leaf(SyntaxKind::Trivia { rule: None }, width, Some(label));
+                tree.trivia_piece(width, if label == "comment" { comment } else { space });
                 rest = &rest[width..];
             }
         }
@@ -312,31 +313,33 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
     }
 
     #[inline]
-    pub fn until(&mut self, delimiter: &'static str, emit: bool) -> Step<R::Error> {
+    pub fn until(&mut self, delimiter: &'static str, emit: bool, id: usize) -> Step<R::Error> {
         let window = scan_window(self.source, self.pos, self.remaining, delimiter.len());
         let next = window[self.pos..]
             .find(delimiter)
             .map_or(self.source.len(), |i| self.pos + i);
         self.charge(next - self.pos)?;
         if emit && let Some(tree) = self.out.tree() {
-            tree.leaf(
-                SyntaxKind::OpaqueRegion { delimiter },
-                next - self.pos,
-                None,
-            );
+            tree.opaque(id, next - self.pos);
         }
         self.pos = next;
         Ok(())
     }
 
     #[inline]
-    pub fn literal(&mut self, value: &'static str, caseless: bool, emit: bool) -> Step<R::Error> {
+    pub fn literal(
+        &mut self,
+        value: &'static str,
+        caseless: bool,
+        emit: bool,
+        id: usize,
+    ) -> Step<R::Error> {
         self.charge(1 + value.len())?;
         if !matches_literal(self.source, self.pos, value, caseless) {
             return Err(self.miss());
         }
         if emit && let Some(tree) = self.out.tree() {
-            tree.leaf(SyntaxKind::Literal { value }, value.len(), None);
+            tree.literal(id, value.len());
         }
         self.pos += value.len();
         Ok(())
@@ -348,7 +351,7 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
         unicode: &[(char, char)],
         run: bool,
         required: bool,
-        value: &'static str,
+        value: usize,
         emit: bool,
     ) -> Step<R::Error> {
         self.charge(1)?;
@@ -391,7 +394,7 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
         }
         if emit && let Some(tree) = self.out.tree() {
             for ch in self.source[self.pos..self.pos + len].chars() {
-                tree.leaf(SyntaxKind::CharacterClass { value }, ch.len_utf8(), None);
+                tree.class(value, ch.len_utf8());
             }
         }
         self.pos += len;
@@ -427,7 +430,7 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
     }
 
     #[inline]
-    pub fn bind(&mut self, from: Mark, name: &'static str) {
+    pub fn bind(&mut self, from: Mark, name: usize) {
         if let Some(tree) = self.out.tree() {
             tree.bind(from.output, name);
         }
@@ -535,7 +538,7 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
         mark: Mark,
         rule: &'static str,
         origin: Origin,
-        label: Option<&'static str>,
+        label: Option<&'static (usize, &'static str)>,
         trivia: bool,
     ) -> Step<R::Error> {
         let span = Span::new(self.offset + mark.pos, self.offset + self.pos);
@@ -547,13 +550,13 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
                 declaration: DeclarationId(origin.0),
                 index: origin.1,
             },
-            alternative_name: label,
+            alternative_name: label.map(|v| v.1),
         };
         if trivia {
             if self.pos > mark.pos
                 && let Some(tree) = self.out.tree()
             {
-                tree.trivia(matched);
+                tree.trivia(matched, label.map(|v| v.0));
             }
             return Ok(());
         }
@@ -563,7 +566,7 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
             0
         };
         self.out
-            .complete(matched, mark.output, origin.2)
+            .complete(matched, mark.output, origin.2, label.map(|v| v.0))
             .map_err(|error| ReduceError::Output { span, error })?;
         self.record(before, mark, rule, origin, label);
         Ok(())
@@ -593,7 +596,7 @@ mod tests {
                     (None, None),
                     Default::default(),
                     |_| Ok(()),
-                    |s| s.class::<MASK, NEGATED>(&[], true, true, "", false),
+                    |s| s.class::<MASK, NEGATED>(&[], true, true, 0, false),
                 );
                 assert_eq!(result.is_ok(), expected > 0);
                 assert_eq!(cursor, &rest[expected..]);

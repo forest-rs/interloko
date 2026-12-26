@@ -27,22 +27,22 @@ pub(crate) struct Index {
 }
 
 #[derive(Default)]
-pub(crate) struct Scratch<'g> {
-    entries: Vec<super::Entry<'g>>,
+pub(crate) struct Scratch {
+    entries: Vec<super::Entry>,
     index: Index,
     candidates: Vec<Candidate>,
     pub(crate) reused: usize,
     pub(crate) nodes: usize,
 }
 
-impl<'g> Scratch<'g> {
+impl Scratch {
     pub(in crate::matcher) fn take_index(&mut self) -> Index {
         core::mem::take(&mut self.index)
     }
 
     // One growing source buffer and two alternating sets of syntax entries.
     // Unlike a general edit, we know exactly which bytes were preserved.
-    pub(crate) fn append(
+    pub(crate) fn append<'g>(
         &mut self,
         parser: &mut crate::Parser<'_, 'g>,
         root: &'g str,
@@ -77,6 +77,7 @@ impl<'g> Scratch<'g> {
             self,
             Some(previous),
         );
+        tree.table = parse.table;
         self.entries = core::mem::replace(&mut tree.entries, parse.entries);
         self.entries.clear();
         self.index = core::mem::replace(index, next);
@@ -87,7 +88,7 @@ impl<'g> Scratch<'g> {
     // Recognition and emission need the old tree intact. Once both are
     // done, copy from the shared output into each region's own allocation.
     // Swapping allocations would pass large buffers to unrelated regions.
-    pub(crate) fn replace(
+    pub(crate) fn replace<'g>(
         &mut self,
         tree: &mut LocalSyntax<'g>,
         index: &mut Index,
@@ -126,7 +127,7 @@ impl Index {
                 .enumerate()
                 .filter_map(|(i, e)| {
                     matches!(
-                        e.kind,
+                        parse.table.decode(e.code).kind,
                         crate::SyntaxKind::RecoveryError | crate::SyntaxKind::Missing { .. }
                     )
                     .then_some(i)
@@ -207,14 +208,14 @@ pub(in crate::matcher) struct Edit<'a, 'g> {
     previous: Option<Previous<'a, 'g>>,
     // Memo results can be speculative. Join them to syntax by arena node
     // only when the winning derivation is emitted.
-    scratch: &'a mut Scratch<'g>,
+    scratch: &'a mut Scratch,
     output: &'a mut Index,
 }
 
 impl<'a, 'g> Edit<'a, 'g> {
     pub(in crate::matcher) fn new(
         rule: DeclarationId,
-        scratch: &'a mut Scratch<'g>,
+        scratch: &'a mut Scratch,
         previous: Option<Previous<'a, 'g>>,
         output: &'a mut Index,
     ) -> Self {
@@ -243,12 +244,13 @@ impl<'a, 'g> Edit<'a, 'g> {
         let anchor = &old.index.anchors[index];
         let entry = &old.tree.entries[anchor.entry];
         let examined = position + (anchor.examined - anchor.position);
-        let decision = match (entry.kind, entry.origin) {
+        let detail = old.tree.table.decode(entry.code);
+        let decision = match (detail.kind, detail.origin) {
             (crate::SyntaxKind::Rule { .. }, Some(id)) => {
-                Decision::Rule(id, entry.alternative_name)
+                Decision::Rule(id, detail.alternative_name)
             }
             (crate::SyntaxKind::Token { .. }, Some(id)) => {
-                Decision::Token(id, entry.alternative_name)
+                Decision::Token(id, detail.alternative_name)
             }
             (kind, _) => Decision::Leaf(kind),
         };
@@ -271,7 +273,7 @@ impl<'a, 'g> Edit<'a, 'g> {
         });
     }
 
-    pub(super) fn take_entries(&mut self) -> Vec<super::Entry<'g>> {
+    pub(super) fn take_entries(&mut self) -> Vec<super::Entry> {
         if self.previous.is_some() {
             core::mem::take(&mut self.scratch.entries)
         } else {
@@ -351,7 +353,19 @@ impl<'g, 's> events::Sink<'g, 's> for Edited<'_, '_, 'g> {
             }
         }
         // A different caller can bind this same match to another name.
-        self.builder.entries[entry].binding_name = element.binding_name;
+        let mut detail = previous.tree.table.decode(tree[outer.entry].code);
+        detail.binding_name = element.binding_name;
+        self.builder.entries[entry].code = self.builder.table.encode(detail);
+        if previous.tree.table.has_other() {
+            for node in &mut self.builder.entries[entry + 1..entry + len] {
+                if matches!(node.code, super::Code::Other(_)) {
+                    node.code = self
+                        .builder
+                        .table
+                        .keep(previous.tree.table.decode(node.code));
+                }
+            }
+        }
         self.edit.scratch.reused += 1;
         self.edit.scratch.nodes += len;
         true

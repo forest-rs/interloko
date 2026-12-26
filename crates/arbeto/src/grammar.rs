@@ -11,6 +11,7 @@ mod consumption;
 mod first;
 mod memo;
 pub(crate) mod program;
+pub(crate) mod symbols;
 pub(crate) use first::First;
 use program::Program;
 
@@ -767,6 +768,10 @@ impl<'g> Grammar<'g> {
         let previous = core::mem::replace(self, child);
         self.parent = Some(Box::new(previous));
         self.link_rules();
+    }
+
+    pub(crate) fn symbols(&self) -> &symbols::Shared<symbols::Symbols<'g>> {
+        &self.program.symbols
     }
 
     fn link_rules(&mut self) {

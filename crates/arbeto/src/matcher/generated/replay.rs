@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 #[derive(Clone, Copy)]
 struct Record {
     rule: &'static str,
-    label: Option<&'static str>,
+    label: Option<&'static (usize, &'static str)>,
     origin: Origin,
     start: usize,
     end: usize,
@@ -108,7 +108,7 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
         mark: Mark,
         rule: &'static str,
         origin: Origin,
-        label: Option<&'static str>,
+        label: Option<&'static (usize, &'static str)>,
     ) {
         if let Some(reductions) = &mut self.reductions
             && self.out.mark() != before

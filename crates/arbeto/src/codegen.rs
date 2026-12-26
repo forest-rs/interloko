@@ -155,6 +155,9 @@ pub fn parser(grammar: &Grammar<'_>, root: &str) -> Result<String, GenerateError
 pub struct Parser {{ tree: ::arbeto::__generated::Tree, {fields} {storage} {trivia_field} }}"
     )
     .unwrap();
+    let names = &grammar.symbols().names;
+    let size = grammar.symbols().kinds.len();
+    let decl = grammar.symbols().declarations;
     let limits = [
         (
             "",
@@ -184,7 +187,10 @@ impl Parser {{
     fn match_tree(&mut self, mut source: &str, offset: usize, limits: ::arbeto::ParseLimits)
         -> Result<(), ReduceError<::core::convert::Infallible>>
     {{
-        self.tree.start();
+        const NAMES: &[&str] = &{names:?};
+        static KINDS: [::arbeto::SyntaxKind<'static>; {size}] =
+            ::arbeto::__generated::Tree::kinds(NAMES, {decl});
+        self.tree.start(NAMES, &KINDS);
         State::run::<false>(&mut source, offset, &mut self.tree, (None, {trivia}), limits, {skip}, |s| rule_{id}(s, true{stack}))?;
         Ok(())
     }}
@@ -327,7 +333,13 @@ fn skip<'s, R: Output<'s>>(s: &mut State<'_, 's, R>) -> Step<R::Error> {{"
             writeln!(output, "    s.skip_rule({first}, |s| rule_{id}(s, false))").unwrap();
         }
     } else {
-        output.push_str("    s.skip()\n");
+        writeln!(
+            output,
+            "    s.skip({}, {})",
+            grammar.symbols().id("whitespace"),
+            grammar.symbols().id("comment")
+        )
+        .unwrap();
     }
     output.push_str("}\n");
     Ok(recursive)
@@ -402,12 +414,18 @@ impl Rule<'_, '_> {
                             code.line("skip(s)?;");
                         }
                         let caseless = matches!(terminal, Terminal::Caseless(_));
-                        code.line(format_args!("s.literal({text:?}, {caseless}, {emit})?;"));
+                        code.line(format_args!(
+                            "s.literal({text:?}, {caseless}, {emit}, {})?;",
+                            self.symbols.id(text)
+                        ));
                     }
-                    Terminal::Class(value) => code.class(class.unwrap(), value, emit, false, true),
-                    Terminal::Until(delimiter) => {
-                        code.line(format_args!("s.until({delimiter:?}, {emit})?;"))
+                    Terminal::Class(value) => {
+                        code.class(class.unwrap(), self.symbols.id(value), emit, false, true)
                     }
+                    Terminal::Until(delimiter) => code.line(format_args!(
+                        "s.until({delimiter:?}, {emit}, {})?;",
+                        self.symbols.id(delimiter)
+                    )),
                 }
             }
             Op::Run(guard) => {
@@ -436,7 +454,7 @@ impl Rule<'_, '_> {
                 };
                 code.class(
                     class,
-                    value,
+                    self.symbols.id(value),
                     self.visible(),
                     true,
                     matches!(guard, Guard::Required),
@@ -535,7 +553,10 @@ fn rule_{id}<'s, R: Output<'s>>(s: &mut State<'_, 's, R>, emit: bool) -> Step<R:
                         choices.pop();
                     }
                 }
-                Op::Label(label) => code.line(format_args!("label = Some({label:?});")),
+                Op::Label(label) => code.line(format_args!(
+                    "label = Some(&({}, {label:?}));",
+                    self.symbols.id(label)
+                )),
                 Op::Try(guard) | Op::Run(guard) if repeats.contains(&pc) => {
                     let required = matches!(guard, Guard::Required);
                     code.open(format_args!("s.repeat({required}, |s| {{"));
@@ -554,7 +575,7 @@ fn rule_{id}<'s, R: Output<'s>>(s: &mut State<'_, 's, R>, emit: bool) -> Step<R:
                     code.line("let binding = s.mark();");
                 }
                 Op::Bind(name) => {
-                    code.line(format_args!("s.bind(binding, {name:?});"));
+                    code.line(format_args!("s.bind(binding, {});", self.symbols.id(name)));
                     code.close("}");
                 }
                 _ => unreachable!("unsupported operations rejected by linking"),
@@ -606,7 +627,7 @@ impl Body {
     fn class(
         &mut self,
         class: &crate::class::Class,
-        value: &str,
+        value: usize,
         emit: &str,
         run: bool,
         required: bool,
