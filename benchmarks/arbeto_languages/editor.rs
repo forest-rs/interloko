@@ -272,10 +272,7 @@ fn turtle_formatting() {
 fn turtle_positions() {
     use arbeto::{LineIndex, PositionEncoding::Utf16};
     const RECORD: &str = "<s><p>\"🍂\".";
-    let grammar = Grammar::compile(include_str!(
-        "../../examples/arbeto_languages/turtle.arbeto"
-    ))
-    .unwrap();
+    let language = arbeto_codegen_example::turtle::Language::new().unwrap();
     for count in [1_000, 50_000] {
         let mut source = String::new();
         let mut spans = Vec::with_capacity(count);
@@ -285,36 +282,54 @@ fn turtle_positions() {
             spans.push(Span::new(start, source.len()));
             source.push_str("\r\n");
         }
-        let mut doc = Document::new(grammar.parser(), "triple-statement");
-        doc.update(0, &source, &spans).unwrap();
-        let mut lines = LineIndex::new(&source);
-        let mut first = RECORD.to_owned();
-        let at = first.find('🍂').unwrap();
-        let mut range = lines.range(Span::new(at, at + 4), Utf16).unwrap();
-        let diagnostic =
-            |doc: &Document<'_, '_>| doc.region(count - 1).unwrap().errors().next().unwrap().span;
-        let expected = LineIndex::new(&source)
-            .range(diagnostic(&doc), Utf16)
-            .unwrap();
         println!("Turtle editor, {count} CRLF records");
         measure_batch("rebuild line index", || {
             black_box(LineIndex::new(black_box(&source)));
         });
-        measure_batch("UTF-16 edit + diagnostic + undo x100", || {
-            for _ in 0..100 {
-                for value in ["木🌲", "🍂"] {
-                    let edit = lines.span(range.clone(), Utf16).unwrap();
-                    let i = doc.region_for_edit(edit).unwrap();
-                    first.replace_range(edit.start..edit.end, value);
-                    doc.replace_region(doc.revision(), i, &first).unwrap();
-                    lines.replace(edit, value).unwrap();
-                    range.end.column = range.start.column + value.encode_utf16().count();
-                    let moved = lines.range(diagnostic(&doc), Utf16).unwrap();
-                    assert_eq!(black_box(moved), expected);
-                }
-            }
-        });
-        assert_eq!(first, RECORD);
-        assert!(!doc.region(0).unwrap().has_errors());
+        for backend in ["interpreted", "generated"] {
+            let open = || {
+                let mut doc = if backend == "generated" {
+                    language.document()
+                } else {
+                    Document::new(language.grammar().parser(), "triple-statement")
+                };
+                doc.update(0, &source, &spans).unwrap();
+                doc
+            };
+            measure_batch(&format!("{backend} open + drop"), || {
+                black_box(open());
+            });
+            let mut doc = open();
+            assert_eq!(doc.regions().filter(|r| r.has_errors()).count(), 1);
+            let mut lines = LineIndex::new(&source);
+            let mut first = RECORD.to_owned();
+            let at = first.find('🍂').unwrap();
+            let mut range = lines.range(Span::new(at, at + 4), Utf16).unwrap();
+            let diagnostic = |doc: &Document<'_, '_>| {
+                doc.region(count - 1).unwrap().errors().next().unwrap().span
+            };
+            let expected = LineIndex::new(&source)
+                .range(diagnostic(&doc), Utf16)
+                .unwrap();
+            measure_batch(
+                &format!("{backend} UTF-16 edit + diagnostic + undo x100"),
+                || {
+                    for _ in 0..100 {
+                        for value in ["木🌲", "🍂"] {
+                            let edit = lines.span(range.clone(), Utf16).unwrap();
+                            let i = doc.region_for_edit(edit).unwrap();
+                            first.replace_range(edit.start..edit.end, value);
+                            doc.replace_region(doc.revision(), i, &first).unwrap();
+                            lines.replace(edit, value).unwrap();
+                            range.end.column = range.start.column + value.encode_utf16().count();
+                            let moved = lines.range(diagnostic(&doc), Utf16).unwrap();
+                            assert_eq!(black_box(moved), expected);
+                        }
+                    }
+                },
+            );
+            assert_eq!(first, RECORD);
+            assert!(!doc.region(0).unwrap().has_errors());
+        }
     }
 }

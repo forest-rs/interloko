@@ -10,5 +10,8 @@ publish = false
 [dependencies]
 arbeto = { workspace = true, features = ["format"] }
 
+[dev-dependencies]
+arbeto_codegen_example = { path = "../arbeto_codegen" }
+
 [lints]
 workspace = true

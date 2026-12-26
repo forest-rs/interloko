@@ -392,47 +392,83 @@ fn damaged_triple_does_not_end_at_a_dot_inside_a_literal() {
 }
 
 #[test]
-fn editing_one_framed_statement_relocates_the_next_highlights() {
+fn editing_and_formatting_keep_highlights_and_diagnostics_in_utf16_coordinates() {
     use arbeto::format::FormatEdits;
-    let grammar = grammar();
-    let colors = highlight_rules(&grammar).unwrap();
-    let layouts = format::rules(&grammar).unwrap();
+    use arbeto::{Document, LineIndex, Position, PositionEncoding::Utf16, highlight};
+    use arbeto_codegen_example::turtle::Language;
+
+    let language = Language::new().unwrap();
+    let grammar = language.grammar();
+    let colors = highlight_rules(grammar).unwrap();
+    let layouts = format::rules(grammar).unwrap();
     let mut parser = grammar.parser();
-    let mut doc = arbeto::Document::new(grammar.parser(), "triple-statement");
-    let first = "<s><p>1,2.";
-    let last = "<π><q>3.";
-    let source = format!("{first}\n{last}");
-    let tail = Span::new(first.len() + 1, source.len());
-    doc.update(0, &source, &[Span::new(0, first.len()), tail])
-        .unwrap();
-    let i = doc.region_for_edit(Span::new(3, 3)).unwrap();
-    let node = doc
-        .region(i)
-        .unwrap()
-        .root()
-        .named_children()
-        .next()
-        .unwrap();
-    let mut edits = FormatEdits::new(&source);
-    edits
-        .format_node(&mut parser, node, 80, |n| {
-            format::document(&layouts, n, false)
-        })
-        .unwrap();
-    let formatted = edits.apply();
-    let changed = formatted.strip_suffix(last).unwrap().trim_end();
-    assert_eq!(changed, "<s> <p> 1, 2 .");
-    for text in [changed, first] {
-        let update = doc.replace_region(doc.revision(), i, text).unwrap();
-        assert_eq!(update.parsed, 0..1);
-        let offset = text.len() + 1;
-        let fresh = parser.parse("triple-statement", last, offset).unwrap();
-        let reused = doc.region(1).unwrap().root();
-        assert_eq!(reused, fresh.root());
-        assert_eq!(
-            arbeto::highlight::render_tree(reused, &colors),
-            arbeto::highlight::render_tree(fresh.root(), &colors)
-        );
+    let pos = |line, column| Position { line, column };
+
+    // The editor knows these statement boundaries. Arbitrary Turtle terms
+    // can contain newlines, so splitting an unknown file by line is unsound.
+    let first = "<s><p>\"🍂\",2.";
+    let next = "<π><q>3.";
+    let last = "<x><y>?.";
+    for mut doc in [
+        language.document(),
+        Document::new(grammar.parser(), "triple-statement"),
+    ] {
+        let mut source = format!("{first}\r\n{next}\r\n{last}");
+        let mut lines = LineIndex::new(&source);
+        let spans = [0, 1, 2].map(|i| lines.line_span(i).unwrap());
+        doc.update(0, &source, &spans).unwrap();
+        let error = || pos(2, 6)..pos(2, 7);
+
+        // Translate a client edit, commit its record, then update the host.
+        let removed = lines.span(pos(0, 7)..pos(0, 9), Utf16).unwrap();
+        let i = doc.region_for_edit(removed).unwrap();
+        let mut record = doc.region(i).unwrap().root().text().to_owned();
+        record.replace_range(removed.start..removed.end, "木🌲");
+        doc.replace_region(doc.revision(), i, &record).unwrap();
+        source.replace_range(removed.start..removed.end, "木🌲");
+        lines.replace(removed, "木🌲").unwrap();
+
+        let node = doc
+            .region(i)
+            .unwrap()
+            .root()
+            .named_children()
+            .next()
+            .unwrap();
+        let mut edits = FormatEdits::new(&source);
+        edits
+            .format_node(&mut parser, node, 80, |n| {
+                format::document(&layouts, n, true)
+            })
+            .unwrap();
+        let formatted = edits.apply();
+        let changed = formatted.split_once("\r\n").unwrap().0;
+        assert_eq!(changed, "<s> <p> \"木🌲\", 2 .");
+
+        for text in [changed, first] {
+            let old = doc.region(i).unwrap().root().span();
+            let update = doc.replace_region(doc.revision(), i, text).unwrap();
+            assert_eq!(update.parsed, 0..1);
+            lines.replace(old, text).unwrap();
+            source.replace_range(old.start..old.end, text);
+            let fresh = parser
+                .parse("triple-statement", next, text.len() + 2)
+                .unwrap();
+            let reused = doc.region(1).unwrap().root();
+            assert_eq!(reused, fresh.root());
+            let mut number = None;
+            highlight::visit_tree(reused, &colors, |e, scope| {
+                if scope == "number" {
+                    number = lines.range(e.span, Utf16);
+                }
+            });
+            assert_eq!(number.unwrap(), pos(1, 6)..pos(1, 7));
+            let diagnostic = doc.region(2).unwrap().errors().next().unwrap();
+            assert_eq!(lines.range(diagnostic.span, Utf16).unwrap(), error());
+            assert_eq!(&source[diagnostic.span.start..diagnostic.span.end], "?");
+        }
+        assert_eq!(doc.region(1).unwrap().root().span(), spans[1]);
+        doc.replace_region(doc.revision(), 2, "<x><y>4.").unwrap();
+        assert!(doc.regions().all(|r| !r.has_errors()));
     }
-    assert_eq!(doc.region(1).unwrap().root().span(), tail);
 }
