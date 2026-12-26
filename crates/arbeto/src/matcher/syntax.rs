@@ -175,25 +175,51 @@ impl<'g, 's> Parse<'g, 's> {
 /// spelling and complete subtree, including trivia and declaration IDs.
 /// IDs are relative to the grammar stack. Comparing subtrees can take
 /// linear time and does not compare parser metrics or diagnostics.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 #[doc = ""]
 #[doc = include_str!("../../doc/trees.md")]
 pub struct SyntaxNode<'a, 'g, 's> {
+    // The suffix starts at this node. Only subtree() may expose descendants:
+    // a walking cursor can have subsequent siblings after its last entry.
     entries: &'a [Entry<'g>],
     text: &'s str,
     offset: usize,
 }
 
+impl core::fmt::Debug for SyntaxNode<'_, '_, '_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SyntaxNode")
+            .field("element", &self.element())
+            .field("subtree_len", &self.subtree_len())
+            .finish()
+    }
+}
+
+impl PartialEq for SyntaxNode<'_, '_, '_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.offset == other.offset && self.text == other.text && self.subtree() == other.subtree()
+    }
+}
+
+impl Eq for SyntaxNode<'_, '_, '_> {}
+
 impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
     /// Number of indexed elements in this subtree, including this node,
     /// anonymous leaves, trivia and errors. Reading the stored count is O(1).
     #[must_use]
+    #[inline]
     pub fn subtree_len(self) -> usize {
-        self.entries.len()
+        self.entries[0].subtree_len
+    }
+
+    #[inline]
+    fn subtree(self) -> &'a [Entry<'g>] {
+        &self.entries[..self.subtree_len()]
     }
 
     /// Returns the kind, spelling, absolute span, binding and alternative label.
     #[must_use]
+    #[inline]
     pub fn element(self) -> SyntaxElement<'g, 's> {
         let entry = &self.entries[0];
         SyntaxElement {
@@ -208,6 +234,7 @@ impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
 
     /// The rule or token name. Anonymous terminals, trivia and errors have none.
     #[must_use]
+    #[inline]
     pub fn name(self) -> Option<&'g str> {
         self.entries[0].kind.name()
     }
@@ -249,12 +276,14 @@ impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
 
     /// Exact spelling including all interior trivia.
     #[must_use]
+    #[inline]
     pub fn text(self) -> &'s str {
         self.text
     }
 
     /// Half-open byte range at this cursor's current base offset.
     #[must_use]
+    #[inline]
     pub fn span(self) -> Span {
         Span::new(self.offset, self.offset + self.text.len())
     }
@@ -269,18 +298,24 @@ impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
     /// Visit this subtree in preorder without allocating a traversal stack.
     /// Only leaves advance the source position. The next entry after a
     /// nonempty branch is its first child, starting at the same byte.
+    #[inline]
     pub fn walk(self) -> impl Iterator<Item = Self> {
-        let mut pos = 0;
-        self.entries.iter().enumerate().map(move |(i, entry)| {
-            let cursor = Self {
-                entries: &self.entries[i..i + entry.subtree_len],
-                text: &self.text[pos..pos + entry.width],
-                offset: self.offset + pos,
-            };
+        // Splitting the remaining text checks only the new UTF-8 boundary.
+        // Defer bounding the entry slice until a cursor visits its descendants.
+        let mut remaining = self.text;
+        let end = self.offset + remaining.len();
+        let entries = self.subtree();
+        entries.iter().enumerate().map(move |(i, entry)| {
+            let offset = end - remaining.len();
+            let (text, rest) = remaining.split_at(entry.width);
             if entry.subtree_len == 1 {
-                pos += entry.width;
+                remaining = rest;
             }
-            cursor
+            Self {
+                entries: &entries[i..],
+                text,
+                offset,
+            }
         })
     }
 
@@ -320,7 +355,7 @@ impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
             return self
                 .walk()
                 .filter(|node| node.span().contains_span(span))
-                .min_by_key(|node| (node.text.len(), node.entries.len()));
+                .min_by_key(|node| (node.text.len(), node.subtree_len()));
         }
         self.path_to_offset(span.start)
             .take_while(|node| node.span().end >= span.end)
@@ -329,7 +364,7 @@ impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
 
     /// Visit childless elements in source order, including zero-width ones.
     pub fn leaves(self) -> impl Iterator<Item = Self> {
-        self.walk().filter(|node| node.entries.len() == 1)
+        self.walk().filter(|node| node.subtree_len() == 1)
     }
 
     /// First direct child matching a rule or token. Unlike [`Self::find_rule`],
@@ -369,8 +404,9 @@ impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
 
     /// Iterates immediate children in source order, including trivia and
     /// zero-width matches. Skipping a subtree visits none of its descendants.
+    #[inline]
     pub fn children(self) -> impl Iterator<Item = Self> {
-        let mut entries = &self.entries[1..];
+        let mut entries = &self.subtree()[1..];
         let mut text = self.text;
         let mut offset = self.offset;
         core::iter::from_fn(move || {
@@ -633,6 +669,27 @@ impl<'g> Builder<'g> {
 mod tests {
     use super::*;
     use crate::Grammar;
+
+    #[test]
+    fn walking_a_subtree_stops_before_its_siblings() {
+        let grammar = Grammar::compile(
+            "rule root = part part
+             rule part = [λπ] empty
+             rule empty = [!]?",
+        )
+        .unwrap();
+        let mut parser = grammar.parser();
+        let first = parser.parse("root", "λπ", 30).unwrap();
+        let second = parser.parse("root", "λλ", 30).unwrap();
+        let cursor = first.root().walk().find(|n| n.is_rule("part")).unwrap();
+        assert_eq!(cursor, second.root().find_rule("part").unwrap());
+        assert_eq!(cursor, first.matched().unwrap().children().next().unwrap());
+        assert_eq!(cursor.span(), Span::new(30, 32));
+        assert_eq!(cursor.walk().count(), cursor.subtree_len());
+        assert_eq!(cursor.children().count(), 2);
+        assert_eq!(cursor.leaves().map(|n| n.text()).collect::<String>(), "λ");
+        assert_eq!(cursor.walk().last().unwrap().span(), Span::new(32, 32));
+    }
 
     #[test]
     fn snapshot_keeps_the_index_after_the_input_is_dropped() {
