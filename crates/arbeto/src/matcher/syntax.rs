@@ -489,52 +489,57 @@ fn render<'g, 's>(
     context: &mut ParseContext<'_, '_, 'g, 's>,
     root: Option<super::NodeId>,
     error: Option<super::RegionFailure<'g>>,
-    mut editing: Option<&mut RecoveryReport<'g>>,
+    editing: Option<&mut RecoveryReport<'g>>,
 ) -> (Builder<'g>, Vec<ParseError<'g>>) {
-    let grammar = context.root_lookup;
     let mut builder = Builder::new(context, root);
     let mut errors = Vec::new();
-    let recover = |element| recovery_token(grammar, &mut editing, &mut errors, element);
+    let recover = editing.map(|report| Recovery {
+        report,
+        errors: &mut errors,
+    });
     if let Some(edit) = context.edit.take() {
         events::emit_region(
             context,
             root,
             error.as_ref(),
             recover,
-            edit.sink(&mut builder),
+            &mut edit.sink(&mut builder),
         );
     } else {
-        events::emit_region(context, root, error.as_ref(), recover, |event| {
-            builder.push(event)
-        });
+        events::emit_region(context, root, error.as_ref(), recover, &mut builder);
     }
     errors.extend(error.map(|failure| failure.error));
     (builder, errors)
 }
 
-fn recovery_token<'g>(
-    grammar: &Grammar<'g>,
-    editing: &mut Option<&mut RecoveryReport<'g>>,
-    errors: &mut Vec<ParseError<'g>>,
-    element: SyntaxElement<'g, '_>,
-) -> Option<SyntaxKind<'g>> {
-    let recovery = editing.as_deref_mut()?;
-    let rule = grammar
-        .declaration(element.origin?.declaration)?
-        .annotation_value("recover")?;
-    errors.push(if recovery.replay() {
-        grammar.diagnose(rule, element.text, 0, element.span.start)
-    } else {
-        ParseError {
-            span: element.span,
-            expected: alloc::vec![crate::ExpectedFragment::Rule(rule)],
-        }
-    });
-    Some(if element.text.is_empty() {
-        SyntaxKind::Missing { rule }
-    } else {
-        SyntaxKind::RecoveryError
-    })
+pub(super) struct Recovery<'a, 'g> {
+    report: &'a mut RecoveryReport<'g>,
+    errors: &'a mut Vec<ParseError<'g>>,
+}
+
+impl<'g> Recovery<'_, 'g> {
+    pub(super) fn token(
+        &mut self,
+        grammar: &Grammar<'g>,
+        element: SyntaxElement<'g, '_>,
+    ) -> Option<SyntaxKind<'g>> {
+        let rule = grammar
+            .declaration(element.origin?.declaration)?
+            .annotation_value("recover")?;
+        self.errors.push(if self.report.replay() {
+            grammar.diagnose(rule, element.text, 0, element.span.start)
+        } else {
+            ParseError {
+                span: element.span,
+                expected: alloc::vec![crate::ExpectedFragment::Rule(rule)],
+            }
+        });
+        Some(if element.text.is_empty() {
+            SyntaxKind::Missing { rule }
+        } else {
+            SyntaxKind::RecoveryError
+        })
+    }
 }
 
 pub(super) fn repetition<'g, 's>(
@@ -564,44 +569,41 @@ pub(super) fn repetition<'g, 's>(
         Some((editing, item))
     });
     let Some((editing, item)) = overlay else {
-        events::emit_region(context, root, None, |_| None, |event| builder.push(event));
+        events::emit_region(context, root, None, None, &mut builder);
         return builder.finish(context, matched.errors, recovery);
     };
     let mut storage = super::ParseStorage::new();
     let mut failures = matched.errors.into_iter();
     let mut errors = Vec::new();
     let mut work = ParseMetrics::default();
-    events::emit_region(
-        context,
-        root,
-        None,
-        |_| None,
-        |event: SyntaxEvent<'g, 's>| {
-            if let SyntaxEvent::Token(skipped) = event
-                && skipped.kind == SyntaxKind::RecoveryError
-            {
-                let original = failures.next().expect("one diagnostic per skipped run");
-                if recovery.retry() {
-                    let mut attempt = storage.start(skipped.text, skipped.span.start, &editing);
-                    if let Some((node, end)) = super::match_prefix(&mut attempt, item)
-                        && end == skipped.text.len()
-                    {
-                        let (repair, diagnostics) =
-                            render(&mut attempt, Some(node), None, Some(&mut recovery));
-                        if !diagnostics.is_empty() {
-                            work.include_work(attempt.finish_metrics());
-                            builder.append_repair(base, repair);
-                            errors.extend(diagnostics);
-                            return;
-                        }
+    events::emit_region(context, root, None, None, &mut |event: SyntaxEvent<
+        'g,
+        's,
+    >| {
+        if let SyntaxEvent::Token(skipped) = event
+            && skipped.kind == SyntaxKind::RecoveryError
+        {
+            let original = failures.next().expect("one diagnostic per skipped run");
+            if recovery.retry() {
+                let mut attempt = storage.start(skipped.text, skipped.span.start, &editing);
+                if let Some((node, end)) = super::match_prefix(&mut attempt, item)
+                    && end == skipped.text.len()
+                {
+                    let (repair, diagnostics) =
+                        render(&mut attempt, Some(node), None, Some(&mut recovery));
+                    if !diagnostics.is_empty() {
+                        work.include_work(attempt.finish_metrics());
+                        builder.append_repair(base, repair);
+                        errors.extend(diagnostics);
+                        return;
                     }
-                    work.include_work(attempt.finish_metrics());
                 }
-                errors.push(original);
+                work.include_work(attempt.finish_metrics());
             }
-            builder.push(event);
-        },
-    );
+            errors.push(original);
+        }
+        builder.push(event);
+    });
     debug_assert!(failures.next().is_none());
     context.metrics.include_work(work);
     builder.finish(context, errors, recovery)
@@ -622,6 +624,26 @@ struct Builder<'g> {
     entries: Vec<Entry>,
     table: Table<'g>,
     open: usize,
+}
+
+impl<'g, 's> events::Sink<'g, 's> for Builder<'g> {
+    fn event(&mut self, event: SyntaxEvent<'g, 's>) {
+        self.push(event);
+    }
+
+    #[inline]
+    fn matched(
+        &mut self,
+        decision: super::Decision<'g>,
+        width: usize,
+        binding: Option<&'g str>,
+    ) -> bool {
+        let Some(code) = self.table.matched(decision, binding) else {
+            return false;
+        };
+        self.record(code, width, matches!(decision, super::Decision::Rule(..)));
+        true
+    }
 }
 
 impl<'g> Builder<'g> {
@@ -722,6 +744,42 @@ impl<'g> Builder<'g> {
 mod tests {
     use super::*;
     use crate::Grammar;
+
+    #[test]
+    fn indexed_matches_and_events_agree_on_inherited_terminals() {
+        use crate::parse_grammar_source;
+        let grammar = Grammar::compose(
+            parse_grammar_source(
+                "grammar base
+                 rule item raw = [λ] body:until(`!`) `!` #delimited
+                 end",
+            ),
+            [parse_grammar_source(
+                "grammar derived extends base
+                 rule root = `(` value:item `)`
+                 end",
+            )],
+        )
+        .unwrap();
+        let mut parser = grammar.parser();
+        let input = " (λπ! ) ";
+        let tree = parser.parse("root", input, 19).unwrap();
+        let mut events = Vec::new();
+        parser
+            .visit("root", input, 19, |event| {
+                if let SyntaxEvent::Start(e) | SyntaxEvent::Token(e) = event {
+                    events.push(e);
+                }
+            })
+            .unwrap();
+        assert!(tree.root().walk().map(SyntaxNode::element).eq(events));
+        let item = tree.root().find_rule("item").unwrap();
+        assert_eq!(item.element().binding_name, Some("value"));
+        assert_eq!(item.element().alternative_name, Some("delimited"));
+        let body = item.child_by_binding("body").unwrap().element();
+        assert_eq!(body.text, "π");
+        assert_eq!(body.kind, SyntaxKind::OpaqueRegion { delimiter: "!" });
+    }
 
     #[test]
     fn walking_a_subtree_stops_before_its_siblings() {
