@@ -88,6 +88,10 @@ the parser generator cannot emit. For an occasional lookup, use
   [document](document()) and keep its syntax between edits.
 - Use `vector::reduce(source, offset, &mut ())` to check a complete input.
   Supply a [`Reducer`](crate::Reducer) to build values instead.
+- If the reducer only needs coordinates, generate the module with
+  [`parser_with_reductions`] and select `|name| name == "number"`.
+  The reducer can then handle every callback as a number. The generated
+  `parse` still returns the entire vector tree.
 - Use `vector::reduce_prefix(&mut rest, offset, &mut out)` to consume
   one nonempty match. Advance the offset by the change in `rest.len()`.
   A failed match leaves both the slice and the output unchanged.

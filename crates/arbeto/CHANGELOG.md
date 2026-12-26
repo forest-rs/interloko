@@ -14,6 +14,9 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 
 ### Added
 
+- Select which rules call the reducer at build time with
+  `codegen::parser_with_reductions`. The same parser still builds complete
+  lossless trees.
 - Generate a `Language` with `codegen::document` to edit independent
   records. The generated parser handles successful matches. The same
   grammar supplies diagnostics, highlighting and formatting.

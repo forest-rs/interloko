@@ -21,6 +21,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out.join("messages.rs"),
         codegen::parser(&messages::grammar(), "file")?,
     )?;
+    fs::write(
+        out.join("numbers.rs"),
+        codegen::parser_with_reductions(&languages::arithmetic(), "expr", |name| {
+            matches!(name, "term" | "number")
+        })?,
+    )?;
+    fs::write(
+        out.join("words.rs"),
+        codegen::parser_with_reductions(&languages::shapes(), "root", |name| {
+            matches!(name, "word" | "digits" | "digit" | "item")
+        })?,
+    )?;
     let captures = languages::captures();
     fs::write(out.join("pair.rs"), codegen::parser(&captures, "pair")?)?;
     fs::write(

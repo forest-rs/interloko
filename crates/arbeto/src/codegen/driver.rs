@@ -50,6 +50,7 @@ fn emit_rule(
     trivia: bool,
 ) {
     let target = &rule.target;
+    let reduce = rule.reduce;
     let exclude = |code: &mut Body| {
         if !target.rule.excluded_text.is_empty() {
             code.line(format_args!(
@@ -68,7 +69,7 @@ fn emit_rule(
             |code, branch| {
                 exclude(code);
                 code.line(format_args!(
-                    "stack.finish::<_, {}, {trivia}>(s, {:?}, {}, {:?})?",
+                    "stack.finish::<_, {}, {trivia}, {reduce}>(s, {:?}, {}, {:?})?",
                     rule.opening == RuleShape::Inline,
                     target.rule.name,
                     rule.origin(branch),
@@ -121,14 +122,14 @@ fn emit_rule(
                         code.line("stack.accept();");
                     }
                     code.line(format_args!(
-                        "stack.seed(s, {name:?}, {origin}, {})?;",
+                        "stack.seed::<_, {reduce}>(s, {name:?}, {origin}, {})?;",
                         part.index
                     ));
                     code.line(grow);
                 } else {
                     let binding = part.binding.map(|text| rule.symbols.id(text));
                     code.line(format_args!(
-                        "if stack.extend(s, {name:?}, {origin}, {binding:?})? {{ {grow} }} else {{ {end} }}"
+                        "if stack.extend::<_, {reduce}>(s, {name:?}, {origin}, {binding:?})? {{ {grow} }} else {{ {end} }}"
                     ));
                 }
             },
