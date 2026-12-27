@@ -39,6 +39,9 @@ before measurement.
   edits. Mapping one cursor and copying the entire file are separate rows.
 - **Highlight retained region** finds an independent region and visits its
   scopes without printing or parsing.
+- **UTF-16 highlight ranges** converts all selected spans in source order
+  to absolute JavaScript string offsets. The driver collects the spans
+  before timing, so this row measures only coordinate conversion.
 - **Format + apply region + undo** starts with an Arbeto document, locates
   the region, formats it, applies the edits to a local string, maps a cursor,
   replaces that region and restores it. Length changes update the position

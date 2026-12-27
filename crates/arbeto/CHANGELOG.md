@@ -29,6 +29,8 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
   positions in UTF-8, UTF-16 or UTF-32.
 - Convert ordered highlights to JavaScript string offsets with
   `highlight::utf16_ranges` without allocating a lookup table.
+- Highlight comments and directives separately with selectors such as
+  `trivia#comment` when the trivia rule calls each helper directly.
 
 ### Changed
 
@@ -37,6 +39,15 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
   index without visiting later records or their diagnostics.
 - `LineIndex` stores character widths and line breaks independently of
   the source text.
+
+### Fixed
+
+- Generated parsers can reuse shared prefixes reached through
+  left-recursive expression rules. Nested parentheses in assignment
+  expressions could previously exhaust the work limit after a few levels.
+- Generated parsers remember failed shared operands too, so a malformed
+  nested expression can report the mismatch without repeatedly trying
+  the same operand.
 
 ## [0.1.0][] (2026-12-24)
 
