@@ -237,12 +237,12 @@ pub fn bindings(
     Ok(alloc::format!(
         "/// Checked direct captures for one grammar branch.
 #[derive(Clone, Copy)]
-#[allow(dead_code)]
+#[allow(dead_code, reason = \"consumers choose which captures to read\")]
 pub struct Bindings<'t, 'g, 's> {{
     node: {node},
 {members}}}
 
-#[allow(dead_code, non_snake_case)]
+#[allow(dead_code, non_snake_case, reason = \"optional accessors follow the authored capture names\")]
 impl<'t, 'g, 's> Bindings<'t, 'g, 's> {{
     /// Check the authored branch and cardinality of its direct captures.
     pub fn cast(node: {node}) -> Option<Self> {{

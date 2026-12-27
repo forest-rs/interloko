@@ -1,5 +1,6 @@
 //! Parse, reduce and edit fixed input formats with generated parsers.
 #![no_std]
+#![deny(clippy::allow_attributes_without_reason)]
 
 pub mod stl;
 
