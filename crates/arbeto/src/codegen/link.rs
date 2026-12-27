@@ -424,11 +424,21 @@ fn select_replay(rules: &mut Rules<'_, '_>) {
     let mut edges = BTreeMap::new();
     for rule in rules.values().filter(|r| r.entry.is_some()) {
         let (program, def) = rule.target.program();
-        let mut starts = alloc::vec![def.body.start];
+        // Growth runs the lowered seed ranges. The original body contains
+        // unlinked calls, including the leading self references.
+        let mut starts = if let Some(growth) = &rule.growth {
+            growth.seeds.iter().map(|seed| seed.body.clone()).collect()
+        } else {
+            alloc::vec![def.body.clone()]
+        };
         let mut seen = BTreeSet::new();
         let mut heads = Vec::new();
-        while let Some(mut pc) = starts.pop() {
-            while pc < def.body.end && seen.insert(pc) {
+        while let Some(range) = starts.pop() {
+            let end = range.end;
+            for pc in range {
+                if !seen.insert(pc) {
+                    break;
+                }
                 if let Some(site) = rule.calls.get(&pc) {
                     if rules[&site.id].entry.is_some() {
                         heads.push(site.id);
@@ -437,11 +447,12 @@ fn select_replay(rules: &mut Rules<'_, '_>) {
                 }
                 match program.op(pc) {
                     Op::TryCall { retry, .. }
-                    | Op::Try(Guard::Retry(retry) | Guard::Optional(retry)) => starts.push(retry),
+                    | Op::Try(Guard::Retry(retry) | Guard::Optional(retry)) => {
+                        starts.push(retry..end)
+                    }
                     Op::Choice | Op::Branch(_) | Op::Try(_) => {}
                     _ => break,
                 }
-                pc += 1;
             }
         }
         edges.insert(rule.key, heads);
