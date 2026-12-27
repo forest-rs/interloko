@@ -251,6 +251,34 @@ fn trivia_helpers_run_raw_and_leave_the_next_prefix_untouched() {
 }
 
 #[test]
+fn generated_and_interpreted_trivia_keep_the_same_highlight_boundaries() {
+    use arbeto::{Selectors, highlight};
+
+    let grammar = crate::languages::probe();
+    let roles = Selectors::highlights(&grammar, &[("", "trivia#comment @comment")]).unwrap();
+    let source = " {πend{βend a; {γend ";
+    let generated = super::probe::parse(source, 20).unwrap();
+    let mut retained = Vec::new();
+    highlight::visit_tree(generated.root(), &roles, |e, role| {
+        retained.push((e.span, role));
+    });
+    let mut fresh = Vec::new();
+    highlight::visit(&grammar, "record", source, 20, &roles, |e, role| {
+        fresh.push((e.span, role));
+    })
+    .unwrap();
+    assert_eq!(fresh, retained);
+    assert_eq!(
+        retained,
+        [
+            (Span::new(21, 27), "comment"),
+            (Span::new(27, 33), "comment"),
+            (Span::new(37, 43), "comment"),
+        ]
+    );
+}
+
+#[test]
 fn a_non_ascii_start_still_tries_the_first_arm() {
     let mut out = Trace::default();
     super::probe::reduce("( λ )", 10, &mut out).unwrap();
