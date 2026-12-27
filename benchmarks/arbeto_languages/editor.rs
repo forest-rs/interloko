@@ -180,6 +180,15 @@ fn turtle_formatting() {
             black_box(format::StatementIndex::new(&tree));
         });
         let index = format::StatementIndex::new(&tree);
+        let mut highlights = Vec::new();
+        arbeto::highlight::visit_tree(tree.root(), &scopes, |e, _| highlights.push(e.span));
+        assert!(!highlights.is_empty());
+        measure_batch("UTF-16 highlight ranges", || {
+            let mut range = arbeto::highlight::utf16_ranges(black_box(&source));
+            for &span in &highlights {
+                black_box(range(span).unwrap());
+            }
+        });
         let mut select = || {
             index
                 .edits(&mut parser, &rules, WIDTH, Some(black_box(caret)))

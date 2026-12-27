@@ -27,6 +27,8 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
   delimiter that exceeded the limit.
 - Apply byte edits to a `LineIndex` with `replace` and keep converting
   positions in UTF-8, UTF-16 or UTF-32.
+- Convert ordered highlights to JavaScript string offsets with
+  `highlight::utf16_ranges` without allocating a lookup table.
 
 ### Changed
 

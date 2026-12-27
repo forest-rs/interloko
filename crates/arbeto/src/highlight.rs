@@ -43,11 +43,66 @@
 //!
 //! The same call accepts [`SyntaxTree::root`](crate::SyntaxTree::root)
 //! and recovered regions. The callback receives byte ranges. Use
-//! [`LineIndex`](crate::LineIndex) for editor coordinates.
+//! [`LineIndex`](crate::LineIndex) for line and column positions or
+//! [`utf16_ranges`] for absolute offsets in JavaScript strings.
 
-use crate::{Grammar, ParseError, Selectors, SyntaxElement, SyntaxEvent, SyntaxKind, SyntaxNode};
+use crate::{
+    Grammar, ParseError, Selectors, Span, SyntaxElement, SyntaxEvent, SyntaxKind, SyntaxNode,
+};
 use alloc::{string::String, vec::Vec};
-use core::fmt::Write;
+use core::{fmt::Write, ops::Range};
+
+/// Map successive highlight spans to absolute UTF-16 ranges for JavaScript
+/// string slicing. Pass the full file, including any text before a region.
+/// The converter uses constant space and scans the source in order.
+///
+/// Create a new converter for each pass. A reversed span, an overlap with
+/// preceding output or an invalid UTF-8 boundary returns `None` without
+/// advancing. For line and column positions use [`crate::LineIndex`].
+///
+/// ```rust
+/// use arbeto::{Grammar, Selectors, highlight};
+///
+/// let grammar = Grammar::compile("rule name token = [a-z]+")?;
+/// let rules = Selectors::highlights(&grammar, &[("", "name @variable")])?;
+/// let source = "// 🦀\r\nname";
+/// let mut range = highlight::utf16_ranges(source);
+/// let mut spans = Vec::new();
+/// highlight::visit(&grammar, "name", source, 0, &rules, |item, scope| {
+///     spans.push((range(item.span).unwrap(), scope));
+/// })?;
+/// assert_eq!(spans, [(7..11, "variable")]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn utf16_ranges(source: &str) -> impl FnMut(Span) -> Option<Range<usize>> + '_ {
+    let mut byte = 0;
+    let mut offset = 0;
+    let mut ascii_end = 0;
+    move |span| {
+        if span.start < byte || span.start > span.end || span.end > source.len() {
+            return None;
+        }
+        // Check a short stretch ahead so adjacent tokens share one ASCII
+        // check. A non-ASCII character only slows down the nearby spans.
+        if span.end > ascii_end {
+            let end = span.end.saturating_add(128).min(source.len());
+            if source.as_bytes()[byte..end].is_ascii() {
+                ascii_end = end;
+            }
+        }
+        let (start, end) = if span.end <= ascii_end {
+            (offset + (span.start - byte), offset + (span.end - byte))
+        } else {
+            let gap = source.get(byte..span.start)?;
+            let text = source.get(span.start..span.end)?;
+            let start = offset + gap.encode_utf16().count();
+            (start, start + text.encode_utf16().count())
+        };
+        byte = span.end;
+        offset = end;
+        Some(start..end)
+    }
+}
 
 /// Emit non-overlapping scopes in file coordinates. A binding takes precedence
 /// over the child's own role. Selecting a branch covers its entire spelling.
@@ -153,7 +208,37 @@ pub fn render_tree(root: SyntaxNode<'_, '_, '_>, rules: &Selectors<'_>) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Span;
+
+    #[test]
+    fn utf16_ranges_reject_bad_spans_without_losing_the_cursor() {
+        let mut range = utf16_ranges("a🦀\r\n木β");
+        assert_eq!(range(Span::new(0, 1)), Some(0..1));
+        assert_eq!(range(Span::new(0, 5)), None);
+        assert_eq!(range(Span::new(1, 2)), None);
+        assert_eq!(range(Span::new(3, 5)), None);
+        assert_eq!(range(Span::new(5, 1)), None);
+        assert_eq!(range(Span::new(5, usize::MAX)), None);
+        assert_eq!(range(Span::new(1, 6)), Some(1..4));
+        assert_eq!(range(Span::new(6, 6)), Some(4..4));
+        assert_eq!(range(Span::new(10, 12)), Some(6..7));
+        assert_eq!(range(Span::new(12, 12)), Some(7..7));
+    }
+
+    #[test]
+    fn utf16_ranges_match_string_slices_across_ascii_runs() {
+        let source = alloc::format!("🦀{}e\u{301}木{}β", "x".repeat(300), "y".repeat(300));
+        for step in [1, 2, 7, 128] {
+            let mut range = utf16_ranges(&source);
+            for (start, ch) in source.char_indices().step_by(step) {
+                let end = start + ch.len_utf8();
+                let units = source[..start].encode_utf16().count();
+                assert_eq!(
+                    range(Span::new(start, end)),
+                    Some(units..units + ch.len_utf16())
+                );
+            }
+        }
+    }
 
     #[test]
     fn selectors_override_fallback_and_visitors_agree_on_offsets() {
