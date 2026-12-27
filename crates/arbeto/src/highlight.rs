@@ -45,6 +45,37 @@
 //! and recovered regions. The callback receives byte ranges. Use
 //! [`LineIndex`](crate::LineIndex) for line and column positions or
 //! [`utf16_ranges`] for absolute offsets in JavaScript strings.
+//!
+//! ## Keep highlighting while the user types
+//!
+//! A generated parser can call [`visit_tree`] inside `parse_scoped` on
+//! success. On an ordinary mismatch, reuse the same selectors with a
+//! recovered tree. Keep work and nesting limits in force by handling
+//! those failures separately.
+//!
+//! [`Parser::parse_repetition`](crate::Parser::parse_repetition) needs a
+//! root of the form `item*` or `item+`. If the compiler's root also checks
+//! an explicit end marker, give the editor its own entry in the same grammar.
+//!
+//! ```rust
+//! use arbeto::{Grammar, Selectors, highlight};
+//!
+//! let grammar = Grammar::compile("
+//!     rule editing = declaration*
+//!     rule declaration = name `=` number `;`
+//!     rule name token = [a-z]+
+//!     rule number token = [0-9]+
+//! ")?;
+//! let rules = Selectors::highlights(&grammar, &[("", "name @variable")])?;
+//! let text = "x=1;broken=;y=2;";
+//! let tree = grammar.parser().parse_repetition("editing", text, 0);
+//! let mut spans = Vec::new();
+//! highlight::visit_tree(tree.root(), &rules, |item, scope| {
+//!     spans.push((item.text, scope));
+//! });
+//! assert_eq!(spans, [("x", "variable"), ("broken=;", "error"), ("y", "variable")]);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use crate::{
     Grammar, ParseError, Selectors, Span, SyntaxElement, SyntaxEvent, SyntaxKind, SyntaxNode,
