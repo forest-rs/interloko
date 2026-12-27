@@ -429,6 +429,44 @@ assert!(parse.root().find_rule("trivia").is_none());
 assert!(compiled.parser().parse("pair", "// nope\nalpha: beta", 0).is_err());
 ```
 
+## Highlight comments and directives
+
+Each successful call to the trivia rule produces one leaf, even for
+nested comments. Give whitespace, comments and directives separate
+alternatives. Arbeto repeats the rule automatically. Wrapping the entire
+choice in `+` would combine adjacent matches into a single leaf.
+
+`trivia#comment` selects a branch labeled `#comment`. If there is no
+such label, [`Selectors`](crate::Selectors) can also use the name of a
+helper that makes up an entire unlabeled branch of the trivia rule.
+This shorthand leaves [`SyntaxElement::alternative_name`](crate::SyntaxElement::alternative_name)
+unchanged. Use an explicit label for a sequence or repetition.
+
+```rust
+use arbeto::{Grammar, Selectors, highlight};
+
+let grammar = Grammar::compile(r"
+    rule file = name*
+    rule name token = [a-z]+
+    rule trivia raw = [\s]+ #whitespace | comment | directive
+    rule comment raw = `//` [^\r\n]*
+    rule directive raw = `#` [^\r\n]*
+")?;
+let rules = Selectors::highlights(&grammar, &[("", "
+    trivia#comment @comment
+    trivia#directive @keyword
+")])?;
+
+let source = "#define N 1\r\n  oak // π";
+let parsed = grammar.parser().parse("file", source, 0)?;
+let mut spans = Vec::new();
+highlight::visit_tree(parsed.root(), &rules, |item, scope| {
+    spans.push((item.text, scope));
+});
+assert_eq!(spans, [("#define N 1", "keyword"), ("// π", "comment")]);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 # Caller-Owned Policy
 
 Hosts can supply reserved words to exclude from identifier matches.

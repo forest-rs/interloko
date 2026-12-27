@@ -3,7 +3,7 @@
 
 use alloc::{collections::BTreeMap, string::String};
 
-use crate::{AlternativeId, Grammar, RuleExpression, RuleShape, SyntaxElement};
+use crate::{AlternativeId, Grammar, RuleExpression, RuleShape, SyntaxElement, TriviaPolicy};
 
 /// A selector file failed to compile. Locations refer to the supplying layer.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -72,6 +72,10 @@ impl core::error::Error for SelectorError {}
 /// selects that ancestor's view of the rule, even under an override.
 /// Bindings refer to the selected branch's own expression. To target a
 /// parameterized helper, give it a label or bind its call in the caller.
+/// For the grammar's trivia rule, `trivia#comment` can also select a
+/// direct call to `comment` in `rule trivia raw = space | comment`.
+/// An explicit `#comment` label takes precedence over that shorthand.
+///
 /// Compile once per grammar. Alternative IDs only have meaning in the
 /// composition that produced them. Rebuild the selectors when it changes.
 #[derive(Default)]
@@ -187,12 +191,19 @@ impl<'r> Selectors<'r> {
         let rule = scope
             .effective_rule(name)
             .ok_or_else(|| UnknownRule(name.into()))?;
+        let branches = rule.rule.expression.alternatives();
+        // Skipping emits one leaf per match of the trivia rule. Its origin
+        // identifies the branch even though the helper itself is opaque.
+        let trivia = binding.is_none() && scope.trivia_policy() == TriviaPolicy::Rule(name);
+        let by_helper =
+            trivia && label.is_some() && !branches.iter().any(|b| b.alternative_name() == label);
         let mut selected = false;
-        for (id, branch) in scope
-            .alternative_ids(rule.id)
-            .zip(rule.rule.expression.alternatives())
-        {
-            if label.is_some() && label != branch.alternative_name() {
+        for (id, branch) in scope.alternative_ids(rule.id).zip(branches) {
+            let branch_name = match branch {
+                RuleExpression::Rule(helper) if by_helper => Some(*helper),
+                _ => branch.alternative_name(),
+            };
+            if label.is_some() && label != branch_name {
                 continue;
             }
             if let Some(binding) = binding
@@ -206,6 +217,7 @@ impl<'r> Selectors<'r> {
             let spliced = rule.rule.shape == RuleShape::Inline
                 || (rule.rule.shape == RuleShape::Node && !rule.rule.params.is_empty());
             if spliced
+                && !trivia
                 && branch.alternative_name().is_none()
                 && author.action.is_none()
                 && author.annotations.is_empty()
@@ -375,6 +387,58 @@ mod tests {
         let call = parsed.matched().unwrap();
         let child = call.child_by_binding("arg").unwrap();
         assert_eq!(rules.child(call.element(), child.element()), Some("value"));
+    }
+
+    #[test]
+    fn trivia_helper_shorthand_is_local_to_the_active_policy() {
+        let grammar = Grammar::compile(
+            r"
+            rule gap raw inline = [ ]+ | comment
+            rule comment raw = `;` [^\r\n]*
+            rule word = [a-z]+
+        ",
+        )
+        .unwrap();
+        let file = [("", "gap#comment @comment")];
+        assert_eq!(
+            Selectors::highlights(&grammar, &file).err().unwrap().kind,
+            SelectorErrorKind::NoMatch("gap#comment".into())
+        );
+        let grammar = grammar.with_trivia_policy(TriviaPolicy::Rule("gap"));
+        let roles = Selectors::highlights(&grammar, &file).unwrap();
+        let tree = grammar.parser().parse("word", "word ; π", 0).unwrap();
+        let comment = tree.root().leaves().last().unwrap().element();
+        assert_eq!(comment.alternative_name, None);
+        assert_eq!(roles.get(comment), Some("comment"));
+    }
+
+    #[test]
+    fn explicit_labels_win_and_complex_trivia_needs_a_label() {
+        let grammar = Grammar::compile(
+            r"
+            rule trivia raw = comment | [!] #comment | [ ]+ | block #doc | (line)+
+            rule comment raw = [?]
+            rule block raw = [%]
+            rule line raw = [;]
+            rule word = [a-z]+
+        ",
+        )
+        .unwrap();
+        let roles = Selectors::highlights(&grammar, &[("", "trivia#comment @comment")]).unwrap();
+        assert_eq!(
+            crate::highlight::render(&grammar, "word", "? ! word", &roles).unwrap(),
+            "2..3 comment \"!\"\n"
+        );
+        for invalid in ["trivia#block", "trivia#line", "trivia#missing"] {
+            let file = format!("{invalid} @comment");
+            assert_eq!(
+                Selectors::highlights(&grammar, &[("", &file)])
+                    .err()
+                    .unwrap()
+                    .kind,
+                SelectorErrorKind::NoMatch(invalid.into())
+            );
+        }
     }
 
     #[test]

@@ -15,6 +15,21 @@ pub fn smalltalk() -> Grammar<'static> {
     Grammar::compile(include_str!("../arbeto_languages/smalltalk.arbeto")).unwrap()
 }
 
+// Exercise nullable roots and speculative callbacks in the prefix tests.
+pub fn probe() -> Grammar<'static> {
+    Grammar::compile(
+        "
+        rule record = symbol | `(` nested:record `)` | (&word !reserved word `;`)?
+        rule trivia raw = [\\s]+ | comment
+        rule comment = `{` until(`end`) `end`
+        rule symbol raw = [λ]
+        rule word token = [a-z]+
+        rule reserved = `end`
+    ",
+    )
+    .unwrap()
+}
+
 pub fn prefixes() -> Grammar<'static> {
     Grammar::compile(
         "

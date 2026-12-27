@@ -103,17 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             codegen::parser(&Grammar::compile(source)?, "file")?,
         )?;
     }
-    // Exercise nullable roots and speculative callbacks in the prefix tests.
-    let probe = Grammar::compile(
-        "
-        rule record = symbol | `(` nested:record `)` | (&word !reserved word `;`)?
-        rule trivia raw = [\\s]+ | comment
-        rule comment = `{` until(`end`) `end`
-        rule symbol raw = [λ]
-        rule word token = [a-z]+
-        rule reserved = `end`
-    ",
-    )?;
+    let probe = languages::probe();
     fs::write(out.join("probe.rs"), codegen::parser(&probe, "record")?)?;
     fs::write(
         out.join("forwarded.rs"),
