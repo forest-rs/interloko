@@ -51,10 +51,19 @@ impl Class {
     pub(crate) fn new(class: &str) -> Self {
         let mut unicode = Vec::new();
         let ascii = compile(class, |start, end| unicode.push((start, end)));
+        // Identifier classes often explicitly include every non-ASCII
+        // scalar. Fold that range into the default so runs can scan bytes,
+        // just as they do for a negated ASCII class. ASCII is already final.
+        let all = unicode
+            .iter()
+            .any(|&(lo, hi)| lo <= '\u{80}' && hi == char::MAX);
+        if all {
+            unicode.clear();
+        }
         Self {
             ascii,
             unicode: unicode.into_boxed_slice(),
-            negated: class.starts_with('^'),
+            negated: class.starts_with('^') != all,
         }
     }
 
@@ -190,6 +199,18 @@ pub(crate) fn character_class_contains(class: &str, ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uniform_non_ascii_membership_needs_no_scalar_scan() {
+        let word = Class::new(r"a-zλ\u{80}-\u{10ffff}");
+        let other = Class::new(r"^a-zλ\u{80}-\u{10ffff}");
+        assert!(word.view().unicode.is_empty());
+        assert!(other.view().unicode.is_empty());
+        assert_eq!(word.prefix_len("aλ🦀1"), "aλ🦀".len());
+        assert_eq!(other.prefix_len("1λ🦀a"), 1);
+        assert_eq!(Class::new(r"\D").prefix_len("é3"), 2);
+        assert_eq!(Class::new(r"^\D").prefix_len("3é"), 1);
+    }
 
     #[test]
     fn whitespace_shorthand_keeps_its_grammar_specific_set() {
