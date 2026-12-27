@@ -11,8 +11,21 @@ struct Call {
     resume: usize,
     start: Mark,
     emit: bool,
+    replay: Option<u8>,
     // Index of the winning seed. Only earlier alternatives may grow it.
     seed: u32,
+}
+
+impl Call {
+    fn remember<'s, R: Output<'s>>(&self, s: &mut State<'_, 's, R>, end: Option<usize>) {
+        if let Some(slot) = self.replay {
+            if let Some(tree) = s.out.tree() {
+                tree.remember(slot.into(), self.start.output, self.start.pos, end);
+            } else if let Some(outputs) = &mut s.reductions {
+                outputs.remember(slot.into(), self.start, end);
+            }
+        }
+    }
 }
 
 struct Retry {
@@ -45,7 +58,7 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
         stack.calls.clear();
         stack.retries.clear();
         stack.label = None;
-        let mut pc = stack.call::<_, false, BRANCH>(self, entry, Stack::DONE, emit)?;
+        let mut pc = stack.call::<_, false, BRANCH>(self, entry, Stack::DONE, emit, None)?;
         loop {
             match resume(self, stack, pc) {
                 Err(error @ ReduceError::NoMatch { .. }) => pc = stack.retry(self).ok_or(error)?,
@@ -64,7 +77,14 @@ impl Stack {
         entry: usize,
         resume: usize,
         emit: bool,
+        replay: Option<u8>,
     ) -> Result<usize, ReduceError<R::Error>> {
+        let replay = replay.filter(|_| emit && s.nesting.is_none());
+        if let Some(slot) = replay
+            && s.replay(slot.into())?
+        {
+            return Ok(resume);
+        }
         s.charge(1)?;
         // Active starts are monotone. Only a suffix can have entered at
         // this position. An unproductive cycle must not grow the stack.
@@ -86,6 +106,7 @@ impl Stack {
             start: s.open(emit && BRANCH),
             emit,
             seed: 0,
+            replay,
         });
         Ok(entry)
     }
@@ -110,7 +131,6 @@ impl Stack {
         s: &mut State<'_, 's, R>,
         name: &'static str,
         origin: Origin,
-        replay: Option<usize>,
     ) -> Result<usize, ReduceError<R::Error>> {
         let frame = self.calls.last().unwrap();
         let label = self.label.take();
@@ -120,7 +140,7 @@ impl Stack {
         } else if frame.emit && keep {
             s.finish(frame.start, name, origin, label, false)?;
         }
-        Ok(self.leave(s, replay))
+        Ok(self.leave(s))
     }
 
     pub fn seed<'s, R: Output<'s>, const REDUCE: bool>(
@@ -168,23 +188,10 @@ impl Stack {
         Ok(true)
     }
 
-    pub fn leave<'s, R: Output<'s>>(
-        &mut self,
-        s: &mut State<'_, 's, R>,
-        replay: Option<usize>,
-    ) -> usize {
+    pub fn leave<'s, R: Output<'s>>(&mut self, s: &mut State<'_, 's, R>) -> usize {
         let frame = self.calls.pop().unwrap();
         // Save before the caller can attach a binding or roll back.
-        if frame.emit
-            && s.nesting.is_none()
-            && let Some(slot) = replay
-        {
-            if let Some(tree) = s.out.tree() {
-                tree.remember(slot, frame.start.output, frame.start.pos, s.pos);
-            } else if let Some(outputs) = &mut s.reductions {
-                outputs.remember(slot, frame.start, s.pos);
-            }
-        }
+        frame.remember(s, Some(s.pos));
         frame.resume
     }
 
@@ -259,7 +266,11 @@ impl Stack {
                 continue;
             };
             if let Some(target) = retry.target {
-                self.calls.truncate(retry.depth.get());
+                // Only calls unwound past their last alternative have
+                // failed. The caller at the retry depth is still active.
+                for frame in self.calls.drain(retry.depth.get()..).rev() {
+                    frame.remember(s, None);
+                }
                 s.rewind(retry.mark);
                 return Some(target.get());
             }

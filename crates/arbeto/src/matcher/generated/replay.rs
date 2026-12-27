@@ -1,6 +1,6 @@
-//! Retain a bounded suffix of output-producing reductions. Marks are
-//! indices in an append-only destination, so backtracking truncates the
-//! journal just as it truncates the destination. No input is borrowed.
+//! Cache selected outcomes for syntax and reduction retries. For reductions,
+//! retain a bounded suffix of output-producing callbacks. Backtracking
+//! truncates that journal just as it truncates the destination.
 use super::{Mark, Origin, Output, ReduceError, State};
 use alloc::vec::Vec;
 
@@ -14,11 +14,57 @@ struct Record {
     children: usize,
 }
 
-#[derive(Default)]
-struct Slot {
+// A slot belongs to one cycle-free rule and one input. Failure has
+// no end position. A successful rule can also have no output.
+pub(in crate::matcher) struct Slot<T> {
     start: usize,
-    end: usize,
-    records: Vec<Record>,
+    end: Option<usize>,
+    pub(in crate::matcher) records: Vec<T>,
+}
+
+pub(in crate::matcher) enum Hit {
+    Failed,
+    Matched { end: usize, count: usize },
+}
+
+impl<T: Copy> Slot<T> {
+    pub(in crate::matcher) fn reset(&mut self) {
+        self.start = usize::MAX;
+        self.records.clear();
+    }
+
+    pub(in crate::matcher) fn probe(&self, pos: usize) -> Option<Hit> {
+        (self.start == pos).then_some(match self.end {
+            Some(end) => Hit::Matched {
+                end,
+                count: self.records.len(),
+            },
+            None => Hit::Failed,
+        })
+    }
+
+    pub(in crate::matcher) fn store(
+        slots: &mut Vec<Self>,
+        slot: usize,
+        start: usize,
+        end: Option<usize>,
+        records: &[T],
+    ) -> bool {
+        if slot >= slots.len() {
+            slots.resize_with(slot + 1, || Self {
+                start: usize::MAX,
+                end: None,
+                records: Vec::new(),
+            });
+        }
+        let saved = &mut slots[slot];
+        let fresh = saved.start == usize::MAX;
+        saved.start = start;
+        saved.end = end;
+        saved.records.clear();
+        saved.records.extend_from_slice(records);
+        fresh
+    }
 }
 
 /// Reusable scratch for generated reductions with shared prefixes.
@@ -26,7 +72,7 @@ struct Slot {
 pub struct Reductions {
     first: usize,
     recent: Vec<Record>,
-    slots: Vec<Slot>,
+    slots: Vec<Slot<Record>>,
 }
 
 impl Reductions {
@@ -34,8 +80,7 @@ impl Reductions {
         self.first = initial;
         self.recent.clear();
         for slot in &mut self.slots {
-            slot.start = usize::MAX;
-            slot.records.clear();
+            slot.reset();
         }
     }
 
@@ -54,39 +99,52 @@ impl Reductions {
         self.recent.push(record);
     }
 
-    pub(super) fn remember(&mut self, slot: usize, start: Mark, end: usize) {
+    pub(super) fn remember(&mut self, slot: usize, start: Mark, end: Option<usize>) {
+        if end.is_none() {
+            Slot::store(&mut self.slots, slot, start.pos, None, &[]);
+            return;
+        }
         let Some(from) = start.output.checked_sub(self.first) else {
             return;
         };
         let Some(records) = self.recent.get(from..) else {
             return;
         };
-        if slot >= self.slots.len() {
-            self.slots.resize_with(slot + 1, || Slot {
-                start: usize::MAX,
-                ..Slot::default()
-            });
-        }
-        let hit = &mut self.slots[slot];
-        hit.start = start.pos;
-        hit.end = end;
-        hit.records.clear();
-        hit.records.extend_from_slice(records);
+        Slot::store(&mut self.slots, slot, start.pos, end, records);
     }
 }
 
 impl<'s, R: Output<'s>> State<'_, 's, R> {
-    pub(super) fn replay_output(&mut self, slot: usize) -> Result<bool, ReduceError<R::Error>> {
-        let Some(hit) = self
-            .reductions
-            .as_deref()
-            .and_then(|r| r.slots.get(slot))
-            .filter(|h| h.start == self.pos)
-        else {
-            return Ok(false);
+    #[inline]
+    pub(super) fn replay(&mut self, slot: usize) -> Result<bool, ReduceError<R::Error>> {
+        let hit = if let Some(tree) = self.out.tree() {
+            tree.replay(slot, self.pos)
+        } else {
+            self.reductions
+                .as_ref()
+                .and_then(|r| r.slots.get(slot))
+                .and_then(|slot| slot.probe(self.pos))
         };
-        let (end, count) = (hit.end, hit.records.len());
-        self.charge(1 + count)?;
+        let (end, count) = match hit {
+            None => return Ok(false),
+            Some(Hit::Failed) => {
+                // The original failure already updated the farthest offset.
+                self.charge(1)?;
+                return Err(self.miss());
+            }
+            Some(Hit::Matched { end, count }) => (end, count),
+        };
+        if R::SYNTAX {
+            self.charge(count.max(1))?;
+        } else {
+            self.charge(1 + count)?;
+            self.replay_output(slot, count)?;
+        }
+        self.pos = end;
+        Ok(true)
+    }
+
+    fn replay_output(&mut self, slot: usize, count: usize) -> Result<(), ReduceError<R::Error>> {
         // Rebase child marks onto the new caller. Replaying through finish
         // also records these values for an enclosing shared prefix.
         for i in 0..count {
@@ -98,8 +156,7 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
             self.pos = r.end;
             self.finish(mark, r.rule, r.origin, r.label, false)?;
         }
-        self.pos = end;
-        Ok(true)
+        Ok(())
     }
 
     pub(super) fn record(

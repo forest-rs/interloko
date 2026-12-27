@@ -69,11 +69,10 @@ fn emit_rule(
             |code, branch| {
                 exclude(code);
                 code.line(format_args!(
-                    "stack.finish::<_, {}, {trivia}, {reduce}>(s, {:?}, {}, {:?})?",
+                    "stack.finish::<_, {}, {trivia}, {reduce}>(s, {:?}, {})?",
                     rule.opening == RuleShape::Inline,
                     target.rule.name,
                     rule.origin(branch),
-                    rule.replay,
                 ));
             },
         );
@@ -138,7 +137,7 @@ fn emit_rule(
     }
     code.open(format_args!("{end} => {{"));
     exclude(code);
-    code.line(format_args!("stack.leave(s, {:?})", rule.replay));
+    code.line("stack.leave(s)");
     code.close("}");
 }
 
@@ -190,18 +189,13 @@ fn emit_body(
             Op::Call(_) | Op::Apply(_) | Op::Parameter(_) => {
                 let child = &rules[&rule.calls[&at].id];
                 let emit = rule.visible();
-                if let Some(slot) = child.replay {
-                    code.line(format_args!(
-                        "if {emit} && s.replay({slot})? {{ pc = {}; continue; }}",
-                        addr(pc)
-                    ));
-                }
                 code.line(format_args!(
-                    "stack.call::<_, {}, {}>(s, {}, {}, {emit})?",
+                    "stack.call::<_, {}, {}>(s, {}, {}, {emit}, {:?})?",
                     child.check_cycle,
                     child.opening == RuleShape::Node,
                     child.entry.unwrap(),
-                    addr(pc)
+                    addr(pc),
+                    child.replay,
                 ));
             }
             Op::Commit { end, branch } => {

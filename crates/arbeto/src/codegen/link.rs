@@ -469,8 +469,8 @@ fn select_replay(rules: &mut Rules<'_, '_>) {
             }
         }
     }
-    // Each slot retains one successful match of at most 512 syntax
-    // entries. Keep the storage limit independent of grammar size.
+    // Each slot retains one outcome with at most 512 syntax entries.
+    // Keep the storage limit independent of grammar size.
     for (slot, id) in shared.into_iter().take(8).enumerate() {
         rules.get_mut(&id).unwrap().replay = Some(slot);
     }
