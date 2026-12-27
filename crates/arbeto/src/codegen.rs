@@ -182,7 +182,7 @@ pub struct Parser {{ tree: ::arbeto::__generated::Tree, {fields} {storage} {triv
         ),
     ];
     writeln!(output, r#"
-#[allow(dead_code)]
+#[allow(dead_code, reason = "consumers choose which parser entry points to use")]
 impl Parser {{
     fn match_tree(&mut self, mut source: &str, offset: usize, limits: ::arbeto::ParseLimits)
         -> Result<(), ReduceError<::core::convert::Infallible>>
@@ -219,14 +219,14 @@ impl Parser {{
             output,
             r#"
 /// Parse a complete source region into a lossless tree with {kind}.
-#[allow(dead_code)]
+#[allow(dead_code, reason = "consumers choose which parser entry points to use")]
 pub fn parse{suffix}(source: &str, offset: usize{arg})
     -> Result<::arbeto::Parse<'static, '_>, ReduceError<::core::convert::Infallible>>
 {{
     Parser::default().parse{suffix}(source, offset{pass})
 }}
 
-#[allow(dead_code)]
+#[allow(dead_code, reason = "consumers choose which parser entry points to use")]
 impl Parser {{
     /// Parse a complete source region with {kind}, reusing the parser's stack.
     pub fn parse{suffix}<'s>(&mut self, source: &'s str, offset: usize{arg})
@@ -255,14 +255,14 @@ impl Parser {{
             let args = alloc::format!("source: {input}, offset: usize, out: &mut R{arg}");
             writeln!(output, r#"
 /// {description} with {kind}.
-#[allow(dead_code)]
+#[allow(dead_code, reason = "consumers choose which parser entry points to use")]
 pub fn {name}<'s, R: Reducer<'static, 's>>({args})
     -> Result<usize, ReduceError<R::Error>>
 {{
     Parser::default().{name}(source, offset, out{pass})
 }}
 
-#[allow(dead_code)]
+#[allow(dead_code, reason = "consumers choose which parser entry points to use")]
 impl Parser {{
     /// {description} with {kind}.
     pub fn {name}<'s, R: Reducer<'static, 's>>(&mut self, {binding}{args})
@@ -301,7 +301,7 @@ fn emit_skip(output: &mut String, grammar: &Grammar<'_>) -> Result<bool, Generat
         output,
         "
 #[inline]
-#[allow(dead_code)]
+#[allow(dead_code, reason = \"raw entry rules can bypass trivia\")]
 fn skip<'s, R: Output<'s>>(s: &mut State<'_, 's, R>) -> Step<R::Error> {{"
     )
     .unwrap();
@@ -486,7 +486,8 @@ impl Rule<'_, '_> {
         let header = alloc::format!(
             r#"
 #[inline]
-#[allow(dead_code, unused_mut, unused_assignments, unused_labels, unused_variables)]
+#[allow(dead_code, unused_mut, unused_assignments, unused_labels, unused_variables,
+    reason = "rule shapes share a template and use different locals and labels")]
 fn rule_{id}<'s, R: Output<'s>>(s: &mut State<'_, 's, R>, emit: bool) -> Step<R::Error> {{
     s.charge(1)?;
     let mark = s.open({open});

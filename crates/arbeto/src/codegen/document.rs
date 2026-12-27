@@ -34,7 +34,7 @@ pub fn document(base: &str, layers: &[&str], root: &str) -> Result<String, Gener
 /// One grammar shared by documents, diagnostics and selectors.
 pub struct Language(::arbeto::Grammar<'static>);
 
-#[allow(dead_code)]
+#[allow(dead_code, reason = "consumers choose which document operations to use")]
 impl Language {{
     /// Compile the same declarations used to generate the parser.
     pub fn new() -> Result<Self, ::arbeto::GrammarError<'static>> {{
