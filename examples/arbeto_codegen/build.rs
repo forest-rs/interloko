@@ -64,6 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("prefixes", languages::prefixes(), "root"),
         ("shapes", languages::shapes(), "root"),
         ("arithmetic", languages::arithmetic(), "expr"),
+        ("assignment", languages::assignment(), "expr"),
         ("ordered", languages::ordered(), "root"),
         ("cuts", languages::cuts(), "root"),
         ("smalltalk", languages::smalltalk(), "method"),

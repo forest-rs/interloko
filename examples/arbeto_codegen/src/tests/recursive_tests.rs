@@ -440,6 +440,33 @@ fn nested_comparison_reuses_the_grown_operand_on_fallback() {
     arithmetic::reduce(&source, 23, &mut ()).unwrap();
 }
 
+mod assignment {
+    include!(concat!(env!("OUT_DIR"), "/assignment.rs"));
+}
+
+#[test]
+fn assignment_fallback_reuses_the_atom_beneath_two_growth_rules() {
+    // After trying the left-hand side, the value branch reaches the
+    // same atom through the seeds of sum and term. Repeating that work
+    // at every parenthesis would exhaust the default allowance.
+    let grammar = crate::languages::assignment();
+    let source = format!("{}1 := 2 + 3 * 4{}", "(".repeat(20), ")".repeat(20));
+    let actual = assignment::parse(&source, 23).unwrap();
+    let expected = grammar.parser().parse("expr", &source, 23).unwrap();
+    assert_eq!(actual.root(), expected.root());
+    assert!(actual.metrics.memo_hits >= 20);
+
+    let mut expressions = Vec::new();
+    let mut out =
+        arbeto::CollectInto::new(&mut expressions, |m| (m.rule == "expr").then_some(m.text));
+    assignment::reduce(&source, 23, &mut out).unwrap();
+    assert_eq!(expressions.len(), 22);
+    assert_eq!(expressions[0], "2 + 3 * 4");
+    for (depth, expr) in expressions[1..].iter().rev().enumerate() {
+        assert_eq!(*expr, &source[depth..source.len() - depth]);
+    }
+}
+
 mod cuts {
     include!(concat!(env!("OUT_DIR"), "/cuts.rs"));
 }

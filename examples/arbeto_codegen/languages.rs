@@ -156,6 +156,18 @@ pub fn arithmetic() -> Grammar<'static> {
     Grammar::compose(base, [subtraction]).unwrap()
 }
 
+pub fn assignment() -> Grammar<'static> {
+    Grammar::compile(
+        "
+        rule expr = lhs:atom `:=` rhs:expr #assign | sum #value
+        rule sum = sum ^`+` term | `-` term | term
+        rule term = term ^`*` atom | atom
+        rule atom = nest(`(`, expr, `)`) | [0-9]
+        ",
+    )
+    .unwrap()
+}
+
 pub fn ordered() -> Grammar<'static> {
     Grammar::compile(
         "
