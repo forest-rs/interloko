@@ -467,6 +467,55 @@ fn assignment_fallback_reuses_the_atom_beneath_two_growth_rules() {
     }
 }
 
+#[test]
+fn failed_operands_report_the_innermost_error_and_reset_between_inputs() {
+    let mut parser = assignment::Parser::default();
+    let source = format!("{}1 + ?{}", "(".repeat(24), ")".repeat(24));
+    let offset = 23 + source.find('?').unwrap();
+    let valid = source.replace('?', "2");
+    for _ in 0..2 {
+        assert_eq!(
+            parser.parse(&source, 23).unwrap_err(),
+            ReduceError::NoMatch { offset }
+        );
+        let mut cursor = source.as_str();
+        let mut values = Vec::new();
+        let mut out = arbeto::CollectInto::new(&mut values, Some);
+        assert_eq!(
+            parser.reduce_prefix(&mut cursor, 23, &mut out),
+            Err(ReduceError::NoMatch { offset })
+        );
+        assert_eq!(cursor, source);
+        assert!(values.is_empty());
+        parser.parse(&valid, 23).unwrap();
+        parser.reduce(&valid, 23, &mut ()).unwrap();
+    }
+}
+
+#[test]
+fn ordinary_reducers_still_observe_callbacks_on_failed_retries() {
+    // The missing ')' causes the first atom to fail after its child
+    // expression succeeds. A reducer may cancel on the second attempt.
+    struct CancelOnRetry(bool);
+    impl arbeto::Reducer<'static, '_> for CancelOnRetry {
+        type Error = ();
+        fn mark(&self) -> usize {
+            0
+        }
+        fn rollback(&mut self, _: usize) {}
+        fn finish(&mut self, item: arbeto::Reduction<'static, '_>, _: usize) -> Result<(), ()> {
+            if item.rule == "expr" && core::mem::replace(&mut self.0, true) {
+                return Err(());
+            }
+            Ok(())
+        }
+    }
+    assert!(matches!(
+        assignment::reduce("(1", 23, &mut CancelOnRetry(false)),
+        Err(ReduceError::Output { .. })
+    ));
+}
+
 mod cuts {
     include!(concat!(env!("OUT_DIR"), "/cuts.rs"));
 }

@@ -107,6 +107,11 @@ fn replay_cannot_hide_a_deeper_attempt_at_the_same_byte() {
         parser.parse_with_limits(input, 37, limit(1)).unwrap_err(),
         ReduceError::NestingLimit { offset: 38 }
     );
+    // A failed child must also be tried again at the deeper level.
+    assert_eq!(
+        parser.parse_with_limits("((x]", 37, limit(1)).unwrap_err(),
+        ReduceError::NestingLimit { offset: 38 }
+    );
     let tree = parser.parse_with_limits(input, 37, limit(2)).unwrap();
     assert_eq!(tree.metrics.memo_entries, 0);
     assert_eq!(tree.root(), parser.parse(input, 37).unwrap().root());

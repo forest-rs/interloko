@@ -4,7 +4,7 @@ use super::{matches_literal, reduction_budget, scan_window, skip_default_trivia}
 use crate::class::ClassRef;
 use crate::{AlternativeId, DeclarationId, ReduceError, Reducer, Reduction, RuleShape, Span};
 
-mod replay;
+pub(super) mod replay;
 pub use replay::Reductions;
 mod stack;
 pub use stack::Stack;
@@ -399,25 +399,6 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
         }
         self.pos += len;
         Ok(())
-    }
-
-    #[inline]
-    pub fn replay(&mut self, slot: usize) -> Result<bool, ReduceError<R::Error>> {
-        if self.nesting.is_some() {
-            return Ok(false);
-        }
-        if let Some(tree) = self.out.tree()
-            && let Some((end, n)) = tree.replay(slot, self.pos)
-        {
-            self.charge(n)?;
-            self.pos = end;
-            return Ok(true);
-        }
-        if R::SYNTAX {
-            Ok(false)
-        } else {
-            self.replay_output(slot)
-        }
     }
 
     #[inline]

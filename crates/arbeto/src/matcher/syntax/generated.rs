@@ -3,14 +3,8 @@
 //! nodes leave holes so closing a rule never moves a deep subtree.
 
 use super::{Entry, Parse, ParseMetrics, RecoveryReport, Table, Vec, symbol::Kind};
+use crate::matcher::generated::replay::{Hit, Slot};
 use crate::{Reduction, RuleShape};
-
-#[derive(Default)]
-struct Replay {
-    start: usize,
-    end: usize,
-    entries: Vec<Entry>,
-}
 
 /// Speculative syntax storage used by the generated parser.
 #[derive(Default)]
@@ -24,7 +18,7 @@ pub struct Tree {
     compacted: Vec<Entry>,
     needs_compaction: bool,
     metrics: ParseMetrics,
-    replay: Vec<Replay>,
+    replay: Vec<Slot<Entry>>,
 }
 
 impl Tree {
@@ -179,20 +173,15 @@ impl Tree {
         };
     }
 
-    pub(in crate::matcher) fn replay(
-        &mut self,
-        slot: usize,
-        position: usize,
-    ) -> Option<(usize, usize)> {
+    pub(in crate::matcher) fn replay(&mut self, slot: usize, position: usize) -> Option<Hit> {
         self.metrics.memo_probes += usize::from(slot < self.replay.len());
-        if let Some(hit) = self.replay.get(slot)
-            && hit.start == position
-            && !hit.entries.is_empty()
+        if let Some(saved) = self.replay.get(slot)
+            && let Some(hit) = saved.probe(position)
         {
             self.metrics.rule_attempts += 1;
             self.metrics.memo_hits += 1;
-            self.entries.extend_from_slice(&hit.entries);
-            return Some((hit.end, hit.entries.len()));
+            self.entries.extend_from_slice(&saved.records);
+            return Some(hit);
         }
         self.metrics.memo_misses += 1;
         None
@@ -203,25 +192,18 @@ impl Tree {
         slot: usize,
         from: usize,
         start: usize,
-        end: usize,
+        end: Option<usize>,
     ) {
-        let entries = &self.entries[from..];
+        let entries = if end.is_some() {
+            &self.entries[from..]
+        } else {
+            &[]
+        };
         // Bound both retained storage and copying under deep nesting.
         // The emitter assigns at most eight slots to any one grammar.
-        if entries.is_empty() || entries.len() > 512 {
-            return;
-        }
-        if slot >= self.replay.len() {
-            self.replay.resize_with(slot + 1, Replay::default);
-        }
-        let saved = &mut self.replay[slot];
-        if saved.entries.is_empty() {
+        if entries.len() <= 512 && Slot::store(&mut self.replay, slot, start, end, entries) {
             self.metrics.memo_entries += 1;
         }
-        saved.entries.clear();
-        saved.entries.extend_from_slice(entries);
-        saved.start = start;
-        saved.end = end;
     }
 
     /// Evaluate the grammar's role table at Rust compile time.
@@ -251,7 +233,7 @@ impl Tree {
         self.needs_compaction = false;
         self.entries.clear();
         for saved in &mut self.replay {
-            saved.entries.clear();
+            saved.reset();
         }
         self.metrics = ParseMetrics::default();
         self.leaf(Kind::Region, 0, 0, None);

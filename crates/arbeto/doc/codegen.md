@@ -196,13 +196,17 @@ an operand once the minus matches. This cut commits the choice inside
 
 When several alternatives start with the same recursive call, try
 [sharing the prefix](crate::ParsedGrammarSource#sharing-a-prefix) in the
-grammar. A failed call can run again on each retry. Generated syntax
-can reuse a successful prefix shared by competing alternatives. It retains
-at most eight matches of up to 512 syntax entries each, cleared between
-inputs. Recognition with `()` and collection with
-[`CollectInto`](crate::CollectInto) can reuse the same prefixes. For
-collection, the parser keeps the most recent output-producing matches
-and replays up to 512 per saved prefix, in order.
+grammar. Sometimes the overlap is indirect. In `` atom `:=` expr | sum ``,
+the first operand of `sum` may itself be an `atom`. Generated parsers can
+reuse a match or mismatch when the second alternative reaches that rule
+at the same byte, even through left-recursive precedence rules.
+
+The parser selects up to eight rules and remembers one outcome per rule
+until the next input. A successful prefix can hold up to 512 syntax entries
+for `parse` or 512 recent output-producing callbacks for
+[`CollectInto`](crate::CollectInto). Recognition with `()` needs only the
+outcome. Larger prefixes can run again. Setting a nesting limit disables
+reuse so the parser checks each opener at the current depth.
 
 Custom reducers run every speculative callback by default, including
 those that can cancel a parse. Deeply nested retries can exhaust the
