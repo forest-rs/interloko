@@ -285,9 +285,12 @@ fn binds(branch: &RuleExpression<'_>, binding: &str) -> bool {
     match branch {
         Named { name, .. } => *name == binding,
         Choice(items) | Sequence(items) => items.iter().any(|e| binds(e, binding)),
-        Optional(e) | OneOrMore(e) | ZeroOrMore(e) | Cut(e) | Transform { input: e, .. } => {
-            binds(e, binding)
-        }
+        Optional(e)
+        | OneOrMore(e)
+        | ZeroOrMore(e)
+        | Cut(e)
+        | Nest { body: e, .. }
+        | Transform { input: e, .. } => binds(e, binding),
         Alternative { inner, .. } => binds(inner, binding),
         _ => false,
     }
@@ -298,6 +301,22 @@ mod tests {
     use super::*;
     use crate::parse_grammar_source;
     use alloc::format;
+
+    #[test]
+    fn selectors_reach_bindings_inside_nesting_delimiters() {
+        let grammar = Grammar::compile(
+            "
+            rule list = nest(`[`, item:word (`,` item:word)*, `]`)
+            rule word token = [a-z]+
+        ",
+        )
+        .unwrap();
+        let selectors = Selectors::highlights(&grammar, &[("", "list:item @value")]).unwrap();
+        assert_eq!(
+            crate::highlight::render(&grammar, "list", "[oak, elm]", &selectors).unwrap(),
+            "1..4 value \"oak\"\n6..9 value \"elm\"\n"
+        );
+    }
 
     #[test]
     fn all_files_in_an_active_layer_are_checked_and_applied_in_order() {
