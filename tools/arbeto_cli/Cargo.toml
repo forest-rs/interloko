@@ -1,0 +1,19 @@
+[package]
+name = "arbeto_cli"
+description = "Inspect and run Arbeto grammars"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "arbeto"
+path = "src/main.rs"
+
+[dependencies]
+arbeto = { workspace = true, features = ["codegen"] }
+arbeto_railroad = { path = "../../crates/arbeto_railroad" }
+
+[lints]
+workspace = true

@@ -13,6 +13,7 @@ members = [
     "examples/generic_area",
     "examples/host_backed_area",
     "examples/rich_values",
+    "tools/arbeto_cli",
     "tools/interloko_corpus",
     "tools/interloko_diagnostics",
     "tools/interloko_lab",

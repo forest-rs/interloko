@@ -19,6 +19,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "arbeto_cli"
+version = "0.1.0"
+dependencies = [
+ "arbeto",
+ "arbeto_railroad",
+]
+
+[[package]]
 name = "arbeto_codegen_example"
 version = "0.1.0"
 dependencies = [
