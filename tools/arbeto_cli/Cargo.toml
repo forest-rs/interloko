@@ -10,6 +10,8 @@ license.workspace = true
 [[bin]]
 name = "arbeto"
 path = "src/main.rs"
+# Keep the library at target/doc/arbeto. The command has --help and a guide.
+doc = false
 
 [dependencies]
 arbeto = { workspace = true, features = ["codegen"] }
