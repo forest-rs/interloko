@@ -1,0 +1,12 @@
+svg { background:#fcfcf9; color:#243b50; }
+svg path, svg circle { stroke:#597081; fill:none; stroke-width:1.8; }
+svg .end, svg polygon { fill:#597081; }
+svg text { fill:currentColor; font:600 14px ui-monospace,Menlo,Consolas,monospace; text-anchor:middle; white-space:pre; }
+svg rect { stroke-width:1.3; stroke:currentColor; }
+svg .rule { color:#165493; fill:#e5f2ff; }
+svg .literal { color:#904006; fill:#ffedd7; }
+svg .class { color:#056654; fill:#dff5ea; }
+svg .test { color:#70448d; fill:#f5ecff; stroke-dasharray:4 3; }
+svg .note { font-size:12px; fill:#745389; }
+svg a:hover rect, svg a:focus rect { fill:#bfddff; stroke-width:2.5; }
+svg rect.paper { fill:#fcfcf9; stroke:none }

@@ -2,6 +2,7 @@
 members = [
     "crates/interloko_compiler",
     "crates/arbeto",
+    "crates/arbeto_railroad",
     "crates/interloko_model",
     "crates/interloko_runtime",
     "examples/arbeto_codegen",

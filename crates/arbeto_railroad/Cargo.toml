@@ -1,0 +1,14 @@
+[package]
+name = "arbeto_railroad"
+description = "Linked railroad diagrams for Arbeto grammars"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+arbeto.workspace = true
+
+[lints]
+workspace = true
