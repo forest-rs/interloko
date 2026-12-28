@@ -83,8 +83,16 @@ pub(crate) struct Application {
     pub end: usize,
 }
 
+#[derive(Clone, Copy)]
+enum ChoiceSite<'a> {
+    Rule(&'a str, &'a [Origin]),
+    Nested(bool),
+    Repeated,
+}
+
 struct Pool<'a, 'g> {
     layer: NonZeroU32,
+    token: bool,
     terminals: BTreeMap<Terminal<'g>, usize>,
     arguments: Vec<&'a [RuleExpression<'g>]>,
     params: &'a [&'g str],
@@ -218,12 +226,14 @@ impl<'g> Program<'g> {
         };
         let mut pool = Pool {
             layer: grammar.layer_id(),
+            token: false,
             terminals: BTreeMap::new(),
             arguments: Vec::new(),
             params: &[],
         };
         for direct in grammar.direct_rules() {
             let rule = grammar.effective_body(direct);
+            pool.token = rule.shape == RuleShape::Token;
             pool.params = &rule.params;
             let origins = grammar.origins(rule.name);
             let mut expr = &rule.expression;
@@ -233,7 +243,12 @@ impl<'g> Program<'g> {
             }
             let start = program.code.len();
             if let RuleExpression::Choice(items) = expr {
-                program.lower_choice(grammar, items, &mut pool, true, Some((rule.name, origins)));
+                program.lower_choice(
+                    grammar,
+                    items,
+                    &mut pool,
+                    ChoiceSite::Rule(rule.name, origins),
+                );
             } else {
                 program.lower(grammar, expr, &mut pool, Scope::RULE);
             }
@@ -359,8 +374,7 @@ impl<'g> Program<'g> {
         grammar: &'a Grammar<'g>,
         items: &'a [RuleExpression<'g>],
         pool: &mut Pool<'a, 'g>,
-        forward_label: bool,
-        top_level: Option<(&str, &[Origin])>,
+        site: ChoiceSite<'_>,
     ) {
         if items.is_empty() {
             self.code.push(Op::Fail);
@@ -368,6 +382,12 @@ impl<'g> Program<'g> {
         }
         self.code.push(Op::Choice);
         let mut exits = Vec::with_capacity(items.len());
+        let mut earlier = matches!(site, ChoiceSite::Repeated).then_some(0u128);
+        let forward_label = match site {
+            ChoiceSite::Rule(..) => true,
+            ChoiceSite::Nested(forward) => forward,
+            ChoiceSite::Repeated => false,
+        };
         for (index, item) in items.iter().enumerate() {
             let retry = index + 1 < items.len();
             let start = self.code.len();
@@ -375,7 +395,7 @@ impl<'g> Program<'g> {
             // Only the outer choice of an edited rule has origins. Every
             // retry selects its own author relative to the same rule owner.
             let params = pool.params;
-            let author = if let Some((name, origins)) = top_level
+            let author = if let ChoiceSite::Rule(name, origins) = site
                 && let Some(&origin) = origins.get(index)
             {
                 self.code.push(Op::Branch(origin.depth));
@@ -395,6 +415,9 @@ impl<'g> Program<'g> {
                 // Unchecked composition may leave an incompatible arm.
                 self.code.push(Op::Fail);
             }
+            if let Some(mask) = earlier {
+                earlier = self.batch_class_arm(start + 1, mask);
+            }
             pool.params = params;
             exits.push(self.code.len());
             self.code.push(Op::Fail);
@@ -410,9 +433,29 @@ impl<'g> Program<'g> {
         for (index, exit) in exits.into_iter().enumerate() {
             self.code[exit] = Op::Commit {
                 end,
-                branch: top_level.map(|_| index),
+                branch: matches!(site, ChoiceSite::Rule(..)).then_some(index),
             };
         }
+    }
+
+    // In a token like ([\\] [^\n] | [^"\\])*, a bare class can take
+    // a whole run if every character it consumes must miss earlier arms.
+    // Prove this only for arms starting with an ASCII-only class. Calls,
+    // nullable prefixes and literals (which may skip trivia) stop the proof.
+    fn batch_class_arm(&mut self, start: usize, earlier: u128) -> Option<u128> {
+        let Op::Match(index) = *self.code.get(start)? else {
+            return None;
+        };
+        let class = self.terminal(index).1?.view();
+        let next = (!class.negated && class.unicode.is_empty()).then_some(earlier | class.ascii);
+        if self.code.len() == start + 1 && class.ascii & earlier == 0 {
+            // The existing + scanner preserves the authored expression and
+            // uses the same byte limits in the interpreter and generated code.
+            self.code[start] = Op::Run(Guard::Required);
+            self.code.push(Op::Match(index));
+            self.code.push(Op::Repeat(start + 1));
+        }
+        next
     }
 
     fn lower<'a>(
@@ -481,19 +524,31 @@ impl<'g> Program<'g> {
                     *test = Op::KeywordBoundary(text);
                 }
             }
-            Choice(items) => self.lower_choice(grammar, items, pool, scope.forward_label, None),
+            Choice(items) => self.lower_choice(
+                grammar,
+                items,
+                pool,
+                ChoiceSite::Nested(scope.forward_label),
+            ),
             Optional(inner) | ZeroOrMore(inner) | OneOrMore(inner) | And(inner) | Not(inner) => {
                 let start = self.code.len();
                 self.code.push(Op::Try(Guard::Required));
-                self.lower(
-                    grammar,
-                    inner,
-                    pool,
-                    Scope {
-                        forward_label: scope.forward_label && matches!(expr, Optional(_)),
-                        cut: CutTarget::Ignore,
-                    },
-                );
+                if pool.token
+                    && let Choice(items) = inner.as_ref()
+                    && matches!(expr, ZeroOrMore(_) | OneOrMore(_))
+                {
+                    self.lower_choice(grammar, items, pool, ChoiceSite::Repeated);
+                } else {
+                    self.lower(
+                        grammar,
+                        inner,
+                        pool,
+                        Scope {
+                            forward_label: scope.forward_label && matches!(expr, Optional(_)),
+                            cut: CutTarget::Ignore,
+                        },
+                    );
+                }
                 let end = self.code.len() + 1;
                 self.code.push(match expr {
                     Optional(_) => Op::Accept,
@@ -1225,6 +1280,46 @@ mod tests {
             };
             assert_eq!(collect(&fast), collect(&general), "{text}");
         }
+    }
+
+    #[test]
+    fn repeated_token_choices_batch_only_unambiguous_class_arms() {
+        let g = Grammar::compile(
+            r#"
+                rule quoted raw token = ["] ([\\] [^\n] | [^"\\])* ["]
+                rule overlap raw token = ([x] [!] | [ax])+
+                rule unicode raw token = ([λ] [!] | [aλ])+
+                rule indirect raw token = (prefix [!] | [ax])*
+                rule prefix raw = [x]
+                rule visible raw = ([a] | [b])+
+                rule suffix raw token = ([a] [b] | [c])+ [!]
+            "#,
+        )
+        .unwrap();
+        let p = &g.program;
+        let runs = |index| {
+            p.code[p.definition(index).body.clone()]
+                .iter()
+                .filter(|op| matches!(op, Op::Run(_)))
+                .count()
+        };
+        assert_eq!(runs(0), 1);
+        for index in 1..=5 {
+            assert_eq!(runs(index), 0);
+        }
+        assert_eq!(runs(6), 1);
+        for (name, input) in [
+            ("quoted", r#""aλ🦀\"b""#),
+            ("overlap", "ax!"),
+            ("unicode", "aλ!"),
+            ("indirect", "ax!"),
+            ("suffix", "abcccab!"),
+        ] {
+            let tree = g.parser().parse(name, input, 20).unwrap();
+            assert_eq!(tree.matched().unwrap().text(), input);
+        }
+        let tree = g.parser().parse("visible", "aaabb", 0).unwrap();
+        assert_eq!(tree.root().leaves().count(), 5);
     }
 
     #[test]

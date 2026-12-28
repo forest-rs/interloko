@@ -156,11 +156,18 @@ fn moo_block_comments_and_ordered_keyword_choices() {
         include_str!("../../../arbeto_moo/sample.moo"),
         "/*π*/ if (a) /* λ */ RETURN /*x*/ #22; endif /**/",
         "returning = 1; return returning;",
+        r#"return "aλ🦀\"quoted\" after";"#,
     ] {
         moo::reduce(source, 0, &mut ()).unwrap();
         compare(&grammar, "verb", source, moo::reduce);
     }
-    for source in ["/*", "return /* unfinished", "return /*α*/ +;", "//"] {
+    for source in [
+        "/*",
+        "return /* unfinished",
+        "return /*α*/ +;",
+        "//",
+        r#"return "unfinished\"#,
+    ] {
         compare(&grammar, "verb", source, moo::reduce);
     }
 }
@@ -243,6 +250,7 @@ fn generated_syntax_omits_speculative_inline_and_collapsed_nodes() {
         "/*λ*/ return /*x*/ ((1 + 2) * 3); /**/",
         "if (a) return #1; else return b:call(2); endif",
         "returning = 1; return returning;",
+        r#"return "aλ🦀\"quoted\" after";"#,
         "/* empty */",
         "",
     ] {
