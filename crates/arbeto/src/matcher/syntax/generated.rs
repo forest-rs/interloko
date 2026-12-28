@@ -1,6 +1,6 @@
 //! Write directly into the same preorder index as interpreted syntax.
-//! A retry simply truncates the speculative suffix. Inline and collapsed
-//! nodes leave holes so closing a rule never moves a deep subtree.
+//! A retry truncates the speculative suffix. An elided wrapper can give
+//! its slot to a single leaf. Larger subtrees stay put until compaction.
 
 use super::{Entry, Parse, ParseMetrics, RecoveryReport, Table, Vec, symbol::Kind};
 use crate::matcher::generated::replay::{Hit, Slot};
@@ -153,6 +153,12 @@ impl Tree {
                             && !entry.code.trivia(&self.table)
                     }))
             {
+                // A single leaf can take its wrapper's slot immediately.
+                // Moving larger subtrees here could make deep chains quadratic.
+                if child == first && first + 1 == self.entries.len() {
+                    self.entries.swap_remove(from);
+                    return;
+                }
                 // A later rollback can make this conservative. A replay
                 // of these entries still needs compaction until the next input.
                 self.needs_compaction = true;
@@ -349,5 +355,48 @@ impl Tree {
         }
         debug_assert!(self.open.is_empty());
         debug_assert_eq!(entries.len(), self.compact_len());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AlternativeId, DeclarationId, Span};
+
+    #[test]
+    fn nested_wrappers_leave_a_contiguous_leaf_for_replay_and_rollback() {
+        const NAMES: &[&str] = &["wrapper", "λ"];
+        const KINDS: &[crate::SyntaxKind<'static>] = &Tree::kinds::<9>(NAMES, 1);
+        let mut tree = Tree::default();
+        tree.start(NAMES, KINDS);
+        let matched = Reduction {
+            rule: "wrapper",
+            span: Span::new(7, 9),
+            text: "λ",
+            origin: AlternativeId {
+                declaration: DeclarationId(0),
+                index: 0,
+            },
+            alternative_name: None,
+        };
+        let start = tree.len();
+        tree.open(true);
+        tree.open(true);
+        tree.literal(1, 2);
+        tree.close(start + 1, matched, RuleShape::Collapse, None);
+        tree.close(start, matched, RuleShape::Inline, None);
+        assert_eq!(tree.len(), start + 1);
+        assert!(!tree.needs_compaction);
+
+        tree.remember(0, start, 0, Some(2));
+        tree.rollback(start);
+        assert!(tree.replay(0, 0).is_some());
+        let result = tree.finish("λ", 7);
+        let leaf = result.root().children().next().unwrap();
+        assert_eq!(leaf.span(), matched.span);
+        assert_eq!(
+            leaf.element().kind,
+            crate::SyntaxKind::Literal { value: "λ" }
+        );
     }
 }
