@@ -12,6 +12,7 @@
 //!
 //! ## Language tools and features
 //!
+//! - [Query a tree for related nodes](Selectors::matches), such as functions and their parameters.
 //! - [Highlight source or a retained tree](highlight) with [Selectors]. No feature required.
 #![cfg_attr(
     feature = "format",
@@ -76,7 +77,7 @@ pub use matcher::{
     CollectInto, Parse, ParseExplanation, Parser, RecoveryReport, ReduceError, Reducer, Reduction,
     RuleContext, RuleRead, SyntaxElement, SyntaxEvent, SyntaxNode, SyntaxTree,
 };
-pub use selectors::{SelectorError, SelectorErrorKind, Selectors};
+pub use selectors::{SelectorError, SelectorErrorKind, SelectorMatch, Selectors};
 pub use source::{
     GrammarSourceHeader, ParsedGrammarSource, parse_grammar_action,
     parse_grammar_action_with_bindings, parse_grammar_source, parse_rule_expression,

@@ -31,6 +31,8 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
   `highlight::utf16_ranges` without allocating a lookup table.
 - Highlight comments and directives separately with selectors such as
   `trivia#comment` when the trivia rule calls each helper directly.
+- Group selected nodes with their direct captures using `Selectors::matches`.
+  Repeated bindings keep their source order, including in nested matches.
 
 ### Changed
 
@@ -42,6 +44,7 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 
 ### Fixed
 
+- Selectors recognize bindings in the body of `nest(...)`.
 - Generated parsers can reuse shared prefixes reached through
   left-recursive expression rules. Nested parentheses in assignment
   expressions could previously exhaust the work limit after a few levels.

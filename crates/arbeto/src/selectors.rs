@@ -3,7 +3,9 @@
 
 use alloc::{collections::BTreeMap, string::String};
 
-use crate::{AlternativeId, Grammar, RuleExpression, RuleShape, SyntaxElement, TriviaPolicy};
+use crate::{
+    AlternativeId, Grammar, RuleExpression, RuleShape, SyntaxElement, SyntaxNode, TriviaPolicy,
+};
 
 /// A selector file failed to compile. Locations refer to the supplying layer.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -88,6 +90,35 @@ pub struct Selectors<'r> {
 struct Roles<'r> {
     node: Option<&'r str>,
     bindings: BTreeMap<&'r str, &'r str>,
+}
+
+/// One node selected by [`Selectors::matches`] and its local captures.
+#[derive(Clone, Copy, Debug)]
+pub struct SelectorMatch<'q, 'r, 'a, 'g, 's> {
+    /// Role assigned to the node, without the leading `@`.
+    pub role: &'r str,
+    /// The matched subtree, including its original source span.
+    pub node: SyntaxNode<'a, 'g, 's>,
+    bindings: &'q BTreeMap<&'r str, &'r str>,
+}
+
+impl<'r, 'a, 'g, 's> SelectorMatch<'_, 'r, 'a, 'g, 's> {
+    /// Selected direct children in source order, paired with their binding roles.
+    /// Repeated bindings yield one capture per occurrence. Absent bindings
+    /// yield none. A child's own node role belongs to a separate match.
+    pub fn captures(self) -> impl Iterator<Item = (&'r str, SyntaxNode<'a, 'g, 's>)> {
+        self.node.children().filter_map(move |child| {
+            let role = *self.bindings.get(child.element().binding_name?)?;
+            Some((role, child))
+        })
+    }
+
+    /// First capture with this role, omitting the leading `@`.
+    #[must_use]
+    pub fn capture(self, role: &str) -> Option<SyntaxNode<'a, 'g, 's>> {
+        self.captures()
+            .find_map(|(name, node)| (name == role).then_some(node))
+    }
 }
 
 impl<'r> Selectors<'r> {
@@ -250,6 +281,51 @@ impl<'r> Selectors<'r> {
         self
     }
 
+    /// Find groups of related nodes in preorder, including `root` itself.
+    ///
+    /// A node selector starts a match. Binding selectors on the same branch
+    /// supply [captures](SelectorMatch::captures) within it. Binding selectors
+    /// alone and [fallback roles](Self::with_fallback) never start matches.
+    /// Both traversal and capture lookup borrow the tree without allocating.
+    ///
+    /// ```rust
+    /// use arbeto::{Grammar, Selectors};
+    ///
+    /// let grammar = Grammar::compile("
+    ///     rule function = `fn` name:word `(` (param:word (`,` param:word)*)? `)`
+    ///     rule word token = [a-z]+
+    /// ")?;
+    /// let query = "
+    ///     function @definition.function
+    ///     function:name @name
+    ///     function:param @parameter
+    /// ";
+    /// let selectors = Selectors::compile(&grammar, "query", &[("", query)], |_| true)?;
+    /// let parsed = grammar.parser().parse("function", "fn add(x, y)", 0)?;
+    /// let function = selectors.matches(parsed.root()).next().unwrap();
+    /// assert_eq!(function.role, "definition.function");
+    /// assert_eq!(function.capture("name").unwrap().text(), "add");
+    /// let parameters: Vec<_> = function.captures()
+    ///     .filter(|(role, _)| *role == "parameter")
+    ///     .map(|(_, node)| node.text())
+    ///     .collect();
+    /// assert_eq!(parameters, ["x", "y"]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn matches<'q, 'a, 'g, 's>(
+        &'q self,
+        root: SyntaxNode<'a, 'g, 's>,
+    ) -> impl Iterator<Item = SelectorMatch<'q, 'r, 'a, 'g, 's>> {
+        root.walk().filter_map(move |node| {
+            let roles = self.branches.get(&node.element().origin?)?;
+            Some(SelectorMatch {
+                role: roles.node?,
+                node,
+                bindings: &roles.bindings,
+            })
+        })
+    }
+
     /// Look up the role of a branch without consulting its parent.
     pub fn get(&self, element: SyntaxElement<'_, '_>) -> Option<&'r str> {
         element
@@ -315,6 +391,66 @@ mod tests {
         assert_eq!(
             crate::highlight::render(&grammar, "list", "[oak, elm]", &selectors).unwrap(),
             "1..4 value \"oak\"\n6..9 value \"elm\"\n"
+        );
+    }
+
+    #[test]
+    fn matches_group_direct_bindings_even_when_children_match_in_turn() {
+        let grammar = Grammar::compile(
+            "
+            rule call = name:word `(` (arg:call (sep:`,` arg:call)*)? `)`
+            rule word token = [a-z]+
+        ",
+        )
+        .unwrap();
+        let query = "
+            call @call
+            call:arg @argument
+            call:sep @separator
+            word @identifier
+        ";
+        let selectors = Selectors::compile(&grammar, "query", &[("", query)], |_| true).unwrap();
+        let parsed = grammar.parser().parse("call", "f(a(), b())", 20).unwrap();
+        let mut matches = selectors.matches(parsed.root());
+        let outer = matches.next().unwrap();
+        assert_eq!(outer.node.span(), crate::Span::new(20, 31));
+        assert!(outer.capture("identifier").is_none());
+        let first = outer.capture("argument").unwrap();
+        assert_eq!(first.span(), crate::Span::new(22, 25));
+        assert!(
+            outer
+                .captures()
+                .map(|(role, node)| (role, node.text()))
+                .eq([("argument", "a()"), ("separator", ","), ("argument", "b()")])
+        );
+        assert!(matches.map(|m| (m.role, m.node.text())).eq([
+            ("identifier", "f"),
+            ("call", "a()"),
+            ("identifier", "a"),
+            ("call", "b()"),
+            ("identifier", "b"),
+        ]));
+        let mut nested = selectors.matches(first);
+        assert_eq!(nested.next().unwrap().captures().count(), 0);
+        assert_eq!(nested.next().unwrap().node.text(), "a");
+        assert!(nested.next().is_none());
+    }
+
+    #[test]
+    fn only_explicit_node_roles_start_matches() {
+        let grammar = Grammar::compile("rule item = name:[a-z] #named | [!] #other").unwrap();
+        let query = "item#other @other\nitem:name @name";
+        let selectors = Selectors::compile(&grammar, "query", &[("", query)], |_| true)
+            .unwrap()
+            .with_fallback(|_| Some("fallback"));
+        let named = grammar.parser().parse("item", "a", 0).unwrap();
+        assert!(selectors.matches(named.root()).next().is_none());
+        let other = grammar.parser().parse("item", "!", 0).unwrap();
+        assert!(
+            selectors
+                .matches(other.root())
+                .map(|m| m.role)
+                .eq(["other"])
         );
     }
 
