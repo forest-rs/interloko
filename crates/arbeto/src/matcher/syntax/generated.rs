@@ -1,6 +1,7 @@
 //! Write directly into the same preorder index as interpreted syntax.
 //! A retry truncates the speculative suffix. An elided wrapper can give
-//! its slot to a single leaf. Larger subtrees stay put until compaction.
+//! its slot to a single leaf. Large shared operands leave a reference to
+//! their children, expanded once while compacting the winning tree.
 
 use super::{Entry, Parse, ParseMetrics, RecoveryReport, Table, Vec, symbol::Kind};
 use crate::matcher::generated::replay::{Hit, Slot};
@@ -13,12 +14,16 @@ pub struct Tree {
     entries: Vec<Entry>,
     pub(in crate::matcher) root: usize,
     open: Vec<(usize, usize)>,
-    // Only scoped parses with collapsed branches or relocated headers
-    // need a second reusable buffer.
+    // Scoped parses can reuse the final index across compactions.
     compacted: Vec<Entry>,
     needs_compaction: bool,
     metrics: ParseMetrics,
     replay: Vec<Slot<Entry>>,
+    // Linked subtrees live until the next input, even if a retry
+    // truncates their parent or replaces the original memo slot.
+    fragments: Vec<Entry>,
+    // Parent slice and next entry when descending into a fragment.
+    resumes: Vec<(usize, usize)>,
 }
 
 impl Tree {
@@ -200,16 +205,56 @@ impl Tree {
         start: usize,
         end: Option<usize>,
     ) {
+        // Copying short prefixes costs less than linking and expanding
+        // them. Switch before repeated copies exhaust the work allowance.
+        const SHARE_AT: usize = 192;
         let entries = if end.is_some() {
+            if self.entries.len() - from >= SHARE_AT {
+                self.share_subtree(from);
+            }
             &self.entries[from..]
         } else {
             &[]
         };
-        // Bound both retained storage and copying under deep nesting.
-        // The emitter assigns at most eight slots to any one grammar.
+        // A forest or a relocated root may still be too large to cache.
         if entries.len() <= 512 && Slot::store(&mut self.replay, slot, start, end, entries) {
             self.metrics.memo_entries += 1;
         }
+    }
+
+    // A large match can be part of many enclosing retries. Keep its
+    // children once, leaving each caller its own root to bind. Nested
+    // fragments can only refer to earlier fragments of this input.
+    fn share_subtree(&mut self, from: usize) {
+        let records = &self.entries[from..];
+        let root = records[0];
+        let last = records.last().unwrap();
+        // Only split a single consuming root. A back-link to this root
+        // needs its header and children to stay in the same slice.
+        if root.subtree_len != records.len()
+            || root.width == 0
+            || (last.code.marker() && last.subtree_len == records.len())
+        {
+            return;
+        }
+        // Replaying an existing match earns no additional space. Bound
+        // the total copied, even for speculative branches that roll back.
+        let index = self.fragments.len();
+        if records.len() > self.metrics.nodes_recorded - index {
+            return;
+        }
+        let children = expanded_len(&records[1..], &self.fragments);
+        self.fragments.extend_from_slice(records);
+        // The saved header holds the raw length and expanded child count.
+        self.fragments[index].width = children;
+        self.entries.truncate(from + 2);
+        self.entries[from].subtree_len = 2;
+        self.entries[from + 1] = Entry {
+            code: self.entries[0].code,
+            width: index,
+            subtree_len: 1,
+        };
+        self.needs_compaction = true;
     }
 
     /// Evaluate the grammar's role table at Rust compile time.
@@ -237,6 +282,7 @@ impl Tree {
     ) {
         self.table = Table::fixed(names, kinds);
         self.needs_compaction = false;
+        self.fragments.clear();
         self.entries.clear();
         for saved in &mut self.replay {
             saved.reset();
@@ -307,6 +353,9 @@ impl Tree {
     }
 
     fn compact_len(&self) -> usize {
+        if !self.fragments.is_empty() {
+            return 1 + expanded_len(&self.entries[1..], &self.fragments);
+        }
         // A relocated header contributes one entry. The adjacent
         // back-link and the ordinary holes left by collapsed rules do not.
         self.entries
@@ -316,46 +365,104 @@ impl Tree {
             + 1
     }
 
-    // Pair each branch's end in scratch with its start in the output
-    // to compute subtree lengths without revisiting any descendants.
     fn compact(&mut self, entries: &mut Vec<Entry>) {
         entries.clear();
-        for (i, &entry) in self.entries.iter().enumerate() {
-            // A stored header is followed by its back-link. Elided slots
-            // also use region markers but have zero subtree length.
-            let relocated = self
-                .entries
+        if self.fragments.is_empty() {
+            self.compact_range::<false>(entries, 0, 0);
+        } else {
+            // Give every slice a disjoint range of positions so closing
+            // a child cannot accidentally close a branch in its caller.
+            let mut base = self.fragments.len();
+            let mut from = 0;
+            loop {
+                if let Some((marker, child)) = self.compact_range::<true>(entries, base, from) {
+                    self.resumes.push((base, marker + 1));
+                    base = child;
+                    from = 1; // The caller already wrote the bound root.
+                } else if let Some((parent, next)) = self.resumes.pop() {
+                    base = parent;
+                    from = next;
+                    close_branches(&mut self.open, entries, base + from);
+                } else {
+                    break;
+                }
+            }
+        }
+        debug_assert!(self.open.is_empty());
+        debug_assert_eq!(entries.len(), self.compact_len());
+    }
+
+    // Emit up to the next reference, returning its position and target.
+    // Ordinary compaction can scan straight through without testing for
+    // references. Pair scratch ends with output starts to fix up lengths.
+    fn compact_range<const LINKED: bool>(
+        &mut self,
+        entries: &mut Vec<Entry>,
+        base: usize,
+        from: usize,
+    ) -> Option<(usize, usize)> {
+        let input = if !LINKED || base == self.fragments.len() {
+            &self.entries[..]
+        } else {
+            &self.fragments[base..base + self.fragments[base].subtree_len]
+        };
+        for (i, &entry) in input.iter().enumerate().skip(from) {
+            if LINKED && entry.subtree_len == 1 && entry.code.marker() && i != 0 {
+                return Some((i, entry.width));
+            }
+            // A zero-length region marker is a hole, a single entry
+            // links a fragment, and a longer one relocates the header
+            // immediately before it.
+            let relocated = input
                 .get(i + 1)
-                .is_some_and(|next| next.subtree_len != 0 && next.code.marker());
+                .is_some_and(|next| next.subtree_len > 1 && next.code.marker());
             if entry.subtree_len != 0 && (i == 0 || (!entry.code.marker() && !relocated)) {
                 let mut node = entry;
                 loop {
                     let end = i + node.subtree_len;
                     if node.subtree_len > 1 {
-                        self.open.push((end, entries.len()));
+                        self.open.push((base + end, entries.len()));
                     }
                     entries.push(node);
-                    let link = &self.entries[end - 1];
+                    let link = &input[end - 1];
                     if node.subtree_len <= 1
                         || !link.code.marker()
                         || link.subtree_len != node.subtree_len
                     {
                         break;
                     }
-                    node = self.entries[end - 2];
+                    node = input[end - 2];
                 }
             }
-            while let Some(&(end, start)) = self.open.last() {
-                if end != i + 1 {
-                    break;
-                }
-                entries[start].subtree_len = entries.len() - start;
-                self.open.pop();
-            }
+            close_branches(&mut self.open, entries, base + i + 1);
         }
-        debug_assert!(self.open.is_empty());
-        debug_assert_eq!(entries.len(), self.compact_len());
+        None
     }
+}
+
+fn close_branches(open: &mut Vec<(usize, usize)>, entries: &mut [Entry], position: usize) {
+    while let Some(&(end, start)) = open.last() {
+        if end != position {
+            break;
+        }
+        entries[start].subtree_len = entries.len() - start;
+        open.pop();
+    }
+}
+
+// Each fragment header already accounts for any older fragments inside
+// it. Count only this slice, even for a long chain of nested references.
+fn expanded_len(entries: &[Entry], fragments: &[Entry]) -> usize {
+    entries
+        .iter()
+        .map(|e| {
+            if e.subtree_len == 1 && e.code.marker() {
+                fragments[e.width].width
+            } else {
+                usize::from(e.subtree_len != 0 && !e.code.marker())
+            }
+        })
+        .sum()
 }
 
 #[cfg(test)]
