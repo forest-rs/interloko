@@ -27,3 +27,8 @@ code { display:block; white-space:pre-wrap; overflow-wrap:anywhere; padding-top:
 @media(max-width:720px) { nav { position:static; width:auto; max-height:12rem } main { margin:0 } }
 footer { margin-top:12px; color:#596d78; font-size:13px; line-height:1.9 }
 footer a { color:#175d9d; margin-left:6px; font:13px ui-monospace,Menlo,monospace }
+aside { margin:24px 0; padding:12px 18px; color:#065b4c; background:#dff5ea; border-left:4px solid currentColor }
+aside.error { color:#9c3426; background:#fce9e2 }
+aside a { font-weight:600; text-decoration:underline }
+svg .hit, svg .failure { font-size:12px; fill:#02735d }
+svg .failure { fill:#b0392a }

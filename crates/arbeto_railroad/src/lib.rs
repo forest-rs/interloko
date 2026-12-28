@@ -2,7 +2,8 @@
 //!
 //! [`html`] connects the effective rules of a grammar, including any dialect
 //! layers. [`svg`] draws a single expression for embedding in documentation.
-//! Both return self-contained markup without scripts or external assets.
+//! Use [`Trace::parse`] to annotate diagrams with evidence from a sample.
+//! The renderers return self-contained markup without scripts or external assets.
 //!
 //! ```rust
 //! use arbeto::Grammar;
@@ -22,7 +23,9 @@
 
 extern crate alloc;
 
+mod trace;
 mod track;
+pub use trace::Trace;
 
 use alloc::{
     borrow::ToOwned,
@@ -95,6 +98,10 @@ fn diagram(rule: &SourceAuthoredRule<'_>, rail: Track, embedded: bool) -> String
 /// References to shadowed or ambiguous definitions stay unlinked.
 #[must_use]
 pub fn html(grammar: &Grammar<'_>) -> String {
+    atlas(grammar, None)
+}
+
+fn atlas(grammar: &Grammar<'_>, trace: Option<&Trace<'_, '_>>) -> String {
     let name = escape(grammar.name().unwrap_or("Grammar"));
     let rules = grammar.effective_rules();
     let graph = grammar.analyze();
@@ -121,6 +128,9 @@ pub fn html(grammar: &Grammar<'_>) -> String {
     page.push_str(r#"</nav><main><header><b>Railroad diagrams</b>
 <p>Read left to right. Choices are tried from the top down. Follow a blue rule to its definition.</p>
 <span>Rule</span> <span>Literal</span> <span>Class</span> <span>Condition</span></header>"#);
+    if let Some(trace) = trace {
+        trace.summary(&mut page);
+    }
     for entry in rules {
         let rule = entry.rule;
         let id = escape(rule.name);
@@ -135,7 +145,23 @@ pub fn html(grammar: &Grammar<'_>) -> String {
                 links.remove(call.name);
             }
         }
-        let rail = Track::expression(&rule.expression, Some(&links), &rule.params);
+        let draw = |expr| Track::expression(expr, Some(&links), &rule.params);
+        let rail = if let Some(trace) = trace {
+            // Pair branches in display order, retaining their authored IDs
+            // even when a dialect prepended or reordered alternatives.
+            let alternatives = rule.expression.alternatives();
+            let mut rows = alternatives
+                .iter()
+                .zip(grammar.alternative_ids(entry.id))
+                .map(|(expr, id)| trace.mark(draw(expr), id));
+            if alternatives.len() == 1 {
+                rows.next().unwrap()
+            } else {
+                Track::choice(rows)
+            }
+        } else {
+            draw(&rule.expression)
+        };
         let track = diagram(rule, rail, true);
         let body = escape(&rule.expression.to_string());
         writeln!(page, r##"<section id="rule-{id}"><h2><a href="#rule-{id}">{heading}</a><small>{owner}</small></h2>
