@@ -101,21 +101,36 @@ impl ClassRef<'_> {
     #[inline]
     pub(crate) fn prefix_len(&self, source: &str) -> usize {
         if self.unicode.is_empty() {
-            return source
-                .bytes()
-                .take_while(|&b| {
-                    if b.is_ascii() {
-                        self.ascii & (1 << b) != 0
-                    } else {
-                        self.negated
-                    }
-                })
-                .count();
+            return self.byte_prefix(source.as_bytes(), |b| {
+                if b.is_ascii() {
+                    self.ascii & (1 << b) != 0
+                } else {
+                    self.negated
+                }
+            });
         }
         source
             .char_indices()
             .find(|&(_, ch)| !self.contains(ch))
             .map_or(source.len(), |(i, _)| i)
+    }
+
+    // The generated matcher supplies a constant table where the interpreter
+    // uses the class mask. Both must accept every non-ASCII byte or none.
+    #[inline]
+    pub(crate) fn byte_prefix(&self, bytes: &[u8], accepts: impl Fn(u8) -> bool) -> usize {
+        let count = |s: &[u8]| s.iter().take_while(|&&b| accepts(b)).count();
+        const HEAD: usize = 8;
+        if !self.negated || bytes.len() < HEAD + BLOCK {
+            return count(bytes);
+        }
+        // Let short keys and empty runs finish before setting up a block scan.
+        let head = count(&bytes[..HEAD]);
+        if head != HEAD {
+            return head;
+        }
+        let skipped = HEAD + plain_blocks(&bytes[HEAD..], self.ascii);
+        skipped + count(&bytes[skipped..])
     }
 
     #[inline]
@@ -126,6 +141,39 @@ impl ClassRef<'_> {
             self.negated != self.unicode.iter().any(|&(lo, hi)| lo <= ch && ch <= hi)
         }
     }
+}
+
+const BLOCK: usize = 16;
+
+// A quoted string often excludes controls, a delimiter and an escape.
+// Skip only complete blocks known to match. The caller resumes its exact
+// byte scan at any possible stop, including controls the class accepts.
+fn plain_blocks(bytes: &[u8], ascii: u128) -> usize {
+    let stops = !ascii & !mask(0, 31);
+    let (a, b) = match stops.count_ones() {
+        0 => (0, 0),
+        1 | 2 => (
+            stops.trailing_zeros() as u8,
+            127 - stops.leading_zeros() as u8,
+        ),
+        _ => return 0,
+    };
+    let mut n = 0;
+    for block in bytes.as_chunks::<BLOCK>().0 {
+        // XOR is zero exactly at a delimiter. Minima let the compiler
+        // check all lanes together without target-specific intrinsics.
+        let mut low = u8::MAX;
+        let mut xor = u8::MAX;
+        for &ch in block {
+            low = low.min(ch);
+            xor = xor.min((ch ^ a).min(ch ^ b));
+        }
+        if low < 32 || xor == 0 {
+            break;
+        }
+        n += BLOCK;
+    }
+    n
 }
 
 pub(crate) fn ascii_mask(class: &str) -> u128 {
@@ -199,6 +247,41 @@ pub(crate) fn character_class_contains(class: &str, ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_scan_agrees_with_scalar_membership_at_every_stop_position() {
+        for pattern in [
+            r"^\r\n",
+            r#"^""#,
+            r#"^"\\\r\n"#,
+            r#"^"\\\u{0}-\u{1f}"#,
+            r"^!@#",
+            r"^λ",
+            r"^\u{20}\u{7f}",
+        ] {
+            let class = Class::new(pattern);
+            for n in 0..=48 {
+                // Split a multibyte scalar at both the short prefix and block edges.
+                let mut text = "x".repeat(n);
+                text.push_str("λ🦀");
+                let end = text.len();
+                for byte in 0..=127u8 {
+                    text.truncate(end);
+                    text.push(char::from(byte));
+                    text.push_str("abcdefghijklmnopqrstuvwxyz🦀");
+                    let expected = text
+                        .char_indices()
+                        .find(|&(_, c)| !class.contains(c))
+                        .map_or(text.len(), |(i, _)| i);
+                    assert_eq!(
+                        class.prefix_len(&text),
+                        expected,
+                        "{pattern} {byte} at {end}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn uniform_non_ascii_membership_needs_no_scalar_scan() {

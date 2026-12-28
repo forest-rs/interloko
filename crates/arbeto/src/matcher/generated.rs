@@ -375,9 +375,7 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
                     }
                     table
                 };
-                rest.bytes()
-                    .take_while(|&byte| table[byte as usize])
-                    .count()
+                class.byte_prefix(rest.as_bytes(), |byte| table[byte as usize])
             } else {
                 class.prefix_len(rest)
             }
@@ -589,5 +587,9 @@ mod tests {
         text.push_str("ß🦀z  zλ");
         check::<MASK, false>(&text);
         check::<{ !MASK }, true>(&text);
+        let mut strings = "é🦀abc".repeat(12);
+        strings.push_str("\t\nlong string with a \" and an escape \\");
+        const STRING: u128 = !((1 << b'"') | (1 << b'\\') | 0xffff_ffff);
+        check::<STRING, true>(&strings);
     }
 }
