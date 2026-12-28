@@ -468,6 +468,57 @@ fn assignment_fallback_reuses_the_atom_beneath_two_growth_rules() {
 }
 
 #[test]
+fn nested_retries_share_large_subtrees_and_keep_the_winning_bindings() {
+    let grammar = crate::languages::assignment();
+    let mut parser = assignment::Parser::default();
+    // Reuse the same parser after cancellation, a failed tail and a
+    // successful retry. The outer atom may win as either a target or a value.
+    let nested = format!("{}1 := 2 + 3 * 4{}", "( ".repeat(512), " )".repeat(512));
+    let limited = arbeto::ParseLimits::default().with_work(10_000);
+    assert!(matches!(
+        parser.parse_with_limits(&nested, 23, limited),
+        Err(ReduceError::WorkLimit { .. })
+    ));
+    let broken = format!("{nested} + ?");
+    assert_eq!(
+        parser.parse(&broken, 23).unwrap_err(),
+        ReduceError::NoMatch {
+            offset: 23 + broken.len() - 1
+        }
+    );
+    for source in [
+        format!("{nested} + 5 * 6"),
+        format!("{nested} := 7"),
+        format!("{nested} + {nested}"),
+        "1".into(),
+    ] {
+        let expected = grammar.parser().parse("expr", &source, 23).unwrap();
+        let retained = parser.parse(&source, 23).unwrap();
+        assert_eq!(retained.root(), expected.root());
+        parser
+            .parse_scoped(&source, 23, |tree| {
+                assert_eq!(tree.root(), expected.root());
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_shared_operand_can_outgrow_the_replay_slot_before_the_first_retry() {
+    // The innermost atom already contains hundreds of relocated headers.
+    let source = format!(
+        "{}{}1{}",
+        "(".repeat(48),
+        "2 + ".repeat(256),
+        ")".repeat(48)
+    );
+    let grammar = crate::languages::assignment();
+    let expected = grammar.parser().parse("expr", &source, 17).unwrap();
+    let actual = assignment::parse(&source, 17).unwrap();
+    assert_eq!(actual.root(), expected.root());
+}
+
+#[test]
 fn failed_operands_report_the_innermost_error_and_reset_between_inputs() {
     let mut parser = assignment::Parser::default();
     let source = format!("{}1 + ?{}", "(".repeat(24), ")".repeat(24));

@@ -51,8 +51,9 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 
 - Selectors recognize bindings in the body of `nest(...)`.
 - Generated parsers can reuse shared prefixes reached through
-  left-recursive expression rules. Nested parentheses in assignment
-  expressions could previously exhaust the work limit after a few levels.
+  left-recursive expression rules. Generated syntax trees share large
+  subtrees across retries so nested expressions can fit the default
+  work limit without repeatedly copying their contents.
 - Generated parsers remember failed shared operands too, so a malformed
   nested expression can report the mismatch without repeatedly trying
   the same operand.
