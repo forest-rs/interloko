@@ -94,13 +94,17 @@ impl Track {
         write!(out, r#"<g transform="translate({x} {y})">{}</g>"#, self.svg).unwrap();
     }
 
-    fn caption(mut self, text: &str) -> Self {
+    fn caption(self, text: &str) -> Self {
+        self.annotation("note", text)
+    }
+
+    pub(super) fn annotation(mut self, class: &str, text: &str) -> Self {
         let width = (text.chars().count() * 8 + 8).max(self.width);
         let mut svg = String::new();
         self.center(&mut svg, 0, 0, width);
         writeln!(
             svg,
-            r#"<text class="note" x="{}" y="-{}">{}</text>"#,
+            r#"<text class="{class}" x="{}" y="-{}">{}</text>"#,
             width / 2,
             self.above + 7,
             escape(text)
@@ -145,7 +149,7 @@ impl Track {
         row
     }
 
-    fn choice(items: impl Iterator<Item = Self>) -> Self {
+    pub(super) fn choice(items: impl Iterator<Item = Self>) -> Self {
         let rows: Vec<_> = items.collect();
         let inner = rows.iter().map(|row| row.width).max().unwrap_or(0);
         let width = inner + 64;
