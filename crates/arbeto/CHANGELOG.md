@@ -38,6 +38,9 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 
 ### Changed
 
+- Repeated choices inside tokens scan consecutive characters together
+  when a character class cannot overlap an earlier alternative. This
+  speeds up strings with escapes in both interpreted and generated parsers.
 - `Document::region` and the `regions` iterator return views with current
   file coordinates. Changing one record's length updates the position
   index without visiting later records or their diagnostics.
