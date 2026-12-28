@@ -150,6 +150,30 @@ fn final_target_alternative_preserves_the_enclosing_retry() {
 }
 
 #[test]
+fn negative_lookahead_distinguishes_names_from_reserved_words() {
+    let grammar = languages::moo();
+    // A name rejects both keywords and error constants. A shared initial
+    // letter must still test the whole word, including its boundary.
+    for (word, accepted) in [
+        ("xyz", true),
+        ("elsewhere", true),
+        ("e_type2", true),
+        ("eLse", false),
+        ("E_TYPE", false),
+    ] {
+        let text = alloc::format!("return obj:{word}();");
+        let expected = grammar.parser().parse("verb", &text, 7);
+        assert_eq!(expected.is_ok(), accepted, "{word}");
+        let actual = moo::parse(&text, 7);
+        assert_eq!(
+            actual.as_ref().ok().map(|t| t.root()),
+            expected.as_ref().ok().map(|t| t.root())
+        );
+        compare(&grammar, "verb", &text, moo::reduce);
+    }
+}
+
+#[test]
 fn moo_block_comments_and_ordered_keyword_choices() {
     let grammar = languages::moo();
     for source in [
