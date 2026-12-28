@@ -171,7 +171,8 @@ pub fn parser_with_reductions(
         } else {
             ("", "None")
         };
-    let (storage, replay) = if rules.values().any(|r| r.replay.is_some()) {
+    let shared = rules.values().any(|r| r.replay.is_some());
+    let (storage, replay) = if shared {
         (
             "reductions: ::arbeto::__generated::Reductions,",
             "out.supports_replay().then_some(&mut self.reductions)",
@@ -180,7 +181,14 @@ pub fn parser_with_reductions(
         ("", "None")
     };
     let (fields, stack) = if rules[&Key::Plain(root)].entry.is_some() {
-        ("stack: ::arbeto::__generated::Stack,", ", &mut self.stack")
+        (
+            if shared {
+                "stack: ::arbeto::__generated::Stack<true>,"
+            } else {
+                "stack: ::arbeto::__generated::Stack,"
+            },
+            ", &mut self.stack",
+        )
     } else {
         ("", "")
     };
@@ -317,7 +325,7 @@ impl Parser {{
         rule.direct(&mut output, &rules, false);
     }
     if let Some(entry) = rules[&Key::Plain(root)].entry {
-        driver::emit(&mut output, &rules, root, entry, false);
+        driver::emit(&mut output, &rules, root, entry, false, shared);
     }
     Ok(output)
 }
@@ -366,7 +374,7 @@ fn skip<'s, R: Output<'s>>(s: &mut State<'_, 's, R>) -> Step<R::Error> {{"
         let first = grammar.trivia_first().0;
         if let Some(entry) = pieces[&Key::Plain(root_id)].entry {
             recursive = true;
-            driver::emit(output, &pieces, root_id, entry, true);
+            driver::emit(output, &pieces, root_id, entry, true, false);
             writeln!(output, "    s.skip_recursive({first}, rule_{id})").unwrap();
         } else {
             writeln!(output, "    s.skip_rule({first}, |s| rule_{id}(s, false))").unwrap();
