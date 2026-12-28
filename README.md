@@ -915,6 +915,8 @@ pretending the larger environment exists yet.
 ## Repository Layout
 
 ```text
+crates/arbeto                grammar composition and parsing
+crates/arbeto_railroad       linked grammar diagrams and individual SVGs
 crates/interloko_model       shared ids and small substrate facts
 crates/interloko_runtime     runtime layout, host calls, object storage
 crates/interloko_compiler    Loko parser, AST, semantic IR, lowering, sessions
