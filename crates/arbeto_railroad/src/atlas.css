@@ -32,3 +32,4 @@ aside.error { color:#9c3426; background:#fce9e2 }
 aside a { font-weight:600; text-decoration:underline }
 svg .hit, svg .failure { font-size:12px; fill:#02735d }
 svg .failure { fill:#b0392a }
+section p { margin:8px 0 0; white-space:pre-wrap; overflow-wrap:anywhere }

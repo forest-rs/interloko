@@ -2,5 +2,6 @@ grammar maps extends lambdamoo
 rule atom += map
 rule map = `[` (entry (`,` entry)*)? `]`
 rule entry = expr arrow:`->` expr
+/// A map loop can bind both the value and its key, in that order.
 rule loop += kw-for value:name `,` key:name kw-in condition block kw-endfor #pair
 end
