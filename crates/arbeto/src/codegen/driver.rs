@@ -10,17 +10,20 @@ pub(super) fn emit(
     root: DeclarationId,
     entry: usize,
     trivia: bool,
+    shared: bool,
 ) {
     let mut code = Body::default();
     let id = root.0;
     let branch = rules[&Key::Plain(root)].opening == RuleShape::Node;
     code.open(format_args!(
-        "\nfn rule_{id}<'s, R: Output<'s>>(s: &mut State<'_, 's, R>, emit: bool, stack: &mut ::arbeto::__generated::Stack) -> Step<R::Error> {{"
+        "\nfn rule_{id}<'s, R: Output<'s>>(s: &mut State<'_, 's, R>, emit: bool, stack: &mut ::arbeto::__generated::Stack<{shared}>) -> Step<R::Error> {{"
     ));
     code.open(format_args!(
-        "s.drive::<{branch}>(stack, {entry}, emit, |s, stack, mut pc| {{"
+        "s.drive::<{branch}, {shared}>(stack, {entry}, emit, |s, stack, mut pc| {{"
     ));
-    code.open("while pc != ::arbeto::__generated::Stack::DONE {");
+    code.open(format_args!(
+        "while pc != ::arbeto::__generated::Stack::<{shared}>::DONE {{"
+    ));
     code.open("pc = match pc {");
     for rule in rules.values() {
         if let Some(base) = rule.entry {

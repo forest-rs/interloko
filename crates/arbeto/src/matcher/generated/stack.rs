@@ -35,8 +35,10 @@ struct Retry {
     target: Option<NonZeroUsize>,
 }
 
+// When the grammar has no shared operands, a retry can truncate the
+// call stack in constant time without examining discarded frames.
 #[derive(Default)]
-pub struct Stack {
+pub struct Stack<const REPLAY: bool = false> {
     calls: Vec<Call>,
     // None unwinds a nesting scope. Every real checkpoint has an active
     // call, so the marker fits without widening the stack entries.
@@ -46,19 +48,20 @@ pub struct Stack {
 }
 
 impl<'s, R: Output<'s>> State<'_, 's, R> {
-    pub fn drive<const BRANCH: bool>(
+    pub fn drive<const BRANCH: bool, const REPLAY: bool>(
         &mut self,
-        stack: &mut Stack,
+        stack: &mut Stack<REPLAY>,
         entry: usize,
         emit: bool,
-        resume: impl Fn(&mut Self, &mut Stack, usize) -> Step<R::Error>,
+        resume: impl Fn(&mut Self, &mut Stack<REPLAY>, usize) -> Step<R::Error>,
     ) -> Step<R::Error> {
         // A failed parse may have exited with calls and retries pending.
         // The stacks only hold marks, offsets and static grammar metadata.
         stack.calls.clear();
         stack.retries.clear();
         stack.label = None;
-        let mut pc = stack.call::<_, false, BRANCH>(self, entry, Stack::DONE, emit, None)?;
+        let mut pc =
+            stack.call::<_, false, BRANCH>(self, entry, Stack::<REPLAY>::DONE, emit, None)?;
         loop {
             match resume(self, stack, pc) {
                 Err(error @ ReduceError::NoMatch { .. }) => pc = stack.retry(self).ok_or(error)?,
@@ -68,7 +71,7 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
     }
 }
 
-impl Stack {
+impl<const REPLAY: bool> Stack<REPLAY> {
     pub const DONE: usize = usize::MAX;
 
     pub fn call<'s, R: Output<'s>, const CHECK: bool, const BRANCH: bool>(
@@ -79,7 +82,7 @@ impl Stack {
         emit: bool,
         replay: Option<u8>,
     ) -> Result<usize, ReduceError<R::Error>> {
-        let replay = replay.filter(|_| emit && s.nesting.is_none());
+        let replay = replay.filter(|_| REPLAY && emit && s.nesting.is_none());
         if let Some(slot) = replay
             && s.replay(slot.into())?
         {
@@ -191,7 +194,9 @@ impl Stack {
     pub fn leave<'s, R: Output<'s>>(&mut self, s: &mut State<'_, 's, R>) -> usize {
         let frame = self.calls.pop().unwrap();
         // Save before the caller can attach a binding or roll back.
-        frame.remember(s, Some(s.pos));
+        if REPLAY {
+            frame.remember(s, Some(s.pos));
+        }
         frame.resume
     }
 
@@ -268,9 +273,12 @@ impl Stack {
             if let Some(target) = retry.target {
                 // Only calls unwound past their last alternative have
                 // failed. The caller at the retry depth is still active.
-                for frame in self.calls.drain(retry.depth.get()..).rev() {
-                    frame.remember(s, None);
+                if REPLAY {
+                    for frame in self.calls[retry.depth.get()..].iter().rev() {
+                        frame.remember(s, None);
+                    }
                 }
+                self.calls.truncate(retry.depth.get());
                 s.rewind(retry.mark);
                 return Some(target.get());
             }
