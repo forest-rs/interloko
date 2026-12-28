@@ -183,6 +183,40 @@ fn a_budget_exhausted_inside_trivia_rolls_back_the_record() {
 }
 
 #[test]
+fn smalltalk_queries_group_selector_parts_by_method_and_send() {
+    let grammar = languages::smalltalk();
+    let query = "
+        keyword-pattern @definition
+        keyword-pattern:part @selector
+        keyword-send @send
+        keyword-send:part @selector
+    ";
+    let selectors =
+        arbeto::Selectors::compile(&grammar, "query", &[("smalltalk", query)], |_| true).unwrap();
+    let source = "at: key put: value ^self store: key value: (self copy: value)";
+    let parsed = grammar.parser().parse("method", source, 20).unwrap();
+    let generated = smalltalk::parse(source, 20).unwrap();
+    for root in [parsed.root(), generated.root()] {
+        let mut groups = selectors.matches(root);
+        for (role, parts) in [
+            ("definition", &["at:", "put:"][..]),
+            ("send", &["store:", "value:"]),
+            ("send", &["copy:"]),
+        ] {
+            let group = groups.next().unwrap();
+            assert_eq!(group.role, role);
+            assert!(
+                group
+                    .captures()
+                    .map(|(name, node)| (name, node.text()))
+                    .eq(parts.iter().map(|&part| ("selector", part)))
+            );
+        }
+        assert!(groups.next().is_none());
+    }
+}
+
+#[test]
 fn generated_syntax_resolves_smalltalk_actions_and_bindings() {
     let source = include_str!("../../../arbeto_languages/select.st");
     let grammar = languages::smalltalk();
