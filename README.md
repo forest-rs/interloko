@@ -22,6 +22,8 @@ incremental compilation, and inspectable execution concrete.
 The workspace requires Rust 1.91 or newer. CI checks the minimum version on
 Linux, macOS and Windows, including the core crates without `std`.
 
+Use the [Arbeto CLI](tools/arbeto_cli) to check a grammar, draw railroad
+diagrams or query a sample.
 Try the [standalone Arbeto language examples](examples/arbeto_languages)
 with a Smalltalk method or an RDF Turtle document.
 The [LambdaMOO example](examples/arbeto_moo) shows how to represent
@@ -921,6 +923,7 @@ crates/interloko_model       shared ids and small substrate facts
 crates/interloko_runtime     runtime layout, host calls, object storage
 crates/interloko_compiler    Loko parser, AST, semantic IR, lowering, sessions
 
+tools/arbeto_cli             grammar inspection and parser generation
 tools/interloko_lab          command-line workbench for dumps and inspection
 tools/interloko_corpus       corpus runner for small .loko programs
 tools/interloko_diagnostics  diagnostic catalog loading/rendering
