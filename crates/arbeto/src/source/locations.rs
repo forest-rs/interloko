@@ -16,17 +16,40 @@ pub(super) fn fragment_span(source: &str, offset: usize, part: &str) -> Option<S
 }
 
 impl<'g> SourceAuthoredRule<'g> {
+    // Keep the declaration and its leading trivia in one borrowed slice.
+    fn spelling(&self) -> Option<(&'g str, &'g str)> {
+        let source = self.source?;
+        let length = self.source_span.end.checked_sub(self.source_span.start)?;
+        source.split_at_checked(source.len().checked_sub(length)?)
+    }
+
+    /// Borrow the `///` lines preceding this declaration in source order.
+    ///
+    /// Each line loses its marker and one optional space. A bare `///`
+    /// yields an empty line. Blank lines, ordinary comments, separators
+    /// beginning with `////` and annotations can appear between lines.
+    /// Synthesized and programmatic rules have no documentation. For an
+    /// edited rule, use [`Grammar::declaration`](crate::Grammar::declaration)
+    /// with the declaration ID of the edit or of a contributing alternative.
+    pub fn documentation(&self) -> impl Iterator<Item = &'g str> + use<'g> {
+        let (leading, _) = self.spelling().unwrap_or_default();
+        leading.lines().filter_map(|line| {
+            let body = line.trim_start().strip_prefix("///")?;
+            (!body.starts_with('/')).then(|| body.strip_prefix(' ').unwrap_or(body))
+        })
+    }
+
     /// Byte range of a slice borrowed from this declaration, such as a rule
     /// name, binding or action argument. Equal text stored elsewhere returns
     /// `None`. For composed choices ask the original [declaration](crate::Grammar::declaration)
     /// for each branch. Programmatic rules have no spelling.
     #[must_use]
     pub fn fragment_span(&self, fragment: &str) -> Option<Span> {
-        fragment_span(self.source?, self.source_span.start, fragment)
+        fragment_span(self.spelling()?.1, self.source_span.start, fragment)
     }
 
     fn parts(&self) -> Option<(&'g str, Option<&'g str>)> {
-        let body = split_rule_definition(self.source?.strip_prefix("rule ")?)?
+        let body = split_rule_definition(self.spelling()?.1.strip_prefix("rule ")?)?
             .2
             .trim();
         Some(match split_transform_top_level(body) {
@@ -84,6 +107,53 @@ impl<'g> SourceAuthoredRule<'g> {
 #[cfg(test)]
 mod tests {
     use crate::{DeclarationId, Grammar, Span, parse_grammar_source};
+
+    #[test]
+    fn documentation_preserves_spelling_and_stops_at_the_next_declaration() {
+        let source = "/// Unicode λ\r\n  @first\r\n  ///\r\n // internal\r\n\r\n  //// line\r\n  ///   x\r\n  rule word = [a-z]+\r\nrule file = word";
+        let grammar = Grammar::compile(source).unwrap();
+        let word = grammar.rule("word").unwrap();
+        assert!(word.documentation().eq(["Unicode λ", "", "  x"]));
+        assert!(word.annotation("first").is_some());
+        assert_eq!(
+            word.fragment_span(word.documentation().next().unwrap()),
+            None
+        );
+        let span = word.expression_span().unwrap();
+        assert_eq!(&source[span.start..span.end], "[a-z]+");
+        assert_eq!(grammar.rule("file").unwrap().documentation().next(), None);
+
+        let parsed = parse_grammar_source("/// lost\nrule broken =\nrule ok = [x]");
+        assert_eq!(parsed.diagnostics.len(), 1);
+        assert_eq!(parsed.rules[0].documentation().next(), None);
+    }
+
+    #[test]
+    fn documentation_follows_authors_across_edits() {
+        let base = "grammar base
+            /// From base
+            rule item = [a] #a
+                /// Inside a rule
+                | [b] #b
+            rule file = item";
+        let child = "grammar child extends base
+            /// From child
+            rule item += [c] #c";
+        let grammar =
+            Grammar::compose(parse_grammar_source(base), [parse_grammar_source(child)]).unwrap();
+        assert_eq!(grammar.rule("file").unwrap().documentation().next(), None);
+        let item = grammar.effective_rule("item").unwrap();
+        assert_eq!(item.rule.documentation().next(), None);
+        let docs = grammar.alternative_ids(item.id).map(|id| {
+            grammar
+                .declaration(id.declaration)
+                .unwrap()
+                .documentation()
+                .next()
+        });
+        assert!(docs.eq([Some("From child"), Some("From base"), Some("From base")]));
+    }
+
     #[test]
     fn spellings_are_local_to_the_declaration() {
         let src = "rule word = [a-z]+\r\nrule file =\r\n  // λ\r\n  word `|` #first\r\n  | word #second => build()";

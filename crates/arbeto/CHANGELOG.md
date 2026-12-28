@@ -14,6 +14,8 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 
 ### Added
 
+- Read leading `///` comments with `SourceAuthoredRule::documentation`.
+  Documentation on an inline or collapsed rule leaves tree shape unchanged.
 - Select which rules call the reducer at build time with
   `codegen::parser_with_reductions`. The same parser still builds complete
   lossless trees.

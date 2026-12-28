@@ -113,6 +113,7 @@ pub fn parse_grammar_source(source: &str) -> ParsedGrammarSource<'_> {
     let mut header = GrammarSourceHeader::default();
     let mut leading_annotations = Vec::new();
     let mut annotation_span: Option<Span> = None;
+    let mut leading_start = 0;
     for (trimmed_start, trimmed) in declarations(source) {
         let trimmed_span = Span::new(trimmed_start, trimmed_start + trimmed.len());
         if trimmed.starts_with('@') {
@@ -133,6 +134,7 @@ pub fn parse_grammar_source(source: &str) -> ParsedGrammarSource<'_> {
         }
         // Consume the block before any of the error exits below.
         let annotations = core::mem::take(&mut leading_annotations);
+        let start = core::mem::replace(&mut leading_start, trimmed_span.end);
         if let Some(span) = annotation_span.take()
             && !trimmed.starts_with("rule ")
         {
@@ -267,7 +269,11 @@ pub fn parse_grammar_source(source: &str) -> ParsedGrammarSource<'_> {
             excluded_text: Vec::new(),
             annotations: modifiers.annotations,
             source_span: trimmed_span,
-            source: Some(trimmed),
+            source: Some(if source[start..trimmed_start].contains("///") {
+                &source[start..trimmed_span.end]
+            } else {
+                trimmed
+            }),
             trivia: modifiers.trivia,
             shape: modifiers.shape,
             local: modifiers.local,

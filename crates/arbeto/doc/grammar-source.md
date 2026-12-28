@@ -96,6 +96,32 @@ also preserves a branch that would otherwise disappear. An edit with `+=` or
 Event consumers receive a [`SyntaxEvent::Token`](crate::SyntaxEvent::Token) for a named token, with no surrounding
 start or finish events.
 
+## Rule documentation
+
+Use `///` to describe a rule for readers and tools. Documentation has no
+effect on parsing or tree shape. The [documentation](crate::SourceAuthoredRule::documentation)
+iterator borrows one line at a time from the original declaration.
+
+```rust
+use arbeto::Grammar;
+
+let grammar = Grammar::compile("
+    rule file = value
+    /// A positive item count.
+    rule value inline = count
+    /// Written in decimal.
+    rule count collapse = digits
+    rule digits token = [1-9] [0-9]*
+")?;
+let value = grammar.rule("value").unwrap();
+assert!(value.documentation().eq(["A positive item count."]));
+
+let tree = grammar.parser().parse("file", "42", 0)?;
+assert!(tree.root().find_rule("value").is_none());
+assert!(tree.root().find_rule("count").is_none());
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 ## Rule annotations
 
 Write annotations before a rule, in its header, or both. Blank lines and

@@ -95,6 +95,8 @@ fn diagram(rule: &SourceAuthoredRule<'_>, rail: Track, embedded: bool) -> String
 /// Draw the effective grammar as a linked HTML page.
 ///
 /// Each rule links to its callers and shows its expression, including actions.
+/// Leading `///` comments on the effective declaration appear as plain text.
+/// After a list edit these comments belong to the most recent edit.
 /// References to shadowed or ambiguous definitions stay unlinked.
 #[must_use]
 pub fn html(grammar: &Grammar<'_>) -> String {
@@ -164,8 +166,17 @@ fn atlas(grammar: &Grammar<'_>, trace: Option<&Trace<'_, '_>>) -> String {
         };
         let track = diagram(rule, rail, true);
         let body = escape(&rule.expression.to_string());
-        writeln!(page, r##"<section id="rule-{id}"><h2><a href="#rule-{id}">{heading}</a><small>{owner}</small></h2>
-<div>{track}</div><details><summary>Expression</summary><code>{body}</code></details>"##).unwrap();
+        writeln!(page, r##"<section id="rule-{id}"><h2><a href="#rule-{id}">{heading}</a><small>{owner}</small></h2>"##).unwrap();
+        let declaration = grammar.declaration(entry.declaration_id).unwrap();
+        let mut docs = declaration.documentation();
+        if let Some(first) = docs.next() {
+            write!(page, "<p>{}", escape(first)).unwrap();
+            for line in docs {
+                write!(page, "\n{}", escape(line)).unwrap();
+            }
+            page.push_str("</p>");
+        }
+        writeln!(page, r#"<div>{track}</div><details><summary>Expression</summary><code>{body}</code></details>"#).unwrap();
         if let Some(names) = callers.get(&entry.declaration_id) {
             page.push_str("<footer>Used by");
             for name in names {
@@ -201,6 +212,8 @@ mod tests {
             .push_layer(parse_grammar_source(
                 "
             grammar dialect extends base
+            /// A <button> & another
+            /// button.
             rule item := [b]
             rule helper := [1]
             end
@@ -219,6 +232,7 @@ mod tests {
         assert!(section("pair").contains("href=\"#rule-item\""));
         assert!(!section("pair").contains("href=\"#rule-helper\""));
         assert!(section("item").contains("[b]"));
+        assert!(section("item").contains("A &lt;button&gt; &amp; another\nbutton."));
         assert_eq!(section("item").matches(">pair</a>").count(), 1);
         assert!(!section("helper").contains(">pair</a>"));
     }

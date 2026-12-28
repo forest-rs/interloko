@@ -1,14 +1,15 @@
 grammar smalltalk
-// One method in the browser, before any file-out encoding.
 rule trivia raw = [\s]+ #whitespace | `"` [^"]* `"` #comment
 // Require the method to finish so diagnostic matching can look inside
 // incomplete statements even when the optional body stops early.
+/// A single method as it appears in a Smalltalk browser.
 rule method = pattern body end-of-method
 rule end-of-method = ![\s\S]
 rule body = pragma* (temporaries pragma*)? statements?
 rule pattern = keyword-pattern | binary-pattern | unary-pattern
 rule unary-pattern = selector:identifier => method(selector: selector)
 rule binary-pattern = selector:operator variable => method(selector: selector, arguments: variable*)
+/// Each keyword introduces one argument. Join the keywords to form the selector.
 rule keyword-pattern = (part:keyword variable)+ => method(selector: part*, arguments: variable*)
 rule pragma = `<` (identifier | (keyword (literal | identifier))+) `>`
 rule temporaries = `|` variable* `|`

@@ -374,8 +374,8 @@ pub struct SourceAuthoredRule<'g> {
     pub annotations: Vec<RuleAnnotation<'g>>,
     /// Span of the entire `rule` declaration, excluding preceding annotations.
     pub source_span: Span,
-    // A direct declaration borrows its exact spelling. A synthesized
-    // choice spans layers and must consult each original declaration.
+    // Include the leading comments and annotations before the exact rule
+    // spelling. A synthesized choice must consult each original declaration.
     pub(crate) source: Option<&'g str>,
     /// Syntax contributed by this rule on a successful match.
     pub shape: RuleShape,
