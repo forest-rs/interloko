@@ -585,9 +585,10 @@ fn rule_{id}<'s, R: Output<'s>>(s: &mut State<'_, 's, R>, emit: bool) -> Step<R:
                 continue;
             }
             pc += 1;
-            // Both ? and * can skip the whole operand on the first miss.
-            // A class run already handled by operand needs no extra guard.
-            if let Op::Try(Guard::Optional(end)) | Op::Run(Guard::Optional(end)) = op
+            // An impossible first byte makes ! succeed without probing
+            // its operand. As with ? and *, resume after the whole group.
+            if let Op::Try(Guard::Optional(end) | Guard::Negative(end))
+            | Op::Run(Guard::Optional(end)) = op
                 && let Some(mask) = self.guard(pc)
             {
                 code.open(format_args!("if s.allows({mask}) {{"));
