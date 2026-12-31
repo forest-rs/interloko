@@ -105,6 +105,32 @@ Use `root.name()` when requesting a diagnostic for the same entry.
 To restrict reducer callbacks across all entries, generate the module with
 [`parser_roots_with_reductions`] and a predicate over rule names.
 
+## Highlight without a runtime grammar
+
+Compile the scope file in `build.rs` with [`Selectors::highlights`](crate::Selectors::highlights).
+Append the result of [`selectors()`] to the parser module before writing it.
+
+```rust
+use arbeto::{Grammar, Selectors, codegen};
+let grammar = Grammar::compile("rule name lexical token = [a-z]+")?;
+let scopes = Selectors::highlights(&grammar, &[("", "name @variable")])?;
+let module = codegen::parser(&grammar, "name")? + &codegen::selectors(&scopes)?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The target needs only the `generated` feature. Include the module as `names`
+and pass its static table to [`visit_tree`](crate::highlight::visit_tree).
+
+```rust,ignore
+let tree = names::parse("alice", 0)?;
+arbeto::highlight::visit_tree(tree.root(), &names::SELECTORS, |item, role| {
+    println!("{role} at {:?}", item.span);
+});
+```
+
+Use the same generator for queries and formatting. Put each additional
+table in its own module. Rebuild them together when the grammar changes.
+
 ## Read a tree with typed views
 
 Use [`views()`] to generate one module for the rules your compiler lowers.
@@ -151,7 +177,7 @@ For an occasional lookup, use
 - Use `vector::parse(source, offset)` for a lossless [`Parse`](crate::Parse).
   The tree works with the same cursors, bindings and highlighting as
   [`Parser::parse`](crate::Parser::parse). Keep the original grammar
-  composition to resolve actions or compile selectors. A generated parser
+  composition to resolve actions or compile new selectors at runtime. A generated parser
   returns a [`ReduceError`](crate::ReduceError) on failure. Use the
   interpreter for recovery and detailed diagnostics.
 - For independent records that change over time, generate a

@@ -37,6 +37,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out.join("roots.rs"),
         codegen::parser_roots(&languages::shapes(), &["root", "item", "hex", "word-char"])?,
     )?;
+    let editor = languages::editor();
+    let scopes = arbeto::Selectors::highlights(&editor, &[("", languages::SCOPES)])?;
+    fs::write(
+        out.join("editor.rs"),
+        codegen::parser(&editor, "file")? + &codegen::selectors(&scopes)?,
+    )?;
+    let query = arbeto::Selectors::compile(
+        &editor,
+        "query",
+        &[(
+            "",
+            "
+        declaration @definition
+        declaration:key @name
+        `=` @punctuation
+    ",
+        )],
+        |_| true,
+    )?;
+    fs::write(out.join("query.rs"), codegen::selectors(&query)?)?;
     let captures = languages::captures();
     fs::write(out.join("pair.rs"), codegen::parser(&captures, "pair")?)?;
     fs::write(

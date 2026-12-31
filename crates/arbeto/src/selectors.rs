@@ -96,11 +96,58 @@ impl core::error::Error for SelectorError {}
 ///
 /// Compile once per grammar. Alternative IDs only have meaning in the
 /// composition that produced them. Rebuild the selectors when it changes.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Selectors<'r> {
-    branches: BTreeMap<AlternativeId, Roles<'r>>,
-    literals: BTreeMap<&'r str, Roles<'r>>,
+    branches: Rows<'r, Branch<'r>>,
+    bindings: Rows<'r, (&'r str, &'r str)>,
+    literals: Rows<'r, (&'r str, &'r str)>,
     fallback: Option<fn(SyntaxElement<'_, '_>) -> Option<&'r str>>,
+}
+
+// Unlike Cow<[T]>, this read-only representation stays covariant in T.
+// Clients can shorten the role lifetime to the duration of a traversal.
+#[derive(Clone)]
+enum Rows<'r, T> {
+    Owned(Vec<T>),
+    Borrowed(&'r [T]),
+}
+
+impl<T> Default for Rows<'_, T> {
+    fn default() -> Self {
+        Self::Borrowed(&[])
+    }
+}
+
+impl<T> core::ops::Deref for Rows<'_, T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        match self {
+            Self::Owned(rows) => rows,
+            Self::Borrowed(rows) => rows,
+        }
+    }
+}
+
+// Both backends search the same sorted rows. A build script freezes
+// these into static slices, while runtime compilation owns the rows.
+#[derive(Clone)]
+pub struct Branch<'r> {
+    id: AlternativeId,
+    node: Option<&'r str>,
+    bindings: core::ops::Range<usize>,
+}
+
+#[derive(Default)]
+struct Builder<'r> {
+    branches: BTreeMap<AlternativeId, Roles<'r>>,
+    literals: BTreeMap<&'r str, &'r str>,
+}
+
+fn lookup<'r>(rows: &[(&str, &'r str)], name: &str) -> Option<&'r str> {
+    rows.binary_search_by(|(key, _)| key.cmp(&name))
+        .ok()
+        .map(|i| rows[i].1)
 }
 
 #[derive(Default)]
@@ -116,7 +163,7 @@ pub struct SelectorMatch<'q, 'r, 'a, 'g, 's> {
     pub role: &'r str,
     /// The matched subtree, including its original source span.
     pub node: SyntaxNode<'a, 'g, 's>,
-    bindings: &'q BTreeMap<&'r str, &'r str>,
+    bindings: &'q [(&'r str, &'r str)],
 }
 
 impl<'r, 'a, 'g, 's> SelectorMatch<'_, 'r, 'a, 'g, 's> {
@@ -125,7 +172,7 @@ impl<'r, 'a, 'g, 's> SelectorMatch<'_, 'r, 'a, 'g, 's> {
     /// yield none. A child's own node role belongs to a separate match.
     pub fn captures(self) -> impl Iterator<Item = (&'r str, SyntaxNode<'a, 'g, 's>)> {
         self.node.children().filter_map(move |child| {
-            let role = *self.bindings.get(child.element().binding_name?)?;
+            let role = lookup(self.bindings, child.element().binding_name?)?;
             Some((role, child))
         })
     }
@@ -184,7 +231,7 @@ impl<'r> Selectors<'r> {
         files: &[(&str, &'r str)],
         accepts: impl Fn(&str) -> bool,
     ) -> Result<Self, SelectorError> {
-        let mut rules = Self::default();
+        let mut rules = Builder::default();
         let mut literals = None;
         for layer in grammar.inheritance_chain() {
             let name = layer.name().unwrap_or_default();
@@ -209,9 +256,27 @@ impl<'r> Selectors<'r> {
                 }
             }
         }
-        Ok(rules)
+        let mut bindings = Vec::new();
+        let mut branches = Vec::with_capacity(rules.branches.len());
+        for (id, roles) in rules.branches {
+            let start = bindings.len();
+            bindings.extend(roles.bindings);
+            branches.push(Branch {
+                id,
+                node: roles.node,
+                bindings: start..bindings.len(),
+            });
+        }
+        Ok(Self {
+            branches: Rows::Owned(branches),
+            bindings: Rows::Owned(bindings),
+            literals: Rows::Owned(rules.literals.into_iter().collect()),
+            fallback: None,
+        })
     }
+}
 
+impl<'r> Builder<'r> {
     fn assign<'g>(
         &mut self,
         grammar: &Grammar<'g>,
@@ -240,7 +305,7 @@ impl<'r> Selectors<'r> {
             {
                 return Err(NoMatch(selector.into()));
             }
-            self.literals.entry(value).or_default().node = Some(role);
+            self.literals.insert(value, role);
             return Ok(());
         }
         if selector.contains(char::is_whitespace) {
@@ -312,7 +377,9 @@ impl<'r> Selectors<'r> {
         }
         Ok(())
     }
+}
 
+impl<'r> Selectors<'r> {
     /// Supply roles for otherwise unselected syntax, such as default
     /// trivia or identifiers recognized as builtins by the host.
     /// A matching selector or incoming binding always wins.
@@ -358,27 +425,33 @@ impl<'r> Selectors<'r> {
         root: SyntaxNode<'a, 'g, 's>,
     ) -> impl Iterator<Item = SelectorMatch<'q, 'r, 'a, 'g, 's>> {
         root.walk().filter_map(move |node| {
-            let roles = self.roles(node.element())?;
+            let (role, bindings) = match node.element().kind {
+                SyntaxKind::Literal { value } => (lookup(&self.literals, value)?, &[][..]),
+                _ => {
+                    let branch = self.branch(node.element().origin?)?;
+                    (branch.node?, &self.bindings[branch.bindings.clone()])
+                }
+            };
             Some(SelectorMatch {
-                role: roles.node?,
+                role,
                 node,
-                bindings: &roles.bindings,
+                bindings,
             })
         })
     }
 
-    fn roles(&self, element: SyntaxElement<'_, '_>) -> Option<&Roles<'r>> {
-        match element.kind {
-            SyntaxKind::Literal { value } => self.literals.get(value),
-            _ => self.branches.get(&element.origin?),
-        }
+    fn branch(&self, id: AlternativeId) -> Option<&Branch<'r>> {
+        let i = self.branches.binary_search_by_key(&id, |b| b.id).ok()?;
+        Some(&self.branches[i])
     }
 
     /// Look up the role of a branch or literal without consulting its parent.
     pub fn get(&self, element: SyntaxElement<'_, '_>) -> Option<&'r str> {
-        self.roles(element)
-            .and_then(|roles| roles.node)
-            .or_else(|| self.fallback?(element))
+        match element.kind {
+            SyntaxKind::Literal { value } => lookup(&self.literals, value),
+            _ => element.origin.and_then(|id| self.branch(id)?.node),
+        }
+        .or_else(|| self.fallback?(element))
     }
 
     /// An incoming binding can specialize even an anonymous literal.
@@ -388,12 +461,102 @@ impl<'r> Selectors<'r> {
         child: SyntaxElement<'_, '_>,
     ) -> Option<&'r str> {
         if let (Some(id), Some(name)) = (parent.origin, child.binding_name)
-            && let Some(role) = self.branches.get(&id).and_then(|r| r.bindings.get(name))
+            && let Some(role) = self
+                .branch(id)
+                .and_then(|r| lookup(&self.bindings[r.bindings.clone()], name))
         {
             return Some(role);
         }
         self.get(child)
     }
+}
+
+/// A generated branch with sorted binding roles.
+#[cfg(feature = "generated")]
+pub const fn branch(
+    declaration: usize,
+    index: usize,
+    node: Option<&'static str>,
+    bindings: core::ops::Range<usize>,
+) -> Branch<'static> {
+    Branch {
+        id: AlternativeId {
+            declaration: crate::DeclarationId(declaration),
+            index,
+        },
+        node,
+        bindings,
+    }
+}
+
+/// Assemble sorted role tables from a generated module.
+#[cfg(feature = "generated")]
+pub const fn selectors(
+    branches: &'static [Branch<'static>],
+    bindings: &'static [(&'static str, &'static str)],
+    literals: &'static [(&'static str, &'static str)],
+) -> Selectors<'static> {
+    Selectors {
+        branches: Rows::Borrowed(branches),
+        bindings: Rows::Borrowed(bindings),
+        literals: Rows::Borrowed(literals),
+        fallback: None,
+    }
+}
+
+/// Emit a module defining `pub static SELECTORS: ::arbeto::Selectors<'static>`.
+/// Use the same grammar composition for the parser and selectors. Lookup
+/// needs neither a runtime grammar nor allocation for the tables.
+///
+/// Compile files with [`Selectors::highlights`] or [`Selectors::compile`].
+/// Add [`Selectors::with_fallback`] in the target crate after generation.
+/// Use `SELECTORS.clone().with_fallback(...)` to borrow the static rows.
+/// A build script's function pointer cannot be serialized.
+///
+/// ```rust
+/// use arbeto::{Grammar, Selectors, codegen};
+/// let grammar = Grammar::compile("
+///     rule sum = number `+` number
+///     rule number lexical token = [0-9]+
+/// ")?;
+/// let scopes = Selectors::highlights(&grammar, &[("", "
+///     number @constant.numeric
+///     `+` @operator
+/// ")])?;
+/// let module = codegen::selectors(&scopes)?;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[cfg(feature = "codegen")]
+pub fn emit(selectors: &Selectors<'_>) -> Result<String, crate::codegen::GenerateError> {
+    use core::fmt::Write;
+    if selectors.fallback.is_some() {
+        return Err(crate::codegen::GenerateError::SelectorFallback);
+    }
+    let mut output = String::from(
+        r#"/// Roles for the generated grammar.
+#[allow(dead_code, reason = "some targets use only the generated parser")]
+pub static SELECTORS: ::arbeto::Selectors<'static> = ::arbeto::__generated::selectors(&[
+"#,
+    );
+    for branch in selectors.branches.iter() {
+        writeln!(
+            output,
+            "    ::arbeto::__generated::branch({}, {}, {:?}, {:?}),",
+            branch.id.declaration.index(),
+            branch.id.index,
+            branch.node,
+            branch.bindings
+        )
+        .unwrap();
+    }
+    writeln!(
+        output,
+        "], &{:?}, &{:?});",
+        selectors.bindings.as_ref(),
+        selectors.literals.as_ref()
+    )
+    .unwrap();
+    Ok(output)
 }
 
 // The symbol table includes shadowed declarations and token internals.
@@ -854,4 +1017,14 @@ mod tests {
             Selectors::compile(&g, "test", &[("base", "item @unsupported")], |_| false).is_err()
         );
     }
+}
+
+#[cfg(all(test, feature = "codegen"))]
+#[test]
+fn a_build_script_cannot_export_its_function_pointer() {
+    let rules = Selectors::default().with_fallback(|_| Some("fallback"));
+    assert_eq!(
+        emit(&rules),
+        Err(crate::codegen::GenerateError::SelectorFallback)
+    );
 }
