@@ -1,6 +1,6 @@
 //! Generate both parser paths from the same grammar declarations.
 
-use super::{GenerateError, parser};
+use super::{GenerateError, generate};
 use crate::{Grammar, parse_grammar_source};
 use alloc::string::{String, ToString};
 use core::fmt::Write;
@@ -12,6 +12,7 @@ use core::fmt::Write;
 /// and formatting. `Language::new()` compiles them once, and
 /// `language.document()` opens a fresh [`Document`](crate::Document) for
 /// the specified root. Each region needs to be independent.
+/// Use [`document_roots`] to share one module across several entry rules.
 ///
 /// Successful regions use generated code. On an ordinary mismatch the
 /// runtime parser inspects that region for diagnostics. A work limit,
@@ -21,13 +22,60 @@ use core::fmt::Write;
 /// [`Document::new`](crate::Document::new),
 /// this operates on complete regions without recovery annotations or subtree reuse.
 pub fn document(base: &str, layers: &[&str], root: &str) -> Result<String, GenerateError> {
+    emit(base, layers, &[root], false)
+}
+
+/// Generate one [`Language`](document()) for several document entry rules.
+///
+/// `language.document(Root::Record)` fixes an entry for the lifetime of
+/// that document. Another document can use `Root::Property` without
+/// compiling the grammar again. Pass the root first to
+/// `language.document_with_limits(root, limits)` too. The generated
+/// [parser](super::parser_roots) can still parse any of the entries directly.
+///
+/// A single document has one framing contract. For heterogeneous records
+/// in the same sequence, use a choice such as `rule record = header | data`.
+///
+/// ```rust
+/// let grammar = "
+///     rule record = name `{` property* `}`
+///     rule property = name `=` name `;`
+///     rule name lexical token = [a-z]+
+/// ";
+/// let module = arbeto::codegen::document_roots(grammar, &[], &["record", "property"])?;
+/// # Ok::<(), arbeto::codegen::GenerateError>(())
+/// ```
+pub fn document_roots(
+    base: &str,
+    layers: &[&str],
+    roots: &[&str],
+) -> Result<String, GenerateError> {
+    emit(base, layers, roots, true)
+}
+
+fn emit(
+    base: &str,
+    layers: &[&str],
+    roots: &[&str],
+    multiple: bool,
+) -> Result<String, GenerateError> {
     let mut grammar = Grammar::compile(base).map_err(|e| GenerateError::Grammar(e.to_string()))?;
     for layer in layers {
         grammar
             .push_layer(parse_grammar_source(layer))
             .map_err(|e| GenerateError::Grammar(e.to_string()))?;
     }
-    let mut output = parser(&grammar, root)?;
+    let mut output = generate(&grammar, roots, multiple, |_| true)?;
+    let name = if multiple {
+        "root.name()".into()
+    } else {
+        alloc::format!("{:?}", roots[0])
+    };
+    let parameters = if multiple { ", root: Root" } else { "" };
+    let default_root = if multiple { "root, " } else { "" };
+    let pass = if multiple { ", root" } else { "" };
+    let field = if multiple { ", Root" } else { "" };
+    let argument = if multiple { "self.2, " } else { "" };
     writeln!(
         output,
         r#"
@@ -50,31 +98,31 @@ impl Language {{
     pub fn grammar(&self) -> &::arbeto::Grammar<'static> {{ &self.0 }}
 
     /// Open an empty document with the generated entry rule.
-    pub fn document(&self) -> ::arbeto::Document<'_, 'static> {{
-        self.document_with_limits(::arbeto::ParseLimits::default())
+    pub fn document(&self{parameters}) -> ::arbeto::Document<'_, 'static> {{
+        self.document_with_limits({default_root}::arbeto::ParseLimits::default())
     }}
 
     /// Set independent recognition limits for each changed region.
     /// Ordinary mismatches may also require runtime diagnostic work.
-    pub fn document_with_limits(&self, limits: ::arbeto::ParseLimits) -> ::arbeto::Document<'_, 'static> {{
-        ::arbeto::__generated::document(&self.0, {root:?}, Regions(Parser::default(), limits))
+    pub fn document_with_limits(&self{parameters}, limits: ::arbeto::ParseLimits) -> ::arbeto::Document<'_, 'static> {{
+        ::arbeto::__generated::document(&self.0, {name}, Regions(Parser::default(), limits{pass}))
     }}
 }}
 
-struct Regions(Parser, ::arbeto::ParseLimits);
+struct Regions(Parser, ::arbeto::ParseLimits{field});
 
 impl ::arbeto::__generated::RegionParser for Regions {{
     fn region<'s>(&mut self, source: &'s str, offset: usize)
         -> Result<::arbeto::Parse<'static, 's>, ReduceError<::core::convert::Infallible>>
     {{
-        self.0.parse_with_limits(source, offset, self.1)
+        self.0.parse_with_limits({argument}source, offset, self.1)
     }}
 
     fn replace(&mut self, source: &str, offset: usize,
         store: &mut dyn FnMut(&::arbeto::Parse<'static, '_>))
         -> Result<(), ReduceError<::core::convert::Infallible>>
     {{
-        self.0.parse_scoped_with_limits(source, offset, self.1, store)
+        self.0.parse_scoped_with_limits({argument}source, offset, self.1, store)
     }}
 
     fn release(&mut self) {{ self.0 = Parser::default(); }}

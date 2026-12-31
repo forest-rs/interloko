@@ -37,6 +37,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out.join("roots.rs"),
         codegen::parser_roots(&languages::shapes(), &["root", "item", "hex", "word-char"])?,
     )?;
+    fs::write(
+        out.join("records.rs"),
+        codegen::document_roots(
+            "
+        grammar base
+        rule record = name nest(`{`, property*, `}`)
+        rule property = name `=` name `;`
+        rule name lexical token = [a-z]+
+    ",
+            &["grammar dialect extends base
+        rule name := [A-Za-z]+"],
+            &["record", "property"],
+        )?,
+    )?;
     let editor = languages::editor();
     let scopes = arbeto::Selectors::highlights(&editor, &[("", languages::SCOPES)])?;
     fs::write(

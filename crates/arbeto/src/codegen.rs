@@ -5,7 +5,7 @@ pub use crate::selectors::emit as selectors;
 mod bindings;
 pub use bindings::{bindings, views, views_from};
 mod document;
-pub use document::document;
+pub use document::{document, document_roots};
 mod driver;
 mod link;
 mod roots;
