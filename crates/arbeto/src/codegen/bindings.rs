@@ -110,6 +110,7 @@ fn collect<'a, 'g>(
 
 /// Emit a Rust module containing a checked `Bindings` view of one rule or
 /// labeled alternative. Works with interpreted and generated syntax.
+/// Use [`views`] for several rules or an exhaustive enum for a choice.
 ///
 /// Pass `None` for a single unlabeled body or `Some("cons")` to select
 /// `#cons`. Call `Bindings::cast(node)` once, then use methods named after
@@ -164,13 +165,147 @@ pub fn bindings(
         None => None,
     }
     .ok_or_else(|| fail("missing or ambiguous alternative"))?;
-    let (origin, _) = target.branch(index);
-    let declaration = origin.declaration.index();
-    let branch = origin.index;
     let fields = collect(grammar, &target, index);
     if fields.is_empty() {
         return Err(fail("no explicit bindings"));
     }
+    branch_view(&target, index, "Bindings", &fields)
+}
+
+/// Generate one module of checked syntax views for selected rules.
+///
+/// A single unlabeled rule produces a struct with the same accessors as
+/// [`bindings()`]. Label each branch of a choice to get an exhaustive enum.
+/// For example, `list-expr` becomes `ListExpr`. Its `#cons` variant carries
+/// a `ListExprCons` view of its captures. A branch without captures carries
+/// the original [`SyntaxNode`](crate::SyntaxNode).
+///
+/// Call `ListExpr::cast(node)` to check the rule, label, declaration and
+/// capture counts. Use trees from the same grammar composition. The views
+/// work with both generated parsers and [`Grammar::parser`].
+///
+/// A view needs a retained node. An unlabeled `inline` rule normally
+/// splices its children into the caller, as does a parameterized rule
+/// with the default shape. Bind the call in its parent or retain the
+/// branch with a label or annotation. An `inline` entry keeps its root.
+///
+/// ```rust
+/// use arbeto::{Grammar, codegen};
+///
+/// let grammar = Grammar::compile("
+///     rule list = `(` `)` #empty
+///         | `(` first:item rest:item* tail:dotted-tail? `)` #cons
+///     rule dotted-tail = `.` cdr:item
+///     rule item = [a-z]+
+/// ")?;
+/// let module = codegen::views(&grammar, &["list", "dotted-tail"])?;
+/// # assert!(module.contains("pub enum List<"));
+/// # assert!(module.contains("pub struct DottedTail<"));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// # Errors
+///
+/// Select non-token rules with explicit bindings or fully labeled branches.
+/// Rule and label names follow the [entry name rules](crate::codegen::parser_roots).
+/// Conflicting type, variant or accessor names fail generation.
+pub fn views(grammar: &Grammar<'_>, rules: &[&str]) -> Result<String, GenerateError> {
+    if rules.is_empty() {
+        return Err(GenerateError::EmptyRoots);
+    }
+    let mut output = String::new();
+    let mut types = BTreeMap::new();
+    for &rule in rules {
+        let target = grammar
+            .resolve_rule(rule)
+            .ok_or_else(|| GenerateError::UnknownRoot(rule.into()))?;
+        if target.rule.shape == RuleShape::Token {
+            return Err(unsupported(rule, "opaque token contents"));
+        }
+        let view = type_name(rule)?;
+        register(&mut types, &view, rule)?;
+        let branches = target.rule.expression.alternatives();
+        if branches.len() == 1 && branches[0].alternative_name().is_none() {
+            let fields = collect(grammar, &target, 0);
+            if fields.is_empty() {
+                return Err(unsupported(rule, "no explicit bindings"));
+            }
+            output.push_str(&branch_view(&target, 0, &view, &fields)?);
+            continue;
+        }
+
+        let mut variants = BTreeMap::new();
+        let mut members = String::new();
+        let mut arms = String::new();
+        for (i, branch) in branches.iter().enumerate() {
+            let label = branch
+                .alternative_name()
+                .ok_or_else(|| unsupported(rule, "unlabeled alternative in a view"))?;
+            let variant = type_name(label)?;
+            register(&mut variants, &variant, label)?;
+            let fields = collect(grammar, &target, i);
+            let (payload, value) = if fields.is_empty() {
+                ("::arbeto::SyntaxNode".into(), "node".into())
+            } else {
+                let payload = alloc::format!("{view}{variant}");
+                register(&mut types, &payload, &alloc::format!("{rule}#{label}"))?;
+                output.push_str(&branch_view(&target, i, &payload, &fields)?);
+                let value = alloc::format!("{payload}::cast(node)?");
+                (payload, value)
+            };
+            writeln!(
+                members,
+                "    /// Branch `#{label}`.\n    {variant}({payload}<'t, 'g, 's>),"
+            )
+            .unwrap();
+            let (id, _) = target.branch(i);
+            writeln!(
+                arms,
+                "            ({label:?}, {}, {}) => Self::{variant}({value}),",
+                id.declaration.index(),
+                id.index
+            )
+            .unwrap();
+        }
+        writeln!(
+            output,
+            r#"/// Alternatives of `{rule}`.
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code, clippy::enum_variant_names, reason = "variants follow grammar labels")]
+pub enum {view}<'t, 'g, 's> {{
+{members}}}
+
+#[allow(dead_code, reason = "consumers choose which views to use")]
+impl<'t, 'g, 's> {view}<'t, 'g, 's> {{
+    /// Check the winning branch and its direct captures.
+    pub fn cast(node: ::arbeto::SyntaxNode<'t, 'g, 's>) -> ::core::option::Option<Self> {{
+        if node.name() != Some({rule:?}) {{
+            return None;
+        }}
+        let element = node.element();
+        let id = element.origin?;
+        Some(match (element.alternative_name?, id.declaration.index(), id.index) {{
+{arms}            _ => return None,
+        }})
+    }}
+}}"#
+        )
+        .unwrap();
+    }
+    Ok(output)
+}
+
+fn branch_view(
+    target: &ResolvedRule<'_, '_>,
+    index: usize,
+    view: &str,
+    fields: &BTreeMap<&str, Count>,
+) -> Result<String, GenerateError> {
+    let rule = target.rule.name;
+    let label = target.rule.expression.alternatives()[index].alternative_name();
+    let (origin, _) = target.branch(index);
+    let declaration = origin.declaration.index();
+    let branch = origin.index;
     let mut names = BTreeSet::new();
     let mut members = String::new();
     let mut methods = String::new();
@@ -187,13 +322,16 @@ pub fn bindings(
             || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
             || !names.insert(name.clone())
         {
-            return Err(fail("unsupported or conflicting binding names"));
+            return Err(unsupported(
+                rule,
+                "unsupported or conflicting binding names",
+            ));
         }
         writeln!(methods, "    /// Direct children bound as `{binding}`.").unwrap();
         if *count == Count::Many {
             writeln!(
                 methods,
-                "    pub fn r#{name}(&self) -> impl Iterator<Item={node}> + use<'t, 'g, 's> {{
+                "    pub fn r#{name}(&self) -> impl ::core::iter::Iterator<Item={node}> + use<'t, 'g, 's> {{
         self.node.children_by_binding({binding:?})
     }}"
             )
@@ -203,7 +341,7 @@ pub fn bindings(
         let ty = if *count == Count::One {
             node.to_string()
         } else {
-            alloc::format!("Option<{node}>")
+            alloc::format!("::core::option::Option<{node}>")
         };
         if *count == Count::One {
             writeln!(init, "            field{i}: field{i}?,").unwrap();
@@ -235,17 +373,17 @@ pub fn bindings(
         )
     };
     Ok(alloc::format!(
-        "/// Checked direct captures for one grammar branch.
-#[derive(Clone, Copy)]
+        "/// Checked direct captures for `{rule}`.
+#[derive(Clone, Copy, Debug)]
 #[allow(dead_code, reason = \"consumers choose which captures to read\")]
-pub struct Bindings<'t, 'g, 's> {{
+pub struct {view}<'t, 'g, 's> {{
     node: {node},
 {members}}}
 
 #[allow(dead_code, non_snake_case, reason = \"optional accessors follow the authored capture names\")]
-impl<'t, 'g, 's> Bindings<'t, 'g, 's> {{
+impl<'t, 'g, 's> {view}<'t, 'g, 's> {{
     /// Check the authored branch and cardinality of its direct captures.
-    pub fn cast(node: {node}) -> Option<Self> {{
+    pub fn cast(node: {node}) -> ::core::option::Option<Self> {{
         let element = node.element();
         let origin = element.origin?;
         if (node.name(), element.alternative_name) != (Some({rule:?}), {label:?})
@@ -264,6 +402,43 @@ impl<'t, 'g, 's> Bindings<'t, 'g, 's> {{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn view_sets_reject_ambiguous_branches_and_type_names() {
+        let grammar = Grammar::compile(
+            "
+            rule list = first:word #cons | `(` `)` #empty
+            rule list-cons = value:word
+            rule word token = [a-z]+
+            rule choice = [a] | [b]
+            rule duplicate = [a] #one-two | [b] #one_two
+        ",
+        )
+        .unwrap();
+        assert_eq!(views(&grammar, &[]), Err(GenerateError::EmptyRoots));
+        assert_eq!(
+            views(&grammar, &["list", "list-cons"]),
+            Err(GenerateError::NameConflict {
+                first: "list#cons".into(),
+                second: "list-cons".into()
+            })
+        );
+        assert_eq!(
+            views(&grammar, &["duplicate"]),
+            Err(GenerateError::NameConflict {
+                first: "one-two".into(),
+                second: "one_two".into()
+            })
+        );
+        assert_eq!(
+            views(&grammar, &["word"]),
+            Err(unsupported("word", "opaque token contents"))
+        );
+        assert_eq!(
+            views(&grammar, &["choice"]),
+            Err(unsupported("choice", "unlabeled alternative in a view"))
+        );
+    }
 
     #[test]
     fn invalid_views_fail_during_generation() {

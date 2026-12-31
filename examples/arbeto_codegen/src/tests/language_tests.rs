@@ -426,18 +426,19 @@ fn bindings_reject_a_shadowed_branch_with_identical_fields() {
     let generated = shadow::parse(source, 0).unwrap();
     for node in [interpreted.matched().unwrap(), generated.matched().unwrap()] {
         let mut children = node.named_children();
-        assert!(view::Bindings::cast(children.next().unwrap()).is_none());
-        let pair = view::Bindings::cast(children.next().unwrap()).unwrap();
+        assert!(view::Expr::cast(children.next().unwrap()).is_none());
+        let view::Expr::Pair(pair) = view::Expr::cast(children.next().unwrap()).unwrap();
         assert_eq!((pair.left().text(), pair.right().text()), ("a", "b"));
     }
 }
 
 #[test]
 fn binding_views_work_on_both_backends_without_searching_descendants() {
-    use crate::{cons::Bindings, list};
-    mod dotted {
-        include!(concat!(env!("OUT_DIR"), "/dotted.rs"));
-    }
+    use crate::{
+        cons::Bindings,
+        list,
+        lists::{DottedTail, List},
+    };
     // The view is temporary. Only the syntax tree needs to stay alive.
     fn rest<'t, 'g, 's>(
         node: arbeto::SyntaxNode<'t, 'g, 's>,
@@ -449,12 +450,16 @@ fn binding_views_work_on_both_backends_without_searching_descendants() {
         let interpreted = grammar.parser().parse("list", source, 23).unwrap();
         let generated = list::parse(source, 23).unwrap();
         for node in [interpreted.matched().unwrap(), generated.matched().unwrap()] {
-            let view = Bindings::cast(node);
-            if source == "()" {
-                assert!(view.is_none());
-                continue;
-            }
-            let view = view.unwrap();
+            let view = match List::cast(node).unwrap() {
+                List::Empty(empty) => {
+                    assert_eq!(source, "()");
+                    assert_eq!(empty, node);
+                    assert!(Bindings::cast(node).is_none());
+                    continue;
+                }
+                List::Cons(view) => view,
+            };
+            assert!(List::cast(view.first()).is_none());
             assert_eq!(view.first().text(), "a");
             assert_eq!(view.first().span().start, 24);
             assert!(Bindings::cast(view.first()).is_none());
@@ -473,7 +478,7 @@ fn binding_views_work_on_both_backends_without_searching_descendants() {
                 );
                 let tail = view.tail().unwrap();
                 assert_eq!(tail.text(), ". e");
-                assert_eq!(dotted::Bindings::cast(tail).unwrap().cdr().text(), "e");
+                assert_eq!(DottedTail::cast(tail).unwrap().cdr().text(), "e");
             }
         }
     }

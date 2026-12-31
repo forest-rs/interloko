@@ -28,6 +28,26 @@ pub mod list {
     include!(concat!(env!("OUT_DIR"), "/list.rs"));
 }
 
+/// Checked views of every list alternative and the optional dotted tail.
+///
+/// ```rust
+/// use arbeto_codegen_example::{list, lists::{DottedTail, List}};
+/// let parsed = list::parse("(a . b)", 0)?;
+/// let length = match List::cast(parsed.matched().unwrap()).unwrap() {
+///     List::Empty(_) => 0,
+///     List::Cons(items) => {
+///         let tail = items.tail().and_then(DottedTail::cast).unwrap();
+///         assert_eq!(tail.cdr().text(), "b");
+///         1 + items.rest().count()
+///     }
+/// };
+/// assert_eq!(length, 1);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub mod lists {
+    include!(concat!(env!("OUT_DIR"), "/lists.rs"));
+}
+
 /// Direct captures from the nonempty branch of a list.
 ///
 /// Extract borrowed text while reusing the parser's tree storage.
@@ -54,7 +74,7 @@ pub mod list {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub mod cons {
-    include!(concat!(env!("OUT_DIR"), "/cons.rs"));
+    pub use super::lists::ListCons as Bindings;
 }
 
 /// Recursive JSON syntax. The reducer receives annotated values with
