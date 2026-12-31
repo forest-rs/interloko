@@ -60,7 +60,7 @@ impl<'g> Document<'_, 'g> {
         });
         match result {
             Ok(()) => {}
-            Err(ReduceError::NoMatch { .. }) => {
+            Err(error) if error.is_mismatch() => {
                 *target = Region::from_parse(
                     self.parser.inspect(self.rule, text, 0),
                     SubtreeIndex::default(),
@@ -84,7 +84,7 @@ impl<'g> Document<'_, 'g> {
                 parse.recovery.limit = usize::MAX;
                 parse
             }
-            Err(ReduceError::NoMatch { .. }) => self.parser.inspect(self.rule, text, 0),
+            Err(error) if error.is_mismatch() => self.parser.inspect(self.rule, text, 0),
             Err(error) => return Err(DocumentError::Generated(error)),
         };
         Ok(Region::from_parse(parse, SubtreeIndex::default()))
