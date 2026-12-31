@@ -14,6 +14,15 @@ none after undo. The indexed path tracks the grammar’s `terminated` rule
 so it can reuse complete statements on either side. Each row covers ten
 edit and undo pairs with 16, 256 or 1,024 unchanged statements.
 
+## Opening a Turtle document
+
+Compare a generated parser loading the same framed triples with
+`Document::update` on the caller and `Document::load_with` on four or
+eight scoped threads. Each run starts a fresh document, checks the
+last record and retains all syntax until the timer stops. The timing
+includes thread creation and joining the results. Grammar compilation,
+framing and destruction of the finished document are outside the timer.
+
 ## Turtle region edits
 
 The generator supplies 1 to 50,000 independent triples separated by CRLF.
