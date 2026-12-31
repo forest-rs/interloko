@@ -1,6 +1,6 @@
 //! Bridge emitted parsers to the same region storage as interpreted documents.
 
-use super::{Document, DocumentError, Region, SubtreeIndex};
+use super::{Document, DocumentError, Record};
 use crate::{Grammar, Parse, ReduceError};
 use alloc::boxed::Box;
 use core::convert::Infallible;
@@ -39,7 +39,7 @@ pub(super) fn replace<'g>(
     engine: &mut dyn RegionParser,
     parser: &mut crate::Parser<'_, 'g>,
     rule: &'g str,
-    target: &mut Region<'g>,
+    target: &mut Record<'g>,
     text: &str,
     start: usize,
 ) -> Result<(), DocumentError> {
@@ -48,12 +48,12 @@ pub(super) fn replace<'g>(
     let result = engine.replace(text, start, &mut |parsed| {
         target.tree.overwrite(parsed);
         target.metrics = parsed.metrics;
-        target.errors.clear();
+        target.details = None;
     });
     match result {
         Ok(()) => {}
         Err(error) if error.is_mismatch() => {
-            *target = Region::from_parse(parser.inspect(rule, text, 0), SubtreeIndex::default());
+            *target = Record::from_parse(parser.inspect(rule, text, 0), None);
         }
         Err(error) => return Err(DocumentError::Generated(error)),
     }
@@ -67,7 +67,7 @@ impl<'g> Document<'_, 'g> {
         &mut self,
         text: &str,
         start: usize,
-    ) -> Result<Region<'g>, DocumentError> {
+    ) -> Result<Record<'g>, DocumentError> {
         let parse = match self.generated.as_mut().unwrap().region(text, start) {
             Ok(mut parse) => {
                 parse.recovery.limit = usize::MAX;
@@ -76,6 +76,6 @@ impl<'g> Document<'_, 'g> {
             Err(error) if error.is_mismatch() => self.parser.inspect(self.rule, text, 0),
             Err(error) => return Err(DocumentError::Generated(error)),
         };
-        Ok(Region::from_parse(parse, SubtreeIndex::default()))
+        Ok(Record::from_parse(parse, None))
     }
 }

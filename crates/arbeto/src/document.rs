@@ -9,7 +9,7 @@ mod splice_tests;
 pub use append::{AppendChange, AppendSession};
 use pages::{Pages, Row};
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::{fmt, ops::Range};
 
 use crate::matcher::{IndexedRule, LocalSyntax, SubtreeIndex, SubtreeWork};
@@ -103,6 +103,50 @@ impl<'g> Region<'g> {
             recovery,
         }
     }
+}
+
+// Ordinary records have neither diagnostics nor a subtree index. Keep
+// their page slots small even if a grammar error carries rich context.
+#[derive(Debug)]
+struct Record<'g> {
+    tree: LocalSyntax<'g>,
+    metrics: ParseMetrics,
+    details: Option<Box<Details<'g>>>,
+}
+
+#[derive(Debug)]
+struct Details<'g> {
+    errors: Vec<ParseError<'g>>,
+    recovery: RecoveryReport<'g>,
+    index: SubtreeIndex,
+}
+
+static CLEAN: RecoveryReport<'static> = RecoveryReport::new(usize::MAX);
+
+impl<'g> Record<'g> {
+    fn from_parse(parse: Parse<'g, '_>, index: Option<SubtreeIndex>) -> Self {
+        let (tree, errors, metrics, recovery) = parse.into_parts();
+        let details = (index.is_some() || !errors.is_empty() || recovery != CLEAN).then(|| {
+            Box::new(Details {
+                errors,
+                recovery,
+                index: index.unwrap_or_default(),
+            })
+        });
+        Self {
+            tree,
+            metrics,
+            details,
+        }
+    }
+
+    fn root(&self) -> SyntaxNode<'_, 'g, '_> {
+        self.tree.root_at(0)
+    }
+
+    fn errors(&self) -> &[ParseError<'g>] {
+        self.details.as_ref().map_or(&[], |d| &d.errors)
+    }
 
     fn view(&self, end: usize) -> RegionView<'_, 'g> {
         RegionView {
@@ -118,7 +162,7 @@ impl<'g> Region<'g> {
 /// never changes the document or allocates a new tree.
 #[derive(Clone, Copy, Debug)]
 pub struct RegionView<'a, 'g> {
-    region: &'a Region<'g>,
+    region: &'a Record<'g>,
     offset: usize,
 }
 
@@ -132,7 +176,7 @@ impl<'a, 'g> RegionView<'a, 'g> {
     /// Whether any input in this region was rejected or recovered.
     #[must_use]
     pub fn has_errors(self) -> bool {
-        !self.region.errors.is_empty()
+        !self.region.errors().is_empty()
     }
 
     /// Diagnostics in source order. Only the span is translated. The
@@ -140,7 +184,7 @@ impl<'a, 'g> RegionView<'a, 'g> {
     pub fn errors(
         self,
     ) -> impl ExactSizeIterator<Item = ParseErrorRef<'a, 'g>> + DoubleEndedIterator {
-        self.region.errors.iter().map(move |error| {
+        self.region.errors().iter().map(move |error| {
             let Span { start, end } = error.span;
             ParseErrorRef {
                 span: Span::new(self.offset + start, self.offset + end),
@@ -158,7 +202,7 @@ impl<'a, 'g> RegionView<'a, 'g> {
     /// Recovery work when this region was last parsed.
     #[must_use]
     pub fn recovery(self) -> &'a RecoveryReport<'g> {
-        &self.region.recovery
+        self.region.details.as_ref().map_or(&CLEAN, |d| &d.recovery)
     }
 }
 
@@ -758,16 +802,16 @@ impl Mode {
         rule: &'g str,
         scratch: &mut SubtreeWork,
         text: &str,
-    ) -> Region<'g> {
+    ) -> Record<'g> {
         let (parse, index) = match self {
-            Self::Subtrees(item) => parser.inspect_edit(rule, text, 0, item, scratch, None),
-            Self::Inspect => (parser.inspect(rule, text, 0), SubtreeIndex::default()),
-            Self::Recover => (
-                parser.parse_recovering(rule, text, 0),
-                SubtreeIndex::default(),
-            ),
+            Self::Subtrees(item) => {
+                let (parse, index) = parser.inspect_edit(rule, text, 0, item, scratch, None);
+                (parse, Some(index))
+            }
+            Self::Inspect => (parser.inspect(rule, text, 0), None),
+            Self::Recover => (parser.parse_recovering(rule, text, 0), None),
         };
-        Region::from_parse(parse, index)
+        Record::from_parse(parse, index)
     }
 
     fn replace<'g>(
@@ -775,14 +819,15 @@ impl Mode {
         parser: &mut Parser<'_, 'g>,
         rule: &'g str,
         scratch: &mut SubtreeWork,
-        region: &mut Region<'g>,
+        region: &mut Record<'g>,
         text: &str,
     ) {
         if let Self::Subtrees(item) = self {
-            let previous = crate::matcher::Previous::edit(&region.tree, &region.index, text);
+            let details = region.details.as_mut().expect("indexed record");
+            let previous = crate::matcher::Previous::edit(&region.tree, &details.index, text);
             let (parse, index) = parser.inspect_edit(rule, text, 0, item, scratch, Some(previous));
-            (region.errors, region.metrics, region.recovery) =
-                scratch.replace(&mut region.tree, &mut region.index, parse, index);
+            (details.errors, region.metrics, details.recovery) =
+                scratch.replace(&mut region.tree, &mut details.index, parse, index);
         } else {
             *region = self.parse(parser, rule, scratch, text);
         }
@@ -827,6 +872,27 @@ mod tests {
                 assert_eq!(node.subtree_len(), node.walk().count());
             }
         }
+    }
+
+    #[test]
+    fn clean_records_share_the_empty_report_but_keep_configured_limits() {
+        let grammar = Grammar::compile("rule word = [a-z]+").unwrap();
+        let mut doc = Document::new(grammar.parser(), "word");
+        doc.update(0, "a?", &[Span::new(0, 1), Span::new(1, 2)])
+            .unwrap();
+        assert!(doc.regions.get(0).unwrap().0.details.is_none());
+        assert!(doc.regions.get(1).unwrap().0.details.is_some());
+        doc.replace_region(1, 1, "ok").unwrap();
+        assert!(doc.regions.get(1).unwrap().0.details.is_none());
+        assert!(core::ptr::eq(
+            doc.region(0).unwrap().recovery(),
+            doc.region(1).unwrap().recovery()
+        ));
+        let mut parser = grammar.parser();
+        parser.set_recovery_limit(7);
+        let mut recovering = Document::recovering(parser, "word");
+        recovering.update(0, "a", &[Span::new(0, 1)]).unwrap();
+        assert_eq!(recovering.region(0).unwrap().recovery().limit, 7);
     }
 
     #[test]
@@ -1214,10 +1280,12 @@ mod tests {
         let (source, spans) = snapshot(&records);
         doc.update(0, &source, &spans).unwrap();
         let last = records.len() - 1;
-        let stored = doc.regions.get(last).unwrap().0.errors.clone();
+        let stored = doc.regions.get(last).unwrap().0.errors().to_vec();
         assert!(stored.len() > 1);
         let expected = stored[0].expected.as_slice();
-        let fragments = doc.regions.get(last).unwrap().0.errors[0].expected.as_ptr();
+        let fragments = doc.regions.get(last).unwrap().0.errors()[0]
+            .expected
+            .as_ptr();
         for (index, text) in [
             (0, "(λ)(a)"),
             (2, ""),
@@ -1231,7 +1299,7 @@ mod tests {
             assert_eq!(change.parsed, index..index + 1);
             let (source, spans) = snapshot(&records);
             compare(&doc, &source, &spans);
-            assert_eq!(doc.regions.get(last).unwrap().0.errors, stored);
+            assert_eq!(doc.regions.get(last).unwrap().0.errors(), stored);
             let tail = doc.region(last).unwrap();
             let error = tail.errors().next().unwrap();
             assert_eq!(error.expected.as_ptr(), fragments);
