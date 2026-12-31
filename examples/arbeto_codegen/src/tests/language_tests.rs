@@ -5,6 +5,32 @@ use super::{Trace, compare};
 use crate::languages;
 use arbeto::ReduceError;
 
+mod lexical {
+    include!(concat!(env!("OUT_DIR"), "/lexical.rs"));
+}
+
+#[test]
+fn lexical_rules_skip_at_entry_and_match_internal_literals_exactly() {
+    let grammar = languages::lexical();
+    for (source, accepted) in [
+        ("(_12.3_a-b_c/d_)", true),
+        ("(12.3a-bc)", true),
+        ("(12_.3_a-b_c/d)", false),
+        ("(12.3_a_-b_c/d)", false),
+        ("(12.3_a-b_c_/d)", false),
+    ] {
+        let expected = grammar.parser().parse("file", source, 7);
+        assert_eq!(expected.is_ok(), accepted, "{source}");
+        let actual = lexical::parse(source, 7);
+        assert_eq!(
+            actual.as_ref().ok().map(|t| t.root()),
+            expected.as_ref().ok().map(|t| t.root()),
+            "{source}"
+        );
+        compare(&grammar, "file", source, lexical::reduce);
+    }
+}
+
 mod interloko {
     include!(concat!(env!("OUT_DIR"), "/interloko.rs"));
 }

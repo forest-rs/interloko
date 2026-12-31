@@ -257,7 +257,7 @@ impl GrammarSourceDiagnosticCode {
             Self::EmptyChoice => "subtraction must leave at least one alternative",
             Self::InvalidAlternative => "expected a top-level alternative followed by #name",
             Self::UnknownRuleModifier => {
-                "invalid rule modifiers. Use `raw`, `local`, annotations and at most one of `inline`, `collapse` or `token`"
+                "invalid rule modifiers. Choose at most one trivia mode (`lexical` or `raw`) and one shape (`inline`, `collapse` or `token`). You can also add `local` and annotations"
             }
             Self::InvalidParameters => "formal parameters must be distinct nonempty names",
             Self::InvalidExpression => "malformed rule expression or missing operand",

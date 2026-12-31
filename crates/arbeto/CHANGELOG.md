@@ -14,6 +14,8 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 
 ### Added
 
+- Use `lexical` to skip leading trivia while keeping a spelling contiguous.
+  Combine it with `token` to emit a single named leaf.
 - Read leading `///` comments with `SourceAuthoredRule::documentation`.
   Documentation on an inline or collapsed rule leaves tree shape unchanged.
 - Select which rules call the reducer at build time with
