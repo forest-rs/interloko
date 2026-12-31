@@ -134,6 +134,16 @@ pub fn captures() -> Grammar<'static> {
     .unwrap()
 }
 
+pub fn blocks() -> Grammar<'static> {
+    Grammar::compile(
+        "
+        rule file = item:^block items:(block?)*
+        rule block = node:[a-z]
+    ",
+    )
+    .unwrap()
+}
+
 pub fn lists() -> Grammar<'static> {
     Grammar::compile(
         "
@@ -237,7 +247,7 @@ pub fn cuts() -> Grammar<'static> {
 pub fn editor() -> Grammar<'static> {
     Grammar::compile(
         r"
-        rule file = declaration*
+        rule file = items:declaration*
         rule editing = (declaration | name | number | `=` | [\s\S])*
         rule declaration = key:name `=` number `;` #assignment
         rule name lexical token = [a-z]+

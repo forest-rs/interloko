@@ -43,6 +43,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out.join("editor.rs"),
         codegen::parser_roots(&editor, &["file", "editing"])? + &codegen::selectors(&scopes)?,
     )?;
+    fs::write(
+        out.join("editor_views.rs"),
+        codegen::views_from(&editor, &["file"])?,
+    )?;
     let query = arbeto::Selectors::compile(
         &editor,
         "query",
@@ -57,6 +61,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         |_| true,
     )?;
     fs::write(out.join("query.rs"), codegen::selectors(&query)?)?;
+    let blocks = languages::blocks();
+    fs::write(
+        out.join("blocks.rs"),
+        codegen::parser(&blocks, "file")? + &codegen::views(&blocks, &["file", "block"])?,
+    )?;
     let captures = languages::captures();
     fs::write(out.join("pair.rs"), codegen::parser(&captures, "pair")?)?;
     fs::write(
@@ -72,7 +81,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::write(out.join("list.rs"), codegen::parser(&lists, "list")?)?;
     fs::write(
         out.join("lists.rs"),
-        codegen::views(&lists, &["list", "dotted-tail"])?,
+        codegen::views_from(&lists, &["list"])?,
     )?;
 
     fs::write(

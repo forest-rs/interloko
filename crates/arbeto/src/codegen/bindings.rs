@@ -9,6 +9,11 @@ enum Count {
     Many,
 }
 
+struct Field {
+    count: Count,
+    child: Option<DeclarationId>,
+}
+
 // A binding labels emitted children. A call can splice several children,
 // and an unbound inline helper can add captures with the caller's names.
 // Follow each spliced declaration once, including recursive helpers.
@@ -16,7 +21,7 @@ fn collect<'a, 'g>(
     grammar: &'a Grammar<'g>,
     target: &ResolvedRule<'a, 'g>,
     index: usize,
-) -> BTreeMap<&'g str, Count> {
+) -> BTreeMap<&'g str, Field> {
     use crate::grammar::program::Call;
     use Count::*;
 
@@ -62,24 +67,50 @@ fn collect<'a, 'g>(
             Expr::Named { name, inner } => {
                 let mut child = inner.as_ref();
                 let mut count = count;
-                while let Expr::Optional(item) = child {
-                    count = optional;
-                    child = item;
-                }
-                let single = match child {
-                    Expr::Rule(_) | Expr::Super(_) => {
-                        resolve(child).is_some_and(|r| r.rule.shape != RuleShape::Inline)
+                // Cuts affect commitment, not the emitted children. Once
+                // repeated, a capture stays plural through inner optionals.
+                loop {
+                    match child {
+                        Expr::Cut(inner) => child = inner,
+                        Expr::Optional(inner) => {
+                            if count == One {
+                                count = Optional;
+                            }
+                            child = inner;
+                        }
+                        Expr::ZeroOrMore(inner) | Expr::OneOrMore(inner) => {
+                            count = Many;
+                            child = inner;
+                        }
+                        _ => break,
                     }
+                }
+                let callee = resolve(child);
+                let single = match child {
+                    Expr::Rule(_) | Expr::Super(_) => callee
+                        .as_ref()
+                        .is_some_and(|r| r.rule.shape != RuleShape::Inline),
                     Expr::Literal(_)
                     | Expr::AsciiCaselessLiteral(_)
                     | Expr::CharacterClass(_)
                     | Expr::UntilLiteral(_) => true,
                     _ => false,
                 };
+                let target = callee
+                    .filter(|r| r.rule.shape == RuleShape::Node && r.rule.params.is_empty())
+                    .map(|r| r.id);
                 fields
                     .entry(*name)
-                    .and_modify(|c| *c = Many)
-                    .or_insert(if single { count } else { Many });
+                    .and_modify(|f: &mut Field| {
+                        f.count = Many;
+                        if f.child != target {
+                            f.child = None;
+                        }
+                    })
+                    .or_insert(Field {
+                        count: if single { count } else { Many },
+                        child: target,
+                    });
             }
             Expr::Rule(_) | Expr::Super(_) | Expr::Apply { .. } => {
                 let Some(callee) = resolve(expr) else {
@@ -119,7 +150,9 @@ fn collect<'a, 'g>(
 /// and groups return iterators. Captures spliced from inline helpers
 /// also return iterators, since a single call can emit several children.
 /// Iterators borrow the tree and can outlive the view. No syntax or
-/// source text is copied.
+/// source text is copied. Use `view.syntax()` for the original node and
+/// `view.syntax().span()` for its full source range. The method names
+/// `cast` and `syntax` are reserved.
 ///
 /// Hyphens become underscores. Ambiguous names and unsupported identifiers
 /// fail generation. The view checks the rule name, label, authored branch
@@ -169,19 +202,25 @@ pub fn bindings(
     if fields.is_empty() {
         return Err(fail("no explicit bindings"));
     }
-    branch_view(&target, index, "Bindings", &fields)
+    branch_view(&target, index, "Bindings", &fields, &BTreeMap::new())
 }
 
 /// Generate one module of checked syntax views for selected rules.
+/// To follow calls from entry rules automatically, use [`views_from`].
 ///
-/// A single unlabeled rule produces a struct with the same accessors as
-/// [`bindings()`]. Label each branch of a choice to get an exhaustive enum.
+/// A single unlabeled rule produces a struct like [`bindings()`]. When
+/// a direct capture's target is also selected, you get the same
+/// [typed accessors](views_from) as with automatic discovery.
+///
+/// Label each branch of a choice to get an exhaustive enum.
 /// For example, `list-expr` becomes `ListExpr`. Its `#cons` variant carries
 /// a `ListExprCons` view of its captures. A branch without captures carries
 /// the original [`SyntaxNode`](crate::SyntaxNode).
 ///
 /// Call `ListExpr::cast(node)` to check the rule, label, declaration and
-/// capture counts. Use trees from the same grammar composition. The views
+/// capture counts. Call `syntax()` on the enum or a branch view to get
+/// the original node. The names `cast` and `syntax` are reserved.
+/// Use trees from the same grammar composition. The views
 /// work with both generated parsers and [`Grammar::parser`].
 ///
 /// A view needs a retained node. An unlabeled `inline` rule normally
@@ -213,30 +252,124 @@ pub fn views(grammar: &Grammar<'_>, rules: &[&str]) -> Result<String, GenerateEr
     if rules.is_empty() {
         return Err(GenerateError::EmptyRoots);
     }
-    let mut output = String::new();
-    let mut types = BTreeMap::new();
-    for &rule in rules {
+    let mut targets = Vec::with_capacity(rules.len());
+    for &name in rules {
         let target = grammar
-            .resolve_rule(rule)
-            .ok_or_else(|| GenerateError::UnknownRoot(rule.into()))?;
+            .resolve_rule(name)
+            .ok_or_else(|| GenerateError::UnknownRoot(name.into()))?;
         if target.rule.shape == RuleShape::Token {
-            return Err(unsupported(rule, "opaque token contents"));
+            return Err(unsupported(name, "opaque token contents"));
         }
-        let view = type_name(rule)?;
-        register(&mut types, &view, rule)?;
+        targets.push(target);
+    }
+    emit_views(grammar, targets)
+}
+
+/// Discover syntax views reachable from one or more entry rules.
+///
+/// Follows explicit calls (including arguments and predicates) through
+/// inherited bodies. Emits views for effective rules with a single body
+/// containing bindings or a fully labeled choice. Opaque tokens, plain
+/// spliced helpers and unlabeled choices need no Rust type. Their callers
+/// can still read the original syntax. Use [`views`] to pick rules by hand.
+///
+/// For a direct binding like `body:block`, `body()` keeps the syntax node
+/// and `body_view()` tries `Block::cast` on demand. An optional child can
+/// also be absent. For `items:block*`, `items_views()` yields one
+/// `Option<Block>` per capture, preserving failed casts and source order.
+/// Groups, mixed targets and calls that may splice or collapse keep just
+/// the raw accessor. Use `view.syntax().span()` for source locations,
+/// even for views obtained through an iterator. No view owns a tree.
+///
+/// ```rust
+/// use arbeto::{Grammar, codegen};
+/// let grammar = Grammar::compile("
+///     rule program = items:function*
+///     rule function = name:word body:block
+///     rule block = `{` value:word `}`
+///     rule word lexical token = [a-z]+
+/// ")?;
+/// let module = codegen::views_from(&grammar, &["program"])?;
+/// # assert!(module.contains("pub fn body_view("));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// # Errors
+///
+/// Unknown roots, an empty root list and conflicting Rust names fail
+/// generation. Entry rules without views can still lead to child views.
+pub fn views_from(grammar: &Grammar<'_>, roots: &[&str]) -> Result<String, GenerateError> {
+    if roots.is_empty() {
+        return Err(GenerateError::EmptyRoots);
+    }
+    let mut pending = Vec::new();
+    for &name in roots {
+        let rule = grammar
+            .resolve_rule(name)
+            .ok_or_else(|| GenerateError::UnknownRoot(name.into()))?;
+        pending.push(rule.id);
+    }
+    let entries: BTreeSet<_> = pending.iter().copied().collect();
+    let graph = grammar.analyze();
+    let mut reached = BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if !reached.insert(id) {
+            continue;
+        }
+        if let Some(calls) = graph.calls(id) {
+            pending.extend(calls.iter().filter_map(|call| call.target));
+        }
+    }
+    let mut targets = Vec::new();
+    for rule in grammar.rules() {
+        let target = grammar.resolve_rule(rule.name).expect("effective rule");
+        if !reached.contains(&target.id) || rule.shape == RuleShape::Token {
+            continue;
+        }
+        let branches = rule.expression.alternatives();
+        if branches.iter().any(|b| b.alternative_name().is_none()) {
+            let spliced = rule.shape == RuleShape::Inline || !rule.params.is_empty();
+            if branches.len() != 1
+                || (spliced && !entries.contains(&target.id) && !target.branch(0).1)
+                || collect(grammar, &target, 0).is_empty()
+            {
+                continue;
+            }
+        }
+        targets.push(target);
+    }
+    emit_views(grammar, targets)
+}
+
+fn emit_views<'a, 'g>(
+    grammar: &'a Grammar<'g>,
+    targets: Vec<ResolvedRule<'a, 'g>>,
+) -> Result<String, GenerateError> {
+    // Resolve forward references up front, report name collisions in source order.
+    let mut children = BTreeMap::new();
+    for target in &targets {
+        children.insert(target.id, type_name(target.rule.name)?);
+    }
+    let mut types = BTreeMap::new();
+    let mut output = String::new();
+    for target in targets {
+        let rule = target.rule.name;
+        let view = &children[&target.id];
+        register(&mut types, view, rule)?;
         let branches = target.rule.expression.alternatives();
         if branches.len() == 1 && branches[0].alternative_name().is_none() {
             let fields = collect(grammar, &target, 0);
             if fields.is_empty() {
                 return Err(unsupported(rule, "no explicit bindings"));
             }
-            output.push_str(&branch_view(&target, 0, &view, &fields)?);
+            output.push_str(&branch_view(&target, 0, view, &fields, &children)?);
             continue;
         }
 
         let mut variants = BTreeMap::new();
         let mut members = String::new();
         let mut arms = String::new();
+        let mut syntax = String::new();
         for (i, branch) in branches.iter().enumerate() {
             let label = branch
                 .alternative_name()
@@ -244,15 +377,16 @@ pub fn views(grammar: &Grammar<'_>, rules: &[&str]) -> Result<String, GenerateEr
             let variant = type_name(label)?;
             register(&mut variants, &variant, label)?;
             let fields = collect(grammar, &target, i);
-            let (payload, value) = if fields.is_empty() {
-                ("::arbeto::SyntaxNode".into(), "node".into())
+            let (payload, value, original) = if fields.is_empty() {
+                ("::arbeto::SyntaxNode".into(), "node".into(), "*inner")
             } else {
                 let payload = alloc::format!("{view}{variant}");
                 register(&mut types, &payload, &alloc::format!("{rule}#{label}"))?;
-                output.push_str(&branch_view(&target, i, &payload, &fields)?);
+                output.push_str(&branch_view(&target, i, &payload, &fields, &children)?);
                 let value = alloc::format!("{payload}::cast(node)?");
-                (payload, value)
+                (payload, value, "inner.syntax()")
             };
+            writeln!(syntax, "            Self::{variant}(inner) => {original},").unwrap();
             writeln!(
                 members,
                 "    /// Branch `#{label}`.\n    {variant}({payload}<'t, 'g, 's>),"
@@ -288,6 +422,12 @@ impl<'t, 'g, 's> {view}<'t, 'g, 's> {{
 {arms}            _ => return None,
         }})
     }}
+
+    /// Original syntax of the selected branch, including its source span.
+    pub fn syntax(&self) -> ::arbeto::SyntaxNode<'t, 'g, 's> {{
+        match self {{
+{syntax}        }}
+    }}
 }}"#
         )
         .unwrap();
@@ -299,7 +439,8 @@ fn branch_view(
     target: &ResolvedRule<'_, '_>,
     index: usize,
     view: &str,
-    fields: &BTreeMap<&str, Count>,
+    fields: &BTreeMap<&str, Field>,
+    children: &BTreeMap<DeclarationId, String>,
 ) -> Result<String, GenerateError> {
     let rule = target.rule.name;
     let label = target.rule.expression.alternatives()[index].alternative_name();
@@ -313,8 +454,14 @@ fn branch_view(
     let mut checks = String::new();
     let mut init = String::new();
     let node = "::arbeto::SyntaxNode<'t, 'g, 's>";
-    for (i, (binding, count)) in fields.iter().enumerate() {
+    for (i, (binding, Field { count, child })) in fields.iter().enumerate() {
         let name = binding.replace('-', "_");
+        if name == "syntax" {
+            return Err(unsupported(
+                rule,
+                "binding named `syntax` conflicts with syntax()",
+            ));
+        }
         if matches!(
             name.as_str(),
             "" | "_" | "self" | "super" | "Self" | "crate" | "cast"
@@ -327,12 +474,38 @@ fn branch_view(
                 "unsupported or conflicting binding names",
             ));
         }
+        if let Some(ty) = child.and_then(|id| children.get(&id)) {
+            let suffix = if *count == Count::Many {
+                "views"
+            } else {
+                "view"
+            };
+            let method = alloc::format!("{name}_{suffix}");
+            if !names.insert(method.clone()) {
+                return Err(unsupported(rule, "conflicting typed accessor names"));
+            }
+            let item = alloc::format!("::core::option::Option<{ty}<'t, 'g, 's>>");
+            let (result, body) = match count {
+                Count::One => (item, alloc::format!("{ty}::cast(self.r#{name}())")),
+                Count::Optional => (item, alloc::format!("self.r#{name}().and_then({ty}::cast)")),
+                Count::Many => (
+                    alloc::format!("impl ::core::iter::Iterator<Item={item}> + use<'t, 'g, 's>"),
+                    alloc::format!("self.r#{name}().map({ty}::cast)"),
+                ),
+            };
+            writeln!(
+                methods,
+                "    /// Try the `{ty}` view for each `{binding}` capture.
+    pub fn {method}(&self) -> {result} {{ {body} }}"
+            )
+            .unwrap();
+        }
         writeln!(methods, "    /// Direct children bound as `{binding}`.").unwrap();
         if *count == Count::Many {
             writeln!(
                 methods,
                 "    pub fn r#{name}(&self) -> impl ::core::iter::Iterator<Item={node}> + use<'t, 'g, 's> {{
-        self.node.children_by_binding({binding:?})
+        self.syntax.children_by_binding({binding:?})
     }}"
             )
             .unwrap();
@@ -377,7 +550,7 @@ fn branch_view(
 #[derive(Clone, Copy, Debug)]
 #[allow(dead_code, reason = \"consumers choose which captures to read\")]
 pub struct {view}<'t, 'g, 's> {{
-    node: {node},
+    syntax: {node},
 {members}}}
 
 #[allow(dead_code, non_snake_case, reason = \"optional accessors follow the authored capture names\")]
@@ -391,9 +564,11 @@ impl<'t, 'g, 's> {view}<'t, 'g, 's> {{
             return None;
         }}
 {scan}        Some(Self {{
-            node,
+            syntax: node,
 {init}        }})
     }}
+    /// Original syntax of the matched rule, including its source span.
+    pub fn syntax(&self) -> {node} {{ self.syntax }}
 {methods}}}
 "
     ))
@@ -441,10 +616,93 @@ mod tests {
     }
 
     #[test]
+    fn discovery_follows_cycles_and_keeps_ambiguous_captures_untyped() {
+        let grammar = Grammar::compile(
+            "
+            rule start = `!` tree | [x]
+            rule tree = value:leaf child:tree? mixed:tree? mixed:leaf?
+            rule leaf = name:[a-z]
+            rule unused = self:[a]
+        ",
+        )
+        .unwrap();
+        assert_eq!(views_from(&grammar, &[]), Err(GenerateError::EmptyRoots));
+        assert_eq!(
+            views_from(&grammar, &["absent"]),
+            Err(GenerateError::UnknownRoot("absent".into()))
+        );
+        let generated = views_from(&grammar, &["start"]).unwrap();
+        assert!(generated.contains("pub fn value_view("));
+        assert!(generated.contains("pub fn child_view("));
+        assert!(!generated.contains("mixed_views"));
+        assert!(!generated.contains("pub enum Start"));
+        assert!(!generated.contains("Unused"));
+    }
+
+    #[test]
+    fn discovery_keeps_shadowed_calls_distinct_from_overrides() {
+        use crate::parse_grammar_source;
+        let grammar = Grammar::compose(
+            parse_grammar_source(
+                "
+            grammar base
+            rule item = value:child
+            rule child = name:[a-z]
+        ",
+            ),
+            [parse_grammar_source(
+                "
+            grammar dialect extends base
+            rule item := old:super.item
+        ",
+            )],
+        )
+        .unwrap();
+        let generated = views_from(&grammar, &["item"]).unwrap();
+        assert!(generated.contains("pub struct Child"));
+        assert!(!generated.contains("pub fn old_view("));
+    }
+
+    #[test]
+    fn selected_and_discovered_views_agree_through_cuts_and_repetition() {
+        let grammar = Grammar::compile(
+            "
+            rule file = item:^block items:(block?)*
+            rule block = node:[a-z]
+        ",
+        )
+        .unwrap();
+        let selected = views(&grammar, &["file", "block"]).unwrap();
+        assert_eq!(selected, views_from(&grammar, &["file"]).unwrap());
+        assert!(selected.contains("pub fn item_view("));
+        assert!(selected.contains("pub fn items_views("));
+        assert!(
+            !views(&grammar, &["file"])
+                .unwrap()
+                .contains("pub fn item_view(")
+        );
+    }
+
+    #[test]
+    fn typed_accessors_cannot_shadow_an_authored_binding() {
+        let grammar = Grammar::compile(
+            "
+            rule file = body:block body-view:[x]
+            rule block = word:[a-z]
+        ",
+        )
+        .unwrap();
+        assert!(views_from(&grammar, &["file"]).is_err());
+        assert!(views(&grammar, &["file", "block"]).is_err());
+        assert!(views(&grammar, &["file"]).is_ok());
+    }
+
+    #[test]
     fn invalid_views_fail_during_generation() {
         for source in [
             "rule item = first-item:[a] first_item:[b]",
             "rule item = self:[a]",
+            "rule item = syntax:[a]",
             "rule item token = word:[a]",
             "rule item = word:[a] #a | other:[b] #b",
             "rule item = &probe:[a] [a]",

@@ -31,12 +31,13 @@ pub mod list {
 /// Checked views of every list alternative and the optional dotted tail.
 ///
 /// ```rust
-/// use arbeto_codegen_example::{list, lists::{DottedTail, List}};
+/// use arbeto_codegen_example::{list, lists::List};
 /// let parsed = list::parse("(a . b)", 0)?;
 /// let length = match List::cast(parsed.matched().unwrap()).unwrap() {
 ///     List::Empty(_) => 0,
 ///     List::Cons(items) => {
-///         let tail = items.tail().and_then(DottedTail::cast).unwrap();
+///         let tail = items.tail_view().unwrap();
+///         assert_eq!(tail.syntax().span(), arbeto::Span::new(3, 6));
 ///         assert_eq!(tail.cdr().text(), "b");
 ///         1 + items.rest().count()
 ///     }

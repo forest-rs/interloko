@@ -20,6 +20,8 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
   `highlight::visit_recovered` while preserving the original diagnostics.
 - Generate typed views for several rules in one module with `codegen::views`.
   Match labeled alternatives exhaustively and read checked captures.
+  Use `codegen::views_from` to discover rules from entry points.
+  Both support typed child captures and `view.syntax()` for source locations.
 - Generate one parser for several entry rules with `codegen::parser_roots`.
   Switch between them with a typed `Root` while reusing parser storage.
   Use `codegen::parser_roots_with_reductions` to filter callbacks.
