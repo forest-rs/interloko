@@ -4865,6 +4865,56 @@ fn shape_modifiers_are_exclusive_and_independent_of_trivia() {
 }
 
 #[test]
+fn lexical_rules_have_independent_trivia_and_shape() {
+    let parsed = parse_grammar_source(
+        "rule bad raw lexical = [x]
+         rule reversed lexical raw = [y]
+         rule repeated lexical lexical = [z]
+         rule duplicate raw raw = [z]
+         rule helper local local = [z]
+         rule price token lexical local = [0-9]+ `.` [0-9]+",
+    );
+    assert_eq!(parsed.diagnostics.len(), 5);
+    assert!(
+        parsed
+            .diagnostics
+            .iter()
+            .all(|error| error.code() == GrammarSourceDiagnosticCode::UnknownRuleModifier)
+    );
+    assert_eq!(parsed.rules.len(), 1);
+    assert_eq!(parsed.rules[0].trivia, TriviaMode::Lexical);
+    assert_eq!(parsed.rules[0].shape, RuleShape::Token);
+    assert!(parsed.rules[0].local);
+}
+
+#[test]
+fn lexical_calls_keep_their_own_trivia_after_composition() {
+    let grammar = Grammar::compose(
+        parse_grammar_source(
+            "grammar base
+            rule key lexical = `a` `:` value #original
+            rule value = [0-9]
+            end",
+        ),
+        [parse_grammar_source(
+            "grammar dialect extends base
+            rule key += `b` `:` value #added
+            end",
+        )],
+    )
+    .unwrap();
+    let mut parser = grammar.parser();
+    for key in ["a", "b"] {
+        let source = alloc::format!(" {key}: 1 ");
+        let tree = parser.parse("key", &source, 10).unwrap();
+        assert_eq!(tree.matched().unwrap().text(), &source[1..5]);
+        let bad = alloc::format!(" {key} : 1 ");
+        let error = parser.parse("key", &bad, 10).unwrap_err();
+        assert_eq!(error.span.start, 12);
+    }
+}
+
+#[test]
 fn named_tokens_keep_spans_actions_bindings_and_surrounding_trivia() {
     let g = Grammar::compile(
         "rule root = value:word => use(value: value)

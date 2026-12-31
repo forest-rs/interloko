@@ -5,7 +5,7 @@
 
 use super::{
     BodyFrame, BodyResult, ControlFlow, Environment, ExpectedFragment, Grammar, Hit, Output,
-    ParseContext, ParseFailure, RuleFrame, RuleResult, TriviaMode, merge_failure,
+    ParseContext, ParseFailure, RuleFrame, RuleResult, merge_failure,
 };
 use crate::grammar::program::{Arm, Group};
 
@@ -132,7 +132,7 @@ pub(super) fn advance<'p, 'g, 's, O: Output<'g, 's>>(
 ) -> ControlFlow<RuleResult<'g>, BodyFrame<'p, 'g>> {
     let (program, definition) = rule.target.program();
     let name = rule.target.rule.name;
-    let raw = rule.target.rule.trivia == TriviaMode::Raw || context.in_trivia();
+    let raw = rule.target.rule.trivia.raw_body() || context.in_trivia();
     let base = rule.target.owner;
     let mut frame = if result.is_some() {
         context.growth.pop().expect("active growth group")

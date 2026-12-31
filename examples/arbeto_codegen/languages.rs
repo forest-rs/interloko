@@ -45,6 +45,20 @@ pub fn prefixes() -> Grammar<'static> {
     .unwrap()
 }
 
+pub fn lexical() -> Grammar<'static> {
+    Grammar::compile(
+        "
+        rule file = `(` price pair<letter> path `)`
+        rule price lexical token = [0-9]+ `.` [0-9]+
+        rule pair<x> lexical = x `-` x
+        rule path lexical = path `/` letter | letter
+        rule letter raw = [a-z]
+        rule trivia raw = [_]+
+        ",
+    )
+    .unwrap()
+}
+
 pub fn shapes() -> Grammar<'static> {
     let mut source = parse_grammar_source(
         "

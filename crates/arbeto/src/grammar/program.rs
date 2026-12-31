@@ -265,7 +265,7 @@ impl<'g> Program<'g> {
             parts.clear();
             // A plain alias can enter a raw helper after skipping trivia
             // once. Never flatten a mix of raw and skipping components.
-            let raw = rule.trivia == TriviaMode::Raw
+            let raw = rule.trivia.raw_body()
                 || matches!(
                     rule.expression,
                     RuleExpression::Rule(_) | RuleExpression::Super(_)
@@ -1242,6 +1242,24 @@ mod tests {
             let node = parsed_tree.matched().unwrap();
             assert_eq!(node.element().alternative_name, Some("outer"), "{name}");
         }
+    }
+
+    #[test]
+    fn lexical_token_scans_skip_trivia_only_at_entry() {
+        let g = Grammar::compile(
+            "rule root raw = `(` price `)`
+             rule price lexical token = [0-9]+ `.` [0-9]+",
+        )
+        .unwrap();
+        assert!(g.scan(g.rule_id("price").unwrap()).is_some());
+        let mut parser = g.parser();
+        let parsed = parser.parse("root", "( 12.50)", 0).unwrap();
+        assert_eq!(parsed.root().find_rule("price").unwrap().text(), "12.50");
+        assert!(parser.parse("root", "(12 .50)", 0).is_err());
+        assert!(parser.parse("root", "(12.50 )", 0).is_err());
+        assert!(parser.parse("price", " 12.50 ", 0).is_ok());
+        let exact = g.with_trivia_policy(crate::TriviaPolicy::None);
+        assert!(exact.parser().parse("price", " 12.50 ", 0).is_err());
     }
 
     #[test]

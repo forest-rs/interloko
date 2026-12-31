@@ -40,16 +40,38 @@ descriptors. This bound applies only to writing a grammar. A recursive
 rule can match deeper input.
 
 Place modifiers after the rule name and before the definition operator.
-Use `local` to bind a helper where its caller was defined. Use `raw`
-to disable whitespace and `//` comment skipping at the rule boundary and
-before literals in the body. Called rules keep their own trivia modes.
-The modifiers can be combined, as in `rule digit raw local = [0-9]`.
+Use `local` to bind a helper where its caller was defined.
 
-```text
-grammar strings
-rule string-literal raw = `"` until(`"`) `"`
-end
+## Choosing where to skip trivia
+
+Use `lexical` for a spelling that must stay together, such as a decimal
+number. Add `token` to keep it as a single named leaf.
+
+```rust
+use arbeto::Grammar;
+
+let grammar = Grammar::compile("
+    rule total = `$` price
+    rule price lexical token = [0-9]+ `.` [0-9]+
+").unwrap();
+let mut parser = grammar.parser();
+let parsed = parser.parse("total", "$ 12.50", 0).unwrap();
+assert_eq!(parsed.root().find_rule("price").unwrap().text(), "12.50");
+assert!(parser.parse("total", "$ 12 .50", 0).is_err());
 ```
+
+| Rule modifier | Skip on entry and after a complete root | Skip before literals in the body |
+|---|---|---|
+| Omitted | Yes | Yes |
+| `lexical` | Yes | No |
+| `raw` | No | No |
+
+Character classes always match at the current position. Called rules keep
+their own modes. For example, if `price` calls a helper to read the digits
+after the dot, make that helper `raw` to reject a gap there.
+
+The [trivia policy](#configurable-trivia) determines what gets skipped.
+By default it covers whitespace and `//` comments.
 
 ## Choosing which rules appear in the tree
 
@@ -65,8 +87,8 @@ let grammar = Grammar::compile(
      rule line = sum `;`
      rule sum collapse = atom (`+` atom)*
      rule atom inline = word | number
-     rule word raw token = [a-z]+
-     rule number raw token = [0-9]+
+     rule word lexical token = [a-z]+
+     rule number lexical token = [0-9]+
      end",
 ).unwrap();
 let mut parser = grammar.parser();
@@ -86,7 +108,7 @@ assert_eq!(parsed.root().leaves().map(|n| n.text()).collect::<String>(), text);
   Operators, delimiters and additional children keep the branch visible.
 - `token` emits one [named leaf](crate::SyntaxKind::Token). It keeps its spelling,
   span and rule metadata. Its interior is opaque, including any bindings
-  and trivia. Use `raw` separately to disable implicit trivia skipping.
+  and trivia. Choose the trivia mode separately.
 
 The requested root keeps its name. A winning label, action or rule annotation
 also preserves a branch that would otherwise disappear. An edit with `+=` or

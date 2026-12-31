@@ -62,13 +62,10 @@ pub enum RuleShape {
     Token,
 }
 
-/// Whether a rule participates in grammar trivia skipping.
+/// Where a rule skips trivia according to the grammar's [policy](TriviaPolicy).
 ///
-/// [`SourceAuthoredRule::trivia`] selects between skipping trivia according to
-/// the grammar's [`TriviaPolicy`] ([`TriviaMode::Default`]) and treating
-/// whitespace and comments as part of the matched source ([`TriviaMode::Raw`]).
-/// Raw rules are useful for tokens with exact internal structure, such as
-/// string literals or lexical trivia helper rules.
+/// Set this with [`SourceAuthoredRule::trivia`]. Called rules keep their own
+/// modes. [`RuleShape`] controls which syntax nodes appear in the tree.
 ///
 /// Marked `#[non_exhaustive]` so future kernel commits can add modes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -83,13 +80,23 @@ pub enum TriviaMode {
     /// this rule's body. Rule references inside a raw rule are still evaluated
     /// according to the called rule's own trivia mode.
     Raw,
+    /// Skip leading trivia at the rule boundary, then match literals exactly
+    /// where they occur. A lexical root also accepts trailing trivia.
+    /// Combine `lexical` with [`token`](RuleShape::Token) to keep one named leaf.
+    Lexical,
+}
+
+impl TriviaMode {
+    pub(crate) fn raw_body(self) -> bool {
+        matches!(self, Self::Raw | Self::Lexical)
+    }
 }
 
 /// Grammar-wide policy for skipping trivia in non-`raw` rules.
 ///
 /// Controls what [`crate::Parser::parse`]
 /// and its sibling entry points skip before non-`raw` rule boundaries, before
-/// literals inside non-`raw` rules, and at the end of a non-`raw` root region.
+/// literals in [`TriviaMode::Default`] rules, and at the end of a non-`raw` root region.
 ///
 /// Marked `#[non_exhaustive]` so future kernel commits can add policies without
 /// forcing a breaking change.

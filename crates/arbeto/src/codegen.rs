@@ -338,7 +338,7 @@ fn unsupported(rule: &str, construct: &'static str) -> GenerateError {
 }
 
 fn skips(grammar: &Grammar<'_>, target: &ResolvedRule<'_, '_>) -> bool {
-    grammar.trivia_policy() != TriviaPolicy::None && target.rule.trivia == TriviaMode::Default
+    grammar.trivia_policy() != TriviaPolicy::None && target.rule.trivia != TriviaMode::Raw
 }
 
 // Return whether the generated parser needs a second continuation stack.
@@ -407,6 +407,10 @@ impl Rule<'_, '_> {
         )
     }
 
+    fn skips_literals(&self) -> bool {
+        self.skip && !self.target.rule.trivia.raw_body()
+    }
+
     // Test before allocating a retry point. Call masks already include
     // possible trivia. A literal can only inspect the current byte when
     // there is no implicit skip before it.
@@ -415,7 +419,7 @@ impl Rule<'_, '_> {
             return (site.first != crate::grammar::First::ANY).then_some(site.first.0);
         }
         let (program, op) = self.instruction(pc);
-        if !self.skip
+        if !self.skips_literals()
             && let Op::Match(index) = op
             && let (Terminal::Literal(lit), _) = program.terminal(index)
             && let Some(&b) = lit.as_bytes().first()
@@ -476,7 +480,7 @@ impl Rule<'_, '_> {
                 let emit = self.visible();
                 match terminal {
                     Terminal::Literal(text) | Terminal::Caseless(text) => {
-                        if !clean && self.skip {
+                        if !clean && self.skips_literals() {
                             code.line("skip(s)?;");
                         }
                         let caseless = matches!(terminal, Terminal::Caseless(_));

@@ -1444,7 +1444,7 @@ impl<'p, 'g> RuleFrame<'p, 'g> {
             program,
             bindings: None,
         };
-        let raw = self.target.rule.trivia == TriviaMode::Raw || context.in_trivia();
+        let raw = self.target.rule.trivia.raw_body() || context.in_trivia();
         BodyFrame::new(context, env, &definition.body, self.start, raw)
     }
 
@@ -2397,7 +2397,7 @@ fn enter_application<'p, 'g, 's, O: Output<'g, 's>>(
         env,
         &definition.body,
         start,
-        raw,
+        target.trivia.raw_body() || context.in_trivia(),
     )))
 }
 

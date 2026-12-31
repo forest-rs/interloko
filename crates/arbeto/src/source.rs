@@ -413,8 +413,11 @@ fn parse_rule_modifiers<'g>(
     };
     for modifier in split_whitespace_top_level(input) {
         match modifier {
-            "raw" => result.trivia = TriviaMode::Raw,
-            "local" => result.local = true,
+            "raw" if result.trivia == TriviaMode::Default => result.trivia = TriviaMode::Raw,
+            "lexical" if result.trivia == TriviaMode::Default => {
+                result.trivia = TriviaMode::Lexical
+            }
+            "local" if !result.local => result.local = true,
             "inline" | "collapse" | "token" => {
                 if result.shape != RuleShape::Node {
                     return None;
