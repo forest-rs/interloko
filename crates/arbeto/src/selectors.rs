@@ -1,10 +1,15 @@
 //! Bind tool-specific roles to retained syntax once per grammar composition.
 //! Grammar and syntax stay read-only. The consumer defines the vocabulary.
 
-use alloc::{collections::BTreeMap, string::String};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    string::String,
+    vec::Vec,
+};
 
 use crate::{
-    AlternativeId, Grammar, RuleExpression, RuleShape, SyntaxElement, SyntaxNode, TriviaPolicy,
+    AlternativeId, Grammar, RuleExpression, RuleShape, SyntaxElement, SyntaxKind, SyntaxNode,
+    TriviaPolicy,
 };
 
 /// A selector file failed to compile. Locations refer to the supplying layer.
@@ -37,7 +42,7 @@ pub enum SelectorErrorKind {
     UnknownRule(String),
     /// An inline target has no retained syntax to select.
     InlineRule(String),
-    /// No alternative or binding matched the selector.
+    /// No alternative, binding or literal matched the selector.
     NoMatch(String),
 }
 
@@ -50,7 +55,10 @@ impl core::fmt::Display for SelectorErrorKind {
             Self::UnknownRule(name) => write!(f, "unknown rule {name:?}"),
             Self::InlineRule(name) => write!(f, "{name} is inline, select retained syntax"),
             Self::NoMatch(selector) => {
-                write!(f, "no matching alternative or binding for {selector:?}")
+                write!(
+                    f,
+                    "no matching alternative, binding or literal for {selector:?}"
+                )
             }
         }
     }
@@ -67,9 +75,10 @@ impl core::fmt::Display for SelectorError {
 
 impl core::error::Error for SelectorError {}
 
-/// Look up tool-specific roles by grammar alternative and incoming binding.
+/// Look up tool-specific roles by grammar alternative, incoming binding or literal.
 ///
-/// Each selector line is `[grammar.]rule[#alternative][:binding] @role`.
+/// Write `[grammar.]rule[#alternative][:binding] @role` or a backtick-quoted
+/// literal followed by its role, such as `` `&&` @operator ``.
 /// Blank lines and lines starting with `//` are ignored. A grammar prefix
 /// selects that ancestor's view of the rule, even under an override.
 /// Bindings refer to the selected branch's own expression. To target a
@@ -78,11 +87,19 @@ impl core::error::Error for SelectorError {}
 /// direct call to `comment` in `rule trivia raw = space | comment`.
 /// An explicit `#comment` label takes precedence over that shorthand.
 ///
+/// Literal selectors use the grammar spelling of a [`SyntaxKind::Literal`].
+/// For example, `` `if` @keyword `` selects both `` k`if` `` and `` i`if` ``,
+/// even when the latter matches `IF`. An incoming binding takes precedence.
+/// Compilation checks for the spelling in effective rules, including
+/// declarations still called via `super` or `local`. Literals hidden inside
+/// a `token` or lookahead do not count. Select the named token itself.
+///
 /// Compile once per grammar. Alternative IDs only have meaning in the
 /// composition that produced them. Rebuild the selectors when it changes.
 #[derive(Default)]
 pub struct Selectors<'r> {
     branches: BTreeMap<AlternativeId, Roles<'r>>,
+    literals: BTreeMap<&'r str, Roles<'r>>,
     fallback: Option<fn(SyntaxElement<'_, '_>) -> Option<&'r str>>,
 }
 
@@ -128,10 +145,18 @@ impl<'r> Selectors<'r> {
     /// ```
     /// use arbeto::{Grammar, Selectors};
     ///
-    /// let grammar = Grammar::compile("rule name token = [a-z]+")?;
-    /// let rules = Selectors::highlights(&grammar, &[("", "name @variable")])?;
-    /// let parsed = grammar.parser().parse("name", "oak", 0)?;
-    /// assert_eq!(rules.get(parsed.matched().unwrap().element()), Some("variable"));
+    /// let grammar = Grammar::compile("
+    ///     rule branch = k`if` name
+    ///     rule word-char raw = [a-z0-9_]
+    ///     rule name lexical token = [a-z]+
+    /// ")?;
+    /// let rules = Selectors::highlights(&grammar, &[("", "
+    ///     `if` @keyword
+    ///     name @variable
+    /// ")])?;
+    /// let parsed = grammar.parser().parse("branch", "if ready", 0)?;
+    /// let roles: Vec<_> = rules.matches(parsed.root()).map(|m| m.role).collect();
+    /// assert_eq!(roles, ["keyword", "variable"]);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn highlights(
@@ -160,6 +185,7 @@ impl<'r> Selectors<'r> {
         accepts: impl Fn(&str) -> bool,
     ) -> Result<Self, SelectorError> {
         let mut rules = Self::default();
+        let mut literals = None;
         for layer in grammar.inheritance_chain() {
             let name = layer.name().unwrap_or_default();
             for (file_index, &(file_layer, source)) in files.iter().enumerate() {
@@ -172,7 +198,7 @@ impl<'r> Selectors<'r> {
                         continue;
                     }
                     rules
-                        .assign(grammar, line, &accepts)
+                        .assign(grammar, line, &accepts, &mut literals)
                         .map_err(|kind| SelectorError {
                             file_index,
                             layer: name.into(),
@@ -186,24 +212,39 @@ impl<'r> Selectors<'r> {
         Ok(rules)
     }
 
-    fn assign(
+    fn assign<'g>(
         &mut self,
-        grammar: &Grammar<'_>,
+        grammar: &Grammar<'g>,
         line: &'r str,
         accepts: impl Fn(&str) -> bool,
+        literals: &mut Option<BTreeSet<&'g str>>,
     ) -> Result<(), SelectorErrorKind> {
         use SelectorErrorKind::*;
-        let mut words = line.split_whitespace();
-        let selector = words.next().unwrap();
-        let Some(role) = words
-            .next()
-            .and_then(|s| s.strip_prefix('@'))
-            .filter(|role| !role.is_empty() && words.next().is_none())
-        else {
+        let Some((selector, role)) = line.rsplit_once(char::is_whitespace) else {
+            return Err(InvalidLine(line.into()));
+        };
+        let selector = selector.trim_end();
+        let Some(role) = role.strip_prefix('@').filter(|role| !role.is_empty()) else {
             return Err(InvalidLine(line.into()));
         };
         if !accepts(role) {
             return Err(UnknownRole(role.into()));
+        }
+        if let Some(tail) = selector.strip_prefix('`') {
+            let Some(value) = tail.strip_suffix('`').filter(|v| !v.contains('`')) else {
+                return Err(InvalidLine(line.into()));
+            };
+            if !literals
+                .get_or_insert_with(|| visible_literals(grammar))
+                .contains(value)
+            {
+                return Err(NoMatch(selector.into()));
+            }
+            self.literals.entry(value).or_default().node = Some(role);
+            return Ok(());
+        }
+        if selector.contains(char::is_whitespace) {
+            return Err(InvalidLine(line.into()));
         }
         let (target, binding) = split(selector, ':');
         let (target, label) = split(target, '#');
@@ -272,8 +313,8 @@ impl<'r> Selectors<'r> {
         Ok(())
     }
 
-    /// Supply roles for otherwise unselected syntax, such as literal
-    /// keywords or default trivia that have no grammar declaration.
+    /// Supply roles for otherwise unselected syntax, such as default
+    /// trivia or identifiers recognized as builtins by the host.
     /// A matching selector or incoming binding always wins.
     #[must_use]
     pub fn with_fallback(mut self, fallback: fn(SyntaxElement<'_, '_>) -> Option<&'r str>) -> Self {
@@ -283,7 +324,7 @@ impl<'r> Selectors<'r> {
 
     /// Find groups of related nodes in preorder, including `root` itself.
     ///
-    /// A node selector starts a match. Binding selectors on the same branch
+    /// A rule or literal selector starts a match. Binding selectors on the same branch
     /// supply [captures](SelectorMatch::captures) within it. Binding selectors
     /// alone and [fallback roles](Self::with_fallback) never start matches.
     /// Both traversal and capture lookup borrow the tree without allocating.
@@ -317,7 +358,7 @@ impl<'r> Selectors<'r> {
         root: SyntaxNode<'a, 'g, 's>,
     ) -> impl Iterator<Item = SelectorMatch<'q, 'r, 'a, 'g, 's>> {
         root.walk().filter_map(move |node| {
-            let roles = self.branches.get(&node.element().origin?)?;
+            let roles = self.roles(node.element())?;
             Some(SelectorMatch {
                 role: roles.node?,
                 node,
@@ -326,11 +367,17 @@ impl<'r> Selectors<'r> {
         })
     }
 
-    /// Look up the role of a branch without consulting its parent.
+    fn roles(&self, element: SyntaxElement<'_, '_>) -> Option<&Roles<'r>> {
+        match element.kind {
+            SyntaxKind::Literal { value } => self.literals.get(value),
+            _ => self.branches.get(&element.origin?),
+        }
+    }
+
+    /// Look up the role of a branch or literal without consulting its parent.
     pub fn get(&self, element: SyntaxElement<'_, '_>) -> Option<&'r str> {
-        element
-            .origin
-            .and_then(|id| self.branches.get(&id)?.node)
+        self.roles(element)
+            .and_then(|roles| roles.node)
             .or_else(|| self.fallback?(element))
     }
 
@@ -347,6 +394,72 @@ impl<'r> Selectors<'r> {
         }
         self.get(child)
     }
+}
+
+// The symbol table includes shadowed declarations and token internals.
+// Follow the linked calls once per selector compilation, on the first
+// literal selector. Any effective, parameterless rule can be an entry.
+fn visible_literals<'g>(grammar: &Grammar<'g>) -> BTreeSet<&'g str> {
+    use crate::grammar::program::{Guard, Op, Terminal};
+
+    let mut literals = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut pending: Vec<_> = grammar
+        .rules()
+        .filter(|rule| rule.params.is_empty())
+        .filter_map(|rule| grammar.resolve_rule(rule.name))
+        .collect();
+    while let Some(target) = pending.pop() {
+        if target.rule.shape == RuleShape::Token || !seen.insert(target.id) {
+            continue;
+        }
+        let (program, def) = target.program();
+        let mut author = target.owner;
+        let mut predicates = 0;
+        let mut body = def.body.clone();
+        while let Some(pc) = body.next() {
+            let op = program.op(pc);
+            let call = match op {
+                Op::Try(Guard::Positive | Guard::Negative(_)) => {
+                    predicates += 1;
+                    continue;
+                }
+                Op::Test(_) | Op::KeywordBoundary(_) => {
+                    predicates -= 1;
+                    continue;
+                }
+                _ if predicates != 0 => continue,
+                Op::Branch(depth) => {
+                    author = target.owner.author(depth);
+                    continue;
+                }
+                Op::Match(index) => {
+                    if let Terminal::Literal(text) | Terminal::Caseless(text) =
+                        program.terminal(index).0
+                    {
+                        literals.insert(text);
+                    }
+                    continue;
+                }
+                Op::Apply(index) => program.application(index).call,
+                Op::Call(call) | Op::TryCall { call, .. } => call,
+                _ => continue,
+            };
+            if let Some((scope, slot)) = call.target(grammar, author)
+                && let Some(child) = scope.resolve_call(slot)
+            {
+                if child.rule.shape == RuleShape::Token {
+                    // The argument instructions follow the call in the caller.
+                    if let Op::Apply(index) = op {
+                        body.start = program.application(index).end;
+                    }
+                } else if !seen.contains(&child.id) {
+                    pending.push(child);
+                }
+            }
+        }
+    }
+    literals
 }
 
 fn split(s: &str, separator: char) -> (&str, Option<&str>) {
@@ -377,6 +490,121 @@ mod tests {
     use super::*;
     use crate::parse_grammar_source;
     use alloc::format;
+
+    #[test]
+    fn literal_roles_follow_grammar_spelling_and_yield_to_bindings() {
+        let grammar = Grammar::compile(
+            "
+            grammar base
+            rule expr = k`if` i`then` `&&` op:`&&` `:#.` `two words` hidden
+            rule word-char raw = [a-z]
+            rule hidden token = `&&`
+            end
+        ",
+        )
+        .unwrap();
+        let file = "
+            `if` @keyword
+            `then` @keyword
+            `&&` @punctuation
+            `:#.` @punctuation
+            `two words` @text
+            expr:op @special
+        ";
+        let roles = Selectors::highlights(&grammar, &[("base", file), ("base", "`&&` @operator")])
+            .unwrap()
+            .with_fallback(|_| Some("other"));
+        let tree = grammar
+            .parser()
+            .parse("expr", "if THEN && && :#. two words &&", 0)
+            .unwrap();
+        let hits: alloc::vec::Vec<_> = roles
+            .matches(tree.root())
+            .map(|hit| (hit.node.text(), hit.role))
+            .collect();
+        assert_eq!(
+            hits,
+            [
+                ("if", "keyword"),
+                ("THEN", "keyword"),
+                ("&&", "operator"),
+                ("&&", "operator"),
+                (":#.", "punctuation"),
+                ("two words", "text"),
+            ]
+        );
+        let expr = tree.matched().unwrap();
+        let op = expr.child_by_binding("op").unwrap();
+        assert_eq!(roles.child(expr.element(), op.element()), Some("special"));
+        assert_eq!(
+            roles.get(expr.find_rule("hidden").unwrap().element()),
+            Some("other")
+        );
+    }
+
+    #[test]
+    fn literal_selectors_follow_visible_declarations_after_composition() {
+        let grammar = Grammar::compose(
+            parse_grammar_source(
+                "
+            grammar base
+            rule kw = `old`
+            rule helper local = `local`
+            rule retained = helper
+            rule parent = `inherited`
+            end
+        ",
+            ),
+            [parse_grammar_source(
+                "
+            grammar dialect extends base
+            rule kw := `new`
+            rule helper := `changed`
+            rule parent := super.parent | `another`
+            rule hidden token = `inside`
+            rule guard = !`probe` [a]
+            rule wrap<x> token = x
+            rule arg = wrap<`opaque`>
+            end
+        ",
+            )],
+        )
+        .unwrap();
+        for text in ["old", "inside", "probe", "opaque"] {
+            let file = format!("`{text}` @keyword");
+            let err = Selectors::highlights(&grammar, &[("base", &file)])
+                .err()
+                .unwrap();
+            assert!(matches!(err.kind, SelectorErrorKind::NoMatch(_)), "{text}");
+        }
+        for (rule, text) in [
+            ("kw", "new"),
+            ("retained", "local"),
+            ("parent", "inherited"),
+        ] {
+            let file = format!("`{text}` @keyword");
+            let selectors = Selectors::highlights(&grammar, &[("dialect", &file)]).unwrap();
+            let tree = grammar.parser().parse(rule, text, 0).unwrap();
+            assert_eq!(selectors.matches(tree.root()).count(), 1);
+        }
+    }
+
+    #[test]
+    fn literal_selectors_validate_spelling_and_quoting() {
+        let grammar = Grammar::compile("rule item = [a] `x`").unwrap();
+        for selector in ["`a`", "`item`", "`x", "`x` `x`", "`x` extra"] {
+            let query = format!("// test\n{selector} @keyword");
+            let err = Selectors::highlights(&grammar, &[("", &query)])
+                .err()
+                .unwrap();
+            assert_eq!(err.line, 2);
+            if matches!(selector, "`a`" | "`item`") {
+                assert_eq!(err.kind, SelectorErrorKind::NoMatch(selector.into()));
+            } else {
+                assert!(matches!(err.kind, SelectorErrorKind::InvalidLine(_)));
+            }
+        }
+    }
 
     #[test]
     fn selectors_reach_bindings_inside_nesting_delimiters() {
