@@ -106,3 +106,34 @@ fn shrinking_then_rejecting_a_larger_edit_keeps_the_last_success() {
     assert_eq!(unchanged.parsed_bytes, 0);
     assert_eq!(unchanged.reused_bytes, 4);
 }
+
+#[test]
+fn a_generated_splice_is_atomic_even_when_its_last_record_stops() {
+    let language = json::Language::new().unwrap();
+    let mut doc = language.document_with_limits(ParseLimits::default().with_nesting(1));
+    doc.update(0, "1 ?", &[Span::new(0, 1), Span::new(2, 3)])
+        .unwrap();
+    let spans = [Span::new(0, 1), Span::new(2, 6)];
+    let err = doc
+        .splice_regions(1, 1..1, Span::new(2, 2), "2 [[]] ", &spans)
+        .unwrap_err();
+    assert_eq!(
+        err,
+        DocumentError::Generated(ReduceError::NestingLimit { offset: 5 })
+    );
+    assert_eq!(doc.revision(), 1);
+    assert_eq!(doc.regions().len(), 2);
+    assert_eq!(
+        doc.region(1).unwrap().errors().next().unwrap().span,
+        Span::new(2, 3)
+    );
+    let changed = doc
+        .splice_regions(1, 1..1, Span::new(2, 2), "2 true ", &spans)
+        .unwrap();
+    assert_eq!(changed.reused_bytes, 2);
+    assert_eq!(doc.region(2).unwrap().root().text(), "true");
+    assert_eq!(
+        doc.region(3).unwrap().errors().next().unwrap().span,
+        Span::new(9, 10)
+    );
+}

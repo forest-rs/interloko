@@ -100,6 +100,33 @@ fn turtle_regions() {
                     }
                 }
             });
+            let at = spans[index].start;
+            let inserted = "<s><p>2.\r\n";
+            let record = [Span::new(0, inserted.len() - 2)];
+            measure_batch(&format!("{label} splice + undo x100"), || {
+                for _ in 0..100 {
+                    let add = doc
+                        .splice_regions(
+                            doc.revision(),
+                            index..index,
+                            Span::new(at, at),
+                            inserted,
+                            &record,
+                        )
+                        .unwrap();
+                    assert_eq!(add.parsed_bytes, RECORD.len());
+                    let remove = doc
+                        .splice_regions(
+                            doc.revision(),
+                            index..index + 1,
+                            Span::new(at, at + inserted.len()),
+                            "",
+                            &[],
+                        )
+                        .unwrap();
+                    assert_eq!(remove.parsed_bytes, 0);
+                }
+            });
             if count == 1 {
                 break;
             }

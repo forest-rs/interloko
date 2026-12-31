@@ -1,6 +1,6 @@
 //! Bridge emitted parsers to the same region storage as interpreted documents.
 
-use super::{Document, DocumentChange, DocumentError, Region, SubtreeIndex};
+use super::{Document, DocumentError, Region, SubtreeIndex};
 use crate::{Grammar, Parse, ReduceError};
 use alloc::boxed::Box;
 use core::convert::Infallible;
@@ -35,43 +35,32 @@ pub fn document<'a>(
     doc
 }
 
-impl<'g> Document<'_, 'g> {
-    pub(super) fn replace_generated(
-        &mut self,
-        revision: u64,
-        index: usize,
-        len: usize,
-        text: &str,
-    ) -> Result<DocumentChange, DocumentError> {
-        let change = self.begin_change(revision, index..index + 1, 1);
-        let start = self.positions.end(index) - len;
-        let resize = self
-            .positions
-            .prepare_resize(index, len, text.len())
-            .ok_or(DocumentError::OffsetOverflow)?;
-        let target = &mut self.regions[index];
-        let engine = self.generated.as_mut().unwrap();
-        // The parser lends scratch only after a complete match. Keep
-        // the current text, tree and coordinates intact until then.
-        let result = engine.replace(text, start, &mut |parsed| {
-            target.tree.overwrite(parsed);
-            target.metrics = parsed.metrics;
-            target.errors.clear();
-        });
-        match result {
-            Ok(()) => {}
-            Err(error) if error.is_mismatch() => {
-                *target = Region::from_parse(
-                    self.parser.inspect(self.rule, text, 0),
-                    SubtreeIndex::default(),
-                );
-            }
-            Err(error) => return Err(DocumentError::Generated(error)),
+pub(super) fn replace<'g>(
+    engine: &mut dyn RegionParser,
+    parser: &mut crate::Parser<'_, 'g>,
+    rule: &'g str,
+    target: &mut Region<'g>,
+    text: &str,
+    start: usize,
+) -> Result<(), DocumentError> {
+    // The parser lends scratch only after a complete match. Keep
+    // the current text, tree and coordinates intact until then.
+    let result = engine.replace(text, start, &mut |parsed| {
+        target.tree.overwrite(parsed);
+        target.metrics = parsed.metrics;
+        target.errors.clear();
+    });
+    match result {
+        Ok(()) => {}
+        Err(error) if error.is_mismatch() => {
+            *target = Region::from_parse(parser.inspect(rule, text, 0), SubtreeIndex::default());
         }
-        resize();
-        Ok(self.finish_change(change))
+        Err(error) => return Err(DocumentError::Generated(error)),
     }
+    Ok(())
+}
 
+impl<'g> Document<'_, 'g> {
     // Generated errors use file coordinates. Successful entries only
     // carry widths. Interpret mismatches locally for movable diagnostics.
     pub(super) fn generate(

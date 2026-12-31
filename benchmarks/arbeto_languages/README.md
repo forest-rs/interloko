@@ -20,7 +20,9 @@ The generator supplies 1 to 50,000 independent triples separated by CRLF.
 Each pair locates a number by byte range, replaces one digit with `12` and restores
 it. Both edits check the final record's position and the number of parsed
 bytes. Compare the front, middle and end rows to see how the cost depends
-on the number of following records. A separate row walks every span.
+on the number of following records. The splice rows insert a triple and
+its CRLF before the same positions, then remove both using only the local
+window. A separate row walks every span.
 Removing and restoring the first record measures a full update with a
 changed region map, including the work of comparing the other records.
 
