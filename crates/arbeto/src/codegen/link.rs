@@ -193,10 +193,16 @@ fn arguments<'a, 'g>(
 
 pub(super) fn link<'a, 'g>(
     grammar: &'a Grammar<'g>,
-    root: ResolvedRule<'a, 'g>,
+    roots: impl IntoIterator<Item = ResolvedRule<'a, 'g>>,
 ) -> Result<Rules<'a, 'g>, GenerateError> {
-    let root_id = Key::Plain(root.id);
-    let mut pending = alloc::vec![(root_id, root, Vec::<Argument<'a, 'g>>::new())];
+    let mut pending = Vec::new();
+    let mut entries = BTreeSet::new();
+    for root in roots {
+        let key = Key::Plain(root.id);
+        entries.insert(key);
+        pending.push((key, root, Vec::<Argument<'a, 'g>>::new()));
+    }
+    pending.reverse();
     let mut instances = BTreeMap::new();
     let mut rules = Rules::new();
     let mut callers: BTreeMap<_, Vec<_>> = BTreeMap::new();
@@ -224,7 +230,7 @@ pub(super) fn link<'a, 'g>(
         // winning alternative can require an addressable syntax node.
         let mut opening = match shape(id, &target) {
             RuleShape::Token => RuleShape::Token,
-            RuleShape::Inline if id != root_id && !target.branch(0).1 => RuleShape::Inline,
+            RuleShape::Inline if !entries.contains(&id) && !target.branch(0).1 => RuleShape::Inline,
             _ => RuleShape::Node,
         };
         // Link either the ordinary body or the already lowered seed and

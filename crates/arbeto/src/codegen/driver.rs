@@ -7,19 +7,12 @@ use super::*;
 pub(super) fn emit(
     output: &mut String,
     rules: &Rules<'_, '_>,
-    root: DeclarationId,
-    entry: usize,
-    trivia: bool,
+    trivia: Option<DeclarationId>,
     shared: bool,
 ) {
     let mut code = Body::default();
-    let id = root.0;
-    let branch = rules[&Key::Plain(root)].opening == RuleShape::Node;
     code.open(format_args!(
-        "\nfn rule_{id}<'s, R: Output<'s>>(s: &mut State<'_, 's, R>, emit: bool, stack: &mut ::arbeto::__generated::Stack<{shared}>) -> Step<R::Error> {{"
-    ));
-    code.open(format_args!(
-        "s.drive::<{branch}, {shared}>(stack, {entry}, emit, |s, stack, mut pc| {{"
+        "\nfn resume<'s, R: Output<'s>>(s: &mut State<'_, 's, R>, stack: &mut ::arbeto::__generated::Stack<{shared}>, mut pc: usize) -> Step<R::Error> {{"
     ));
     code.open(format_args!(
         "while pc != ::arbeto::__generated::Stack::<{shared}>::DONE {{"
@@ -32,7 +25,7 @@ pub(super) fn emit(
                 rules,
                 rule,
                 base,
-                trivia && rule.key == Key::Plain(root),
+                trivia.map(Key::Plain) == Some(rule.key),
             );
         }
     }
@@ -40,7 +33,6 @@ pub(super) fn emit(
     code.close("};");
     code.close("}");
     code.line("Ok(())");
-    code.close("})");
     code.close("}");
     output.push_str(&code.text);
 }

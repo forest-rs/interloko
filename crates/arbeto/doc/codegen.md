@@ -6,8 +6,8 @@ or composes grammars at runtime, use [`Grammar::parser`](crate::Grammar::parser)
 
 Use the same Arbeto version for both dependencies. The build script runs
 on the host. The runtime also works on `no_std` targets with `alloc`.
-Generate a separate module for each entry point. Regenerate whenever
-the grammar or Arbeto changes.
+Choose [one entry rule](parser) or [several](parser_roots) per module.
+Regenerate whenever the grammar or Arbeto changes.
 
 ```toml
 [build-dependencies]
@@ -66,6 +66,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+## Share a parser between a compiler and a REPL
+
+Use [`parser_roots`] when several entry rules share a grammar. The build
+script emits their common rules once. For example, a compiler can read
+numbered lines while its REPL reads a list of statements directly.
+
+```rust
+use arbeto::{Grammar, codegen};
+
+let grammar = Grammar::compile("
+    rule line = number stmt-list
+    rule stmt-list = stmt (`:` stmt)*
+    rule stmt = `print` number
+    rule number lexical token = [0-9]+
+")?;
+let module = codegen::parser_roots(&grammar, &["line", "stmt-list"])?;
+# assert!(module.contains("pub enum Root"));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Write `module` to the output directory and include it as above. Every
+parse and reduction function takes the generated `Root` first. Reuse
+one parser across calls, even when switching entries.
+
+```rust,ignore
+use basic::{Parser, Root};
+
+let mut parser = Parser::default();
+let line = parser.parse(Root::Line, "10 print 1", 0)?;
+let root = Root::StmtList;
+let immediate = parser.parse(root, "print 2:print 3", 0)?;
+assert_eq!(root.name(), "stmt-list");
+```
+
+Use `root.name()` when requesting a diagnostic for the same entry.
+To restrict reducer callbacks across all entries, generate the module with
+[`parser_roots_with_reductions`] and a predicate over rule names.
 
 ## Generate only the bindings you need
 
