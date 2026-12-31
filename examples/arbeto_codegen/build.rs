@@ -92,6 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("interloko", languages::interloko(), "source-file"),
         ("prefixes", languages::prefixes(), "root"),
         ("lexical", languages::lexical(), "file"),
+        ("basic", languages::basic(), "line"),
         ("shapes", languages::shapes(), "root"),
         ("arithmetic", languages::arithmetic(), "expr"),
         ("assignment", languages::assignment(), "expr"),

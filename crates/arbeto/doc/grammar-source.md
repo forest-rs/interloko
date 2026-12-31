@@ -218,6 +218,24 @@ assert!(parser.parse("word", "iffy", 0).is_ok());
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+For a BASIC dialect that accepts only uppercase or lowercase keywords,
+list both spellings with the same boundary. Here digits can follow a
+keyword directly. A token gives both spellings one selector, `print`.
+
+```rust
+let grammar = arbeto::Grammar::compile("
+    rule line = print number
+    rule print lexical token = k`PRINT` | k`print`
+    rule word-char raw = [A-Za-z]
+    rule number lexical token = [0-9]+
+")?;
+let mut parser = grammar.parser();
+assert!(parser.parse("line", "PRINT42", 0).is_ok());
+assert!(parser.parse("line", "print 42", 0).is_ok());
+assert!(parser.parse("line", "PrInT 42", 0).is_err());
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 ASCII case-insensitive strings have no implicit word boundary. Use
 `` i`if` ![A-Za-z_0-9] `` for a keyword followed by a non-identifier
 character or EOF. The leaf keeps the grammar spelling in [`literal()`](crate::SyntaxKind::literal)
