@@ -14,6 +14,8 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 
 ### Added
 
+- Select anonymous literals in queries and highlighting files with a
+  backtick-quoted spelling, such as `` `&&` @operator ``.
 - Check `ReduceError::is_mismatch` before replaying for diagnostics. Use
   `ReduceError::offset` to locate a stop without parsing its message.
 - Use `lexical` to skip leading trivia while keeping a spelling contiguous.

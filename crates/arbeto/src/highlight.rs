@@ -300,11 +300,16 @@ mod tests {
     fn selectors_override_fallback_and_visitors_agree_on_offsets() {
         let grammar = Grammar::compile(
             "grammar sample
-             rule item = key:`let` name
+             rule item = key:`let` name `;`
              rule name token = [a-z]+",
         )
         .unwrap();
-        let rules = Selectors::highlights(&grammar, &[("sample", "item:key @keyword")])
+        let file = "
+            item:key @keyword
+            `let` @other
+            `;` @punctuation
+        ";
+        let rules = Selectors::highlights(&grammar, &[("sample", file)])
             .unwrap()
             .with_fallback(|e| match e.kind {
                 SyntaxKind::Trivia { .. } if e.alternative_name == Some("comment") => {
@@ -313,7 +318,7 @@ mod tests {
                 SyntaxKind::Literal { .. } | SyntaxKind::Token { .. } => Some("other"),
                 _ => None,
             });
-        let source = "// π\nlet abc";
+        let source = "// π\nlet abc;";
         let mut spans = Vec::new();
         visit(&grammar, "item", source, 5, &rules, |e, role| {
             spans.push((e.span, role))
@@ -324,7 +329,8 @@ mod tests {
             [
                 (Span::new(5, 10), "comment"),
                 (Span::new(11, 14), "keyword"),
-                (Span::new(15, 18), "other")
+                (Span::new(15, 18), "other"),
+                (Span::new(18, 19), "punctuation")
             ]
         );
         let tree = grammar.parser().parse("item", source, 5).unwrap();
