@@ -16,6 +16,8 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 
 - Generate static query and highlight tables with `codegen::selectors`.
   Use them with generated parsers without loading a grammar at runtime.
+- Highlight skipped text with a fragment rule using
+  `highlight::visit_recovered` while preserving the original diagnostics.
 - Generate typed views for several rules in one module with `codegen::views`.
   Match labeled alternatives exhaustively and read checked captures.
 - Generate one parser for several entry rules with `codegen::parser_roots`.

@@ -238,6 +238,7 @@ pub fn editor() -> Grammar<'static> {
     Grammar::compile(
         r"
         rule file = declaration*
+        rule editing = (declaration | name | number | `=` | [\s\S])*
         rule declaration = key:name `=` number `;` #assignment
         rule name lexical token = [a-z]+
         rule number lexical token = [0-9]+

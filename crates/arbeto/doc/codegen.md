@@ -131,6 +131,32 @@ arbeto::highlight::visit_tree(tree.root(), &names::SELECTORS, |item, role| {
 Use the same generator for queries and formatting. Put each additional
 table in its own module. Rebuild them together when the grammar changes.
 
+### Highlight incomplete input
+
+For a generated editor, try a whole declaration before falling back to
+one token. Each iteration gets another chance to recognize a declaration.
+Keep the compiler entry strict.
+
+```rust
+use arbeto::{Grammar, codegen};
+let grammar = Grammar::compile(r"
+    rule file = declaration*
+    rule editing = (declaration | name | number | `=` | [\s\S])*
+    rule declaration = key:name `=` number `;`
+    rule name lexical token = [a-z]+
+    rule number lexical token = [0-9]+
+")?;
+let module = codegen::parser_roots(&grammar, &["file", "editing"])?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Parse `Root::Editing` directly for coloring. Given `a=1;broken=;b=2;`,
+`declaration:key` still selects `a` and `b`, while `name` selects `broken`.
+Match comments and strings before the catch-all character. This permissive
+entry accepts damaged input, so use `Root::File` for validation. If you
+already have a recovered tree, [`visit_recovered`](crate::highlight::visit_recovered)
+can limit the extra work to skipped regions.
+
 ## Read a tree with typed views
 
 Use [`views()`] to generate one module for the rules your compiler lowers.

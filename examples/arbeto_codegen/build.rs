@@ -41,7 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let scopes = arbeto::Selectors::highlights(&editor, &[("", languages::SCOPES)])?;
     fs::write(
         out.join("editor.rs"),
-        codegen::parser(&editor, "file")? + &codegen::selectors(&scopes)?,
+        codegen::parser_roots(&editor, &["file", "editing"])? + &codegen::selectors(&scopes)?,
     )?;
     let query = arbeto::Selectors::compile(
         &editor,
