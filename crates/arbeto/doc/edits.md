@@ -52,9 +52,14 @@ spans and diagnostics automatically.
 An insertion between adjacent records is ambiguous. Use the host's framing
 rules to decide which records it affects.
 
-Use `doc.region(i)` for a single record and `doc.regions()` for a linear
-walk in source order. Both give you a [view](crate::RegionView) with syntax
-and diagnostics in the current file's byte coordinates. The document keeps
+Use `doc.region(i)` for one record and `doc.regions()` for a full walk.
+For a viewport, [`regions_in`](crate::Document::regions_in) visits only
+records overlapping the visible byte range, even when it starts in a gap.
+For a diagnostics panel, [`error_regions`](crate::Document::error_regions)
+skips clean subtrees and includes errors on empty records.
+
+Each [view](crate::RegionView) gives you syntax and diagnostics in the
+current file's byte coordinates. The document keeps
 positions relative to each record and resolves them as you read. Changing a
 record's length costs a logarithmic number of index updates, even if many
 later records have errors. To keep a diagnostic across revisions, copy it

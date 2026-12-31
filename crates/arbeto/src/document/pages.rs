@@ -1,8 +1,8 @@
-//! A sequence of small pages. Internal nodes count both records and bytes,
+//! A sequence of small pages. Nodes count records, errors and bytes,
 //! so an edit can move every later record by changing one path to the root.
 //! The AVL height bound also bounds recursion independently of grammar depth.
 
-use super::{Record, Span};
+use super::{Record, RegionView, Span};
 use alloc::{boxed::Box, vec::Vec};
 use core::ops::Range;
 
@@ -16,6 +16,12 @@ pub(super) struct Row<'g> {
     pub region: Record<'g>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Query {
+    Errors,
+    Window(Span),
+}
+
 enum Body<'g> {
     Leaf(Vec<Row<'g>>),
     Branch(Box<[Pages<'g>; 2]>),
@@ -25,6 +31,7 @@ pub(super) struct Pages<'g> {
     body: Body<'g>,
     count: usize,
     width: usize,
+    errors: usize,
     height: usize,
 }
 
@@ -39,10 +46,25 @@ impl<'g> Pages<'g> {
         self.count
     }
 
+    pub fn error_count(&self) -> usize {
+        self.errors
+    }
+
+    fn totals(rows: &[Row<'g>]) -> (usize, usize) {
+        rows.iter().fold((0, 0), |(width, errors), row| {
+            (
+                width + row.width,
+                errors + usize::from(row.region.has_errors()),
+            )
+        })
+    }
+
     fn leaf(rows: Vec<Row<'g>>) -> Self {
+        let (width, errors) = Self::totals(&rows);
         Self {
             count: rows.len(),
-            width: rows.iter().map(|r| r.width).sum(),
+            width,
+            errors,
             height: 0,
             body: Body::Leaf(rows),
         }
@@ -53,6 +75,7 @@ impl<'g> Pages<'g> {
         Self {
             count: left.count + right.count,
             width: left.width + right.width,
+            errors: left.errors + right.errors,
             height: 1 + left.height.max(right.height),
             body: Body::Branch(Box::new([left, right])),
         }
@@ -173,7 +196,7 @@ impl<'g> Pages<'g> {
                 }
                 rows.splice(range, added.drain(..));
                 self.count = count;
-                self.width = rows.iter().map(|r| r.width).sum();
+                (self.width, self.errors) = Self::totals(rows);
             }
             Body::Branch(children) => {
                 let [left, right] = children.as_mut();
@@ -190,6 +213,7 @@ impl<'g> Pages<'g> {
                 }
                 self.count = left.count + right.count;
                 self.width = left.width + right.width;
+                self.errors = left.errors + right.errors;
             }
         }
         true
@@ -217,8 +241,11 @@ impl<'g> Pages<'g> {
             Body::Leaf(rows) => {
                 let row = &mut rows[index];
                 let old = row.width;
+                let had_errors = row.region.has_errors();
                 let result = f(row);
                 self.width = self.width - old + row.width;
+                self.errors =
+                    self.errors - usize::from(had_errors) + usize::from(row.region.has_errors());
                 result
             }
             Body::Branch(children) => {
@@ -229,6 +256,7 @@ impl<'g> Pages<'g> {
                     right.edit_one(index - left.count, f)
                 };
                 self.width = left.width + right.width;
+                self.errors = left.errors + right.errors;
                 result
             }
         }
@@ -244,7 +272,7 @@ impl<'g> Pages<'g> {
                 for row in &mut rows[range] {
                     f(row);
                 }
-                self.width = rows.iter().map(|r| r.width).sum();
+                (self.width, self.errors) = Self::totals(rows);
             }
             Body::Branch(children) => {
                 let [left, right] = children.as_mut();
@@ -256,6 +284,7 @@ impl<'g> Pages<'g> {
                     right.edit(range.start.saturating_sub(mid)..range.end - mid, f);
                 }
                 self.width = left.width + right.width;
+                self.errors = left.errors + right.errors;
             }
         }
     }
@@ -338,6 +367,59 @@ impl<'g> Pages<'g> {
         }
     }
 
+    // One pending sibling per level plus the current node. The minimum
+    // leaf count doubles every two AVL levels, so this also fits usize::MAX
+    // records. The byte count includes skipped pages in traversal order.
+    fn selected_pages(&self, query: Query) -> impl Iterator<Item = (usize, &[Row<'g>])> {
+        let mut stack = [self; 2 * usize::BITS as usize];
+        let mut depth = 1_usize;
+        let mut bytes = 0;
+        core::iter::from_fn(move || {
+            loop {
+                depth = depth.checked_sub(1)?;
+                let node = stack[depth];
+                let visit = match query {
+                    Query::Errors => node.errors != 0,
+                    Query::Window(span) => span
+                        .intersect(Span::new(bytes, bytes + node.width))
+                        .is_some(),
+                };
+                if !visit {
+                    bytes += node.width;
+                    continue;
+                }
+                match &node.body {
+                    Body::Leaf(rows) => {
+                        let start = bytes;
+                        bytes += node.width;
+                        return Some((start, rows.as_slice()));
+                    }
+                    Body::Branch(children) => {
+                        stack[depth] = &children[1];
+                        stack[depth + 1] = &children[0];
+                        depth += 2;
+                    }
+                }
+            }
+        })
+    }
+
+    pub fn selected(&self, query: Query) -> impl Iterator<Item = RegionView<'_, 'g>> {
+        self.selected_pages(query).flat_map(move |(mut end, rows)| {
+            rows.iter().filter_map(move |row| {
+                end += row.width;
+                let view = row.region.view(end);
+                let matches = match query {
+                    Query::Errors => view.has_errors(),
+                    Query::Window(span) => span.intersect(Span::new(view.offset, end)).is_some(),
+                };
+                matches.then_some(view)
+            })
+        })
+    }
+
+    // Full snapshot comparisons also walk backwards. They need neither
+    // offsets nor filtering, just a cursor over every row.
     pub fn iter<const REVERSE: bool>(&self) -> impl ExactSizeIterator<Item = &Row<'g>> {
         // The minimum leaf count doubles every two AVL levels.
         // One deferred sibling per level fits even for usize::MAX rows.

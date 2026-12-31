@@ -14,6 +14,8 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 
 ### Added
 
+- Visit visible records with `Document::regions_in` and find diagnostics
+  with `Document::error_regions` without walking the entire document.
 - Generate one `Language` for several document roots with
   `codegen::document_roots`. Each document keeps its own limits and revision.
 - Insert, delete, split or join framed records with `Document::splice_regions`.
