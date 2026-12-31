@@ -71,6 +71,11 @@ fn generated_records_match_fresh_inspection_through_damage_repair_and_reframing(
     for (i, text) in [(1, "<t><q>?."), (0, "<tree><p>\"🍂\"."), (1, "<t><q>3.")] {
         let change = doc.replace_region(doc.revision(), i, text).unwrap();
         assert_eq!(change.parsed, i..i + 1);
+        assert!(
+            doc.error_regions()
+                .map(|r| r.root())
+                .eq(doc.regions().filter(|r| r.has_errors()).map(|r| r.root()))
+        );
         for region in doc.regions() {
             let root = region.root();
             let parsed = fresh.inspect("triple-statement", root.text(), root.span().start);
@@ -123,10 +128,9 @@ fn a_generated_splice_is_atomic_even_when_its_last_record_stops() {
     );
     assert_eq!(doc.revision(), 1);
     assert_eq!(doc.regions().len(), 2);
-    assert_eq!(
-        doc.region(1).unwrap().errors().next().unwrap().span,
-        Span::new(2, 3)
-    );
+    assert_eq!(doc.error_regions().len(), 1);
+    let damaged = doc.error_regions().next().unwrap();
+    assert_eq!(damaged.errors().next().unwrap().span, Span::new(2, 3));
     let changed = doc
         .splice_regions(1, 1..1, Span::new(2, 2), "2 true ", &spans)
         .unwrap();

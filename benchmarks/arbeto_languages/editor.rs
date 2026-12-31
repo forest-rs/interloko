@@ -138,6 +138,30 @@ fn turtle_regions() {
                 }
             }
         });
+        let first_visible = count.saturating_sub(40);
+        let window = Span::new(spans[first_visible].start - 1, source.len());
+        measure_batch("last viewport x1000", || {
+            for _ in 0..1000 {
+                let mut visible = 0;
+                for region in doc.regions_in(black_box(window)) {
+                    black_box(region.root().span());
+                    visible += 1;
+                }
+                assert_eq!(visible, count - first_visible);
+            }
+        });
+        let last = spans[count - 1];
+        doc.replace_region(doc.revision(), count - 1, "?").unwrap();
+        assert_eq!(doc.error_regions().len(), 1);
+        measure_batch("find damaged record x1000", || {
+            for _ in 0..1000 {
+                let error = black_box(&doc).error_regions().next().unwrap();
+                assert_eq!(black_box(error.root().span()).start, last.start);
+            }
+        });
+        doc.replace_region(doc.revision(), count - 1, &source[last.start..last.end])
+            .unwrap();
+        assert_eq!(doc.error_regions().len(), 0);
         // Removing the first record changes the framing. The host presents
         // the remaining records at their original offsets, then restores it.
         measure_batch("remove first record + undo", || {

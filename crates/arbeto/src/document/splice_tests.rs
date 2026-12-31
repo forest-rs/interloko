@@ -94,6 +94,54 @@ fn gaps_and_empty_records_can_move_without_parsing() {
 }
 
 #[test]
+fn viewport_uses_byte_overlap_and_errors_include_empty_regions() {
+    let grammar = Grammar::compile("rule word = [a-z]+").unwrap();
+    let mut doc = Document::new(grammar.parser(), "word");
+    let source = "  oneπ?  two";
+    let spans = [
+        Span::new(2, 5),
+        Span::new(7, 7),
+        Span::new(7, 8),
+        Span::new(10, 13),
+    ];
+    doc.update(0, source, &spans).unwrap();
+    let visible = |a, b| doc.regions_in(Span::new(a, b)).map(|r| r.root().span());
+    assert!(visible(0, 2).next().is_none());
+    assert!(visible(5, 7).next().is_none());
+    assert!(visible(3, 3).next().is_none());
+    assert!(visible(10, 2).next().is_none());
+    assert!(visible(6, 10).eq([spans[2]]));
+    assert!(visible(4, 11).eq([spans[0], spans[2], spans[3]]));
+    assert!(visible(8, usize::MAX).eq([spans[3]]));
+    assert!(visible(13, usize::MAX).next().is_none());
+    assert_eq!(doc.error_regions().nth(1).unwrap().root().span(), spans[2]);
+    let mut errors = doc.error_regions();
+    assert_eq!(errors.len(), 2);
+    assert_eq!(errors.next().unwrap().root().span(), spans[1]);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors.next().unwrap().root().span(), spans[2]);
+}
+
+#[test]
+fn queries_follow_subtree_replacement_and_gap_only_shifts() {
+    let grammar = Grammar::compile("rule item = [a-z]+").unwrap();
+    let mut doc = Document::with_subtrees(grammar.parser(), "item", "item").unwrap();
+    let spans = [Span::new(0, 1), Span::new(2, 3)];
+    doc.update(0, "a b", &spans).unwrap();
+    doc.splice_regions(1, 0..2, Span::new(0, 3), "a ?", &spans)
+        .unwrap();
+    doc.splice_regions(2, 1..1, Span::new(1, 2), "π  ", &[])
+        .unwrap();
+    let moved = Span::new(5, 6);
+    assert!(doc.error_regions().map(|r| r.root().span()).eq([moved]));
+    assert!(doc.regions_in(moved).next().unwrap().has_errors());
+    doc.update(3, "? b", &spans).unwrap();
+    assert!(doc.error_regions().map(|r| r.root().span()).eq([spans[0]]));
+    doc.replace_region(4, 0, "abc").unwrap();
+    assert_eq!(doc.error_regions().len(), 0);
+}
+
+#[test]
 fn changing_page_boundaries_agrees_with_an_independent_flat_snapshot() {
     let grammar = Grammar::compile("rule item = [a-z]+").unwrap();
     let mut doc = Document::recovering(grammar.parser(), "item");
@@ -149,6 +197,20 @@ fn changing_page_boundaries_agrees_with_an_independent_flat_snapshot() {
                 assert_eq!(doc.region(i).unwrap().root(), region.root());
                 assert_eq!(doc.region_for_edit(*span), Some(i));
             }
+            let errors = doc.regions().filter(|r| r.has_errors());
+            assert_eq!(doc.error_regions().len(), errors.count());
+            assert!(
+                doc.error_regions()
+                    .map(|r| r.root())
+                    .eq(doc.regions().filter(|r| r.has_errors()).map(|r| r.root()))
+            );
+            let window = Span::new(start.saturating_sub(5), start + text.len() + 3);
+            assert!(
+                doc.regions_in(window).map(|r| r.root().span()).eq(spans
+                    .iter()
+                    .copied()
+                    .filter(|s| s.intersect(window).is_some()))
+            );
             if step % 185 == 0 {
                 tests::compare(&doc, &source, &spans);
                 doc.compact();

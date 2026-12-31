@@ -148,6 +148,10 @@ impl<'g> Record<'g> {
         self.details.as_ref().map_or(&[], |d| &d.errors)
     }
 
+    fn has_errors(&self) -> bool {
+        !self.errors().is_empty()
+    }
+
     fn view(&self, end: usize) -> RegionView<'_, 'g> {
         RegionView {
             region: self,
@@ -176,7 +180,7 @@ impl<'a, 'g> RegionView<'a, 'g> {
     /// Whether any input in this region was rejected or recovered.
     #[must_use]
     pub fn has_errors(self) -> bool {
-        !self.region.errors().is_empty()
+        self.region.has_errors()
     }
 
     /// Diagnostics in source order. Only the span is translated. The
@@ -417,6 +421,27 @@ impl<'a, 'g> Document<'a, 'g> {
             end += row.width;
             row.region.view(end)
         })
+    }
+
+    /// Visit regions with diagnostics in source order, skipping clean subtrees.
+    ///
+    /// The iterator's length is the number of affected regions, even when
+    /// one region has several errors. Reading it takes constant time.
+    /// Use [`RegionView::errors`] for the diagnostics at current file offsets.
+    pub fn error_regions(&self) -> impl ExactSizeIterator<Item = RegionView<'_, 'g>> {
+        let mut matches = self.regions.selected(pages::Query::Errors);
+        (0..self.regions.error_count()).map(move |_| matches.next().expect("counted error region"))
+    }
+
+    /// Visit complete regions overlapping a byte window in source order.
+    ///
+    /// The window can start or end in a gap or outside the file. Only
+    /// regions sharing bytes with it are returned, as in [`Span::intersect`].
+    /// Empty windows and empty regions never match. The search skips
+    /// subtrees outside the window, so a viewport near the end of the file
+    /// does not require walking all preceding records.
+    pub fn regions_in(&self, window: Span) -> impl Iterator<Item = RegionView<'_, 'g>> {
+        self.regions.selected(pages::Query::Window(window))
     }
 
     /// Release spare region, source, syntax and index capacity and drop

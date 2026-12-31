@@ -22,7 +22,8 @@ it. Both edits check the final record's position and the number of parsed
 bytes. Compare the front, middle and end rows to see how the cost depends
 on the number of following records. The splice rows insert a triple and
 its CRLF before the same positions, then remove both using only the local
-window. A separate row walks every span.
+window. Compare a full span walk with reading the last 40 records and
+locating one damaged record at the end. The viewport begins in a gap.
 Removing and restoring the first record measures a full update with a
 changed region map, including the work of comparing the other records.
 
