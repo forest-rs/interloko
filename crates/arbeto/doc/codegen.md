@@ -105,12 +105,44 @@ Use `root.name()` when requesting a diagnostic for the same entry.
 To restrict reducer callbacks across all entries, generate the module with
 [`parser_roots_with_reductions`] and a predicate over rule names.
 
-## Generate only the bindings you need
+## Read a tree with typed views
 
-[`bindings()`] emits a checked view for one rule or labeled alternative.
-Generate it in `build.rs` and include it like a parser. It also works
-on trees from a runtime grammar, even when a rule uses an operation
-the parser generator cannot emit. For an occasional lookup, use
+Use [`views()`] to generate one module for the rules your compiler lowers.
+For the list grammar in [`views()`], write the returned module to
+`lists.rs` and include it alongside the parser. Adding another labeled
+alternative now makes Rust flag incomplete matches.
+
+```rust,ignore
+mod lists {
+    include!(concat!(env!("OUT_DIR"), "/lists.rs"));
+}
+
+use lists::{DottedTail, List};
+
+let list = List::cast(parsed.matched()?)?;
+match list {
+    List::Empty(node) => println!("empty at {:?}", node.span()),
+    List::Cons(items) => {
+        println!("first item: {}", items.first().text());
+        for item in items.rest() {
+            println!("next item: {}", item.text());
+        }
+        if let Some(tail) = items.tail() {
+            println!("tail: {}", DottedTail::cast(tail)?.cdr().text());
+        }
+    }
+}
+```
+
+Views borrow the tree. Keep the original node for its span or unbound
+children. Add a binding such as `item:func-def` when you want a checked
+accessor for a child. A labeled branch without bindings carries the
+matched node itself.
+
+[`bindings()`] emits a single `Bindings` struct for one rule or labeled
+alternative. Both generators work on trees from a runtime grammar,
+even when a rule uses an operation the parser generator cannot emit.
+For an occasional lookup, use
 [`child_by_rule`](crate::SyntaxNode::child_by_rule) or
 [`children_by_binding`](crate::SyntaxNode::children_by_binding) directly.
 

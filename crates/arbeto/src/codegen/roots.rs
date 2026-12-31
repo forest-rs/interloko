@@ -3,24 +3,6 @@
 
 use super::*;
 
-pub(super) fn variant(name: &str) -> Result<String, GenerateError> {
-    let mut ident = String::new();
-    for part in name.split(['-', '_']) {
-        let mut chars = part.chars();
-        if let Some(c) = chars.next() {
-            ident.push(c.to_ascii_uppercase());
-            ident.extend(chars);
-        }
-    }
-    if !ident.starts_with(|c: char| c.is_ascii_alphabetic())
-        || !ident.bytes().all(|b| b.is_ascii_alphanumeric())
-        || ident == "Self"
-    {
-        return Err(unsupported(name, "invalid Rust variant name"));
-    }
-    Ok(ident)
-}
-
 pub(super) fn call(rule: &Rule<'_, '_>, stack: &str, shared: bool) -> String {
     if let Some(entry) = rule.entry {
         let branch = rule.opening == RuleShape::Node;
@@ -55,13 +37,8 @@ pub enum Root {
     for key in entries {
         let rule = &rules[key];
         let name = rule.target.rule.name;
-        let ident = variant(name)?;
-        if let Some(first) = variants.insert(ident.clone(), name) {
-            return Err(GenerateError::NameConflict {
-                first: first.into(),
-                second: name.into(),
-            });
-        }
+        let ident = type_name(name)?;
+        register(&mut variants, &ident, name)?;
         writeln!(output, "    /// Grammar rule `{name}`.\n    {ident},").unwrap();
         writeln!(names, "            Self::{ident} => {name:?},").unwrap();
         let skip = if rule.skip { "skip(_s)" } else { "Ok(())" };

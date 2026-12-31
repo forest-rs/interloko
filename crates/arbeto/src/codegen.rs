@@ -2,7 +2,7 @@
 #![doc = include_str!("../doc/codegen.md")]
 
 mod bindings;
-pub use bindings::bindings;
+pub use bindings::{bindings, views};
 mod document;
 pub use document::document;
 mod driver;
@@ -23,13 +23,13 @@ use crate::grammar::{
 };
 use crate::{DeclarationId, Grammar, RuleShape, TriviaMode, TriviaPolicy};
 
-/// Why a fixed parser could not be generated.
+/// Why a parser or syntax view could not be generated.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GenerateError {
     /// The embedded document grammar could not be compiled.
     Grammar(String),
-    /// No entry rules were requested.
+    /// No rules were requested.
     EmptyRoots,
     /// Two grammar names would produce the same Rust identifier.
     NameConflict {
@@ -38,7 +38,7 @@ pub enum GenerateError {
         /// Conflicting name.
         second: String,
     },
-    /// No entry rule has this name.
+    /// No rule has this name.
     UnknownRoot(String),
     /// A reachable rule needs an operation the generator cannot emit.
     Unsupported {
@@ -53,7 +53,7 @@ impl fmt::Display for GenerateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Grammar(message) => f.write_str(message),
-            Self::EmptyRoots => write!(f, "expected at least one entry rule"),
+            Self::EmptyRoots => write!(f, "expected at least one rule"),
             Self::NameConflict { first, second } => write!(
                 f,
                 "{first:?} and {second:?} produce the same Rust identifier"
@@ -392,6 +392,38 @@ impl Parser {{
         driver::emit(&mut output, &rules, None, shared);
     }
     Ok(output)
+}
+
+fn type_name(name: &str) -> Result<String, GenerateError> {
+    let mut ident = String::new();
+    for part in name.split(['-', '_']) {
+        let mut chars = part.chars();
+        if let Some(c) = chars.next() {
+            ident.push(c.to_ascii_uppercase());
+            ident.extend(chars);
+        }
+    }
+    if !ident.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !ident.bytes().all(|b| b.is_ascii_alphanumeric())
+        || ident == "Self"
+    {
+        return Err(unsupported(name, "invalid Rust type or variant name"));
+    }
+    Ok(ident)
+}
+
+fn register(
+    used: &mut BTreeMap<String, String>,
+    ident: &str,
+    source: &str,
+) -> Result<(), GenerateError> {
+    if let Some(first) = used.insert(ident.into(), source.into()) {
+        return Err(GenerateError::NameConflict {
+            first,
+            second: source.into(),
+        });
+    }
+    Ok(())
 }
 
 fn unsupported(rule: &str, construct: &'static str) -> GenerateError {
