@@ -202,11 +202,12 @@ reuse a match or mismatch when the second alternative reaches that rule
 at the same byte, even through left-recursive precedence rules.
 
 The parser selects up to eight rules and remembers one outcome per rule
-until the next input. A successful prefix can hold up to 512 syntax entries
-for `parse` or 512 recent output-producing callbacks for
-[`CollectInto`](crate::CollectInto). Recognition with `()` needs only the
-outcome. Larger prefixes can run again. Setting a nesting limit disables
-reuse so the parser checks each opener at the current depth.
+until the next input. For `parse`, a slot holds up to 512 syntax entries
+and can share larger subtrees by reference. [`CollectInto`](crate::CollectInto)
+can replay up to 512 recent output-producing callbacks. Recognition with
+`()` needs only the outcome. Prefixes that do not fit can run again.
+Setting a nesting limit disables reuse so the parser checks each opener
+at the current depth.
 
 Custom reducers run every speculative callback by default, including
 those that can cancel a parse. Deeply nested retries can exhaust the
@@ -216,13 +217,41 @@ set a budget or, for an infallible append-only reducer, check the
 
 ## Report a failed match
 
-The offset in [`ReduceError::NoMatch`](crate::ReduceError::NoMatch) can
-come from an abandoned alternative. For a diagnostic, call
-[`Parser::explain`](crate::Parser::explain) with the same grammar, root,
-input and base offset. For example, a failed `vector::parse(text, 20)`
-can use `grammar.parser().explain("vector", text, 20)`. The report
-includes an absolute span, expected fragments and the enclosing rules.
-You can compile the grammar lazily on the first failure.
+Use [`ReduceError::is_mismatch`](crate::ReduceError::is_mismatch) before
+calling [`Parser::explain`](crate::Parser::explain). The interpreter can
+locate a syntax error more precisely than the generated parser's offset,
+which may come from an abandoned alternative. Use the same grammar, root,
+input and base offset.
 
-Handle work and nesting limits, cancellation, cycles and offset overflow separately.
-Replaying a work-limit failure in the interpreter would bypass the budget.
+For example, handle an error from `vector::parse(text, base)` as follows.
+The grammar can be compiled lazily on the first mismatch.
+
+```rust
+use arbeto::{Grammar, ReduceError, Span};
+use std::{convert::Infallible, sync::LazyLock};
+
+static GRAMMAR: LazyLock<Grammar<'static>> = LazyLock::new(|| {
+    Grammar::compile("
+        rule vector = number number number
+        rule number token = [0-9]+
+    ").unwrap()
+});
+
+fn diagnostic(error: ReduceError<Infallible>, text: &str, base: usize) -> (Span, String) {
+    if error.is_mismatch()
+        && let Some(report) = GRAMMAR.parser().explain("vector", text, base)
+    {
+        return (report.error.span, report.error.to_string());
+    }
+    let at = error.offset().unwrap_or(base);
+    (Span::new(at, at), error.to_string())
+}
+# let bad = ReduceError::NoMatch { offset: 20 };
+# assert_eq!(diagnostic(bad, "1 ? 3", 20).0, Span::new(22, 23));
+# let stop = ReduceError::WorkLimit { offset: 21 };
+# assert_eq!(diagnostic(stop, "1 ? 3", 20).0, Span::new(21, 21));
+```
+
+The diagnostic pass is extra work outside the generated parser's budget.
+Skip it when the budget must cover the entire operation. Retrying every
+failure with `.or_else(|_| ...)` can bypass limits or discard cancellation.

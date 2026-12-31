@@ -154,7 +154,10 @@ impl<'g, 's, T, F: Fn(Reduction<'g, 's>) -> Option<T>> Reducer<'g, 's> for Colle
     }
 }
 
-/// Failure of [`Parser::reduce`](crate::Parser::reduce). Every offset is absolute.
+/// Failure of [`Parser::reduce`](crate::Parser::reduce) or a generated parser.
+///
+/// Check [`is_mismatch`](Self::is_mismatch) before requesting a diagnostic
+/// from the interpreter. Every offset is absolute.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ReduceError<E> {
@@ -189,6 +192,34 @@ pub enum ReduceError<E> {
         /// Original consumer error.
         error: E,
     },
+}
+
+impl<E> ReduceError<E> {
+    /// Whether recognition finished with [`NoMatch`](Self::NoMatch).
+    ///
+    /// Only this case is a candidate for [`Parser::explain`](crate::Parser::explain).
+    /// The diagnostic pass has its own cost and does not inherit parser limits.
+    #[must_use]
+    pub const fn is_mismatch(&self) -> bool {
+        matches!(self, Self::NoMatch { .. })
+    }
+
+    /// Absolute byte position of the failure, or the start of a cancelled
+    /// reduction. Returns `None` for [`OffsetOverflow`](Self::OffsetOverflow).
+    ///
+    /// For [`NoMatch`](Self::NoMatch) this is a hint. An abandoned alternative
+    /// may have reached a different position than the syntax error.
+    #[must_use]
+    pub const fn offset(&self) -> Option<usize> {
+        match self {
+            Self::NoMatch { offset }
+            | Self::WorkLimit { offset }
+            | Self::NestingLimit { offset }
+            | Self::Cycle { offset } => Some(*offset),
+            Self::Output { span, .. } => Some(span.start),
+            Self::OffsetOverflow => None,
+        }
+    }
 }
 
 impl<E: fmt::Display> fmt::Display for ReduceError<E> {
@@ -484,6 +515,28 @@ mod tests {
                 Ok(())
             }
         }
+    }
+
+    #[test]
+    fn only_syntax_mismatches_can_request_diagnostic_replay() {
+        let mismatch = ReduceError::<()>::NoMatch { offset: 13 };
+        assert!(mismatch.is_mismatch());
+        assert_eq!(mismatch.offset(), Some(13));
+        for stop in [
+            ReduceError::WorkLimit { offset: 42 },
+            ReduceError::NestingLimit { offset: 42 },
+            ReduceError::Cycle { offset: 42 },
+            ReduceError::Output {
+                span: Span::new(42, 57),
+                error: (),
+            },
+        ] {
+            assert!(!stop.is_mismatch());
+            assert_eq!(stop.offset(), Some(42));
+        }
+        let overflow = ReduceError::<()>::OffsetOverflow;
+        assert!(!overflow.is_mismatch());
+        assert_eq!(overflow.offset(), None);
     }
 
     #[test]

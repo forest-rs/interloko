@@ -14,6 +14,8 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 
 ### Added
 
+- Check `ReduceError::is_mismatch` before replaying for diagnostics. Use
+  `ReduceError::offset` to locate a stop without parsing its message.
 - Use `lexical` to skip leading trivia while keeping a spelling contiguous.
   Combine it with `token` to emit a single named leaf.
 - Read leading `///` comments with `SourceAuthoredRule::documentation`.
