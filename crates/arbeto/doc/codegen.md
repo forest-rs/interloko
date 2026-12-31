@@ -276,6 +276,13 @@ per record. Exceeding a limit rejects the whole update. The limit does
 not cover the runtime diagnostic pass. For recovery inside a record or reuse of
 its subtrees, see [`Document`](crate::Document).
 
+For multiple independent kinds of region, [`document_roots`] generates
+one module. For example, call `language.document(Root::Record)` for an
+outline and `language.document(Root::Property)` for the selected record.
+Use [`splice_regions`](crate::Document::splice_regions) when an edit
+changes the number of records. The host owns boundaries and keeps any
+overlapping indexes in sync.
+
 ## Limit nested groups
 
 Mark the groups that count toward depth in your grammar. For example, a

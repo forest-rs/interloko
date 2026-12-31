@@ -137,3 +137,43 @@ fn a_generated_splice_is_atomic_even_when_its_last_record_stops() {
         Span::new(9, 10)
     );
 }
+
+#[test]
+fn independent_document_roots_share_a_dialect_and_respect_their_own_limits() {
+    mod records {
+        include!(concat!(env!("OUT_DIR"), "/records.rs"));
+    }
+    use records::{Language, Root};
+    let language = Language::new().unwrap();
+    let mut outline = language.document(Root::Record);
+    let mut properties =
+        language.document_with_limits(Root::Property, ParseLimits::default().with_nesting(0));
+    let source = "Box{x=Y;z=?;}";
+    let spans = [Span::new(4, 8), Span::new(8, 12)];
+    outline
+        .update(0, source, &[Span::new(0, source.len())])
+        .unwrap();
+    properties.update(0, source, &spans).unwrap();
+    assert!(outline.region(0).unwrap().has_errors());
+    let mut parser = language.grammar().parser();
+    for region in properties.regions() {
+        let node = region.root();
+        let reference = parser.inspect("property", node.text(), node.span().start);
+        assert_eq!(node, reference.root());
+        assert!(region.errors().eq(&reference.errors));
+    }
+    properties.replace_region(1, 1, "z=Z;").unwrap();
+    assert!(!properties.region(1).unwrap().has_errors());
+    assert_eq!(outline.revision(), 1);
+    outline.replace_region(1, 0, "Box{x=Y;z=Z;}").unwrap();
+    assert!(!outline.region(0).unwrap().has_errors());
+    let mut bounded =
+        language.document_with_limits(Root::Record, ParseLimits::default().with_nesting(0));
+    assert_eq!(
+        bounded.update(0, "Box{}", &[Span::new(0, 5)]),
+        Err(DocumentError::Generated(ReduceError::NestingLimit {
+            offset: 3
+        }))
+    );
+    assert_eq!(bounded.revision(), 0);
+}
