@@ -3,9 +3,11 @@
 mod append;
 #[cfg(feature = "generated")]
 pub(crate) mod generated;
-mod positions;
+mod pages;
+#[cfg(test)]
+mod splice_tests;
 pub use append::{AppendChange, AppendSession};
-use positions::Positions;
+use pages::{Pages, Row};
 
 use alloc::vec::Vec;
 use core::{fmt, ops::Range};
@@ -21,7 +23,7 @@ use crate::{
 /// change confined to one record, use [`Self::replace_region`]. Each
 /// region sees its own end of input. Include any delimiter, trivia or lookahead
 /// required by the root rule. Gaps belong to the host. If a boundary moves,
-/// reframe the affected records before updating. Never split a single parse
+/// reframe the affected records with [`Self::splice_regions`]. Never split a single parse
 /// where one side could depend on the other.
 ///
 /// For a runtime name, use [`Grammar::root_rule`](crate::Grammar::root_rule)
@@ -60,8 +62,8 @@ pub struct Document<'a, 'g> {
     // Keep whole-region reuse accounting independent of unchanged input.
     bytes: usize,
     nodes: usize,
-    positions: Positions,
-    regions: Vec<Region<'g>>,
+    source_len: usize,
+    regions: Pages<'g>,
 }
 
 #[derive(Clone, Copy)]
@@ -207,6 +209,15 @@ pub enum DocumentError {
         /// Zero-based position in the current region map.
         index: usize,
     },
+    /// The old region range and removed byte window disagree.
+    InvalidSplice {
+        /// First region to replace.
+        start: usize,
+        /// Exclusive region bound.
+        end: usize,
+        /// Old file bytes to replace.
+        removed: Span,
+    },
     /// Growing a record would overflow the document's byte coordinates.
     OffsetOverflow,
     /// The revision counter cannot advance. Start a new document.
@@ -227,6 +238,15 @@ impl fmt::Display for DocumentError {
                 write!(f, "invalid region {index} at {}..{}", span.start, span.end)
             }
             Self::UnknownRegion { index } => write!(f, "unknown region {index}"),
+            Self::InvalidSplice {
+                start,
+                end,
+                removed,
+            } => write!(
+                f,
+                "cannot replace regions {start}..{end} at bytes {}..{}",
+                removed.start, removed.end
+            ),
             Self::OffsetOverflow => f.write_str("document offset overflow"),
             #[cfg(feature = "generated")]
             Self::Generated(error) => error.fmt(f),
@@ -259,8 +279,8 @@ impl<'a, 'g> Document<'a, 'g> {
             revision: 0,
             bytes: 0,
             nodes: 0,
-            positions: Positions::default(),
-            regions: Vec::new(),
+            source_len: 0,
+            regions: Pages::default(),
         }
     }
 
@@ -331,31 +351,34 @@ impl<'a, 'g> Document<'a, 'g> {
         self.revision
     }
 
+    /// File length in bytes after the last accepted edit, including all gaps.
+    /// An empty document starts at zero before its first update.
+    #[must_use]
+    pub fn source_len(&self) -> usize {
+        self.source_len
+    }
+
     /// Look up a region by its index in this revision in logarithmic time.
     #[must_use]
     pub fn region(&self, index: usize) -> Option<RegionView<'_, 'g>> {
-        let region = self.regions.get(index)?;
-        Some(region.view(self.positions.end(index)))
+        let (region, end) = self.regions.get(index)?;
+        Some(region.view(end))
     }
 
     /// Visit every region in source order in linear time, including gaps
     /// in the offsets. For random access use [`Self::region`].
     pub fn regions(&self) -> impl ExactSizeIterator<Item = RegionView<'_, 'g>> {
-        self.regions
-            .iter()
-            .zip(self.positions.ends())
-            .map(|(region, end)| region.view(end))
+        let mut end = 0;
+        self.regions.iter::<false>().map(move |row| {
+            end += row.width;
+            row.region.view(end)
+        })
     }
 
     /// Release spare region, source, syntax and index capacity and drop
     /// parser and edit scratch space. Current syntax stays valid.
     pub fn compact(&mut self) {
-        self.positions.compact();
-        self.regions.shrink_to_fit();
-        for region in &mut self.regions {
-            region.index.compact();
-            region.tree.compact();
-        }
+        self.regions.compact();
         #[cfg(feature = "generated")]
         if let Some(parser) = &mut self.generated {
             parser.release();
@@ -381,43 +404,136 @@ impl<'a, 'g> Document<'a, 'g> {
         spans: &[Span],
     ) -> Result<DocumentChange, DocumentError> {
         let revision = self.next_revision(revision)?;
+        validate(source, spans)?;
+        let same = |(old, span): &(&Row<'g>, &Span)| {
+            old.region.root().text() == &source[span.start..span.end]
+        };
         let mut end = 0;
-        for (index, &span) in spans.iter().enumerate() {
-            if span.start < end || source.get(span.start..span.end).is_none() {
-                return Err(DocumentError::InvalidRegion { index, span });
-            }
-            end = span.end;
+        let mut same_positions = true;
+        let prefix = self
+            .regions
+            .iter::<false>()
+            .zip(spans)
+            .take_while(|pair| {
+                end += pair.0.width;
+                same_positions &= pair.1.end == end;
+                same(pair)
+            })
+            .count();
+        if same_positions && prefix == self.regions.len() && prefix == spans.len() {
+            self.source_len = source.len();
+            let change = self.begin_change(revision, prefix..prefix, 0);
+            return Ok(self.finish_change(change));
         }
-
-        let text = |span: &Span| &source[span.start..span.end];
-        let same = |(old, span): &(&Region<'g>, &Span)| old.root().text() == text(span);
-        let prefix = self.regions.iter().zip(spans).take_while(same).count();
-        let suffix = self.regions[prefix..]
-            .iter()
-            .rev()
+        let suffix = self
+            .regions
+            .iter::<true>()
+            .take(self.regions.len() - prefix)
             .zip(spans[prefix..].iter().rev())
             .take_while(same)
             .count();
         let replaced = prefix..self.regions.len() - suffix;
-        let parsed = prefix..spans.len() - suffix;
-        #[cfg(feature = "generated")]
-        if self.generated.is_some() {
-            // Stage all changed regions before committing the new framing.
-            let mut added = Vec::with_capacity(parsed.len());
-            for span in &spans[parsed] {
-                added.push(self.generate(text(span), span.start)?);
-            }
-            let change = self.begin_change(revision, replaced, added.len());
-            self.positions.rebuild(spans);
-            if self.regions.is_empty() {
-                self.regions = added;
-            } else {
-                self.regions.splice(change.replaced.clone(), added);
-            }
-            return Ok(self.finish_change(change));
+        let changed = &spans[prefix..spans.len() - suffix];
+        // Even reused regions may have new gaps. Set all widths together
+        // after successful parsing to avoid mixing old and new coordinates.
+        let change = self.replace_window(
+            revision,
+            replaced,
+            changed
+                .iter()
+                .map(|s| (0, s.start, &source[s.start..s.end])),
+            None,
+        )?;
+        let mut prev = 0;
+        let mut spans = spans.iter();
+        self.regions.edit(0..self.regions.len(), &mut |row| {
+            let end = spans.next().unwrap().end;
+            row.width = end - prev;
+            prev = end;
+        });
+        self.source_len = source.len();
+        Ok(change)
+    }
+
+    /// Insert, delete, split or join complete regions without a full snapshot.
+    ///
+    /// `range` selects old region indices. `removed` is the old file byte
+    /// range, including any separators being replaced. It must cover all
+    /// selected regions and cannot cut into their neighbors. For an
+    /// insertion both ranges may be empty. The new `spans` are relative
+    /// to `inserted`, not to the file. Bytes between them are host-owned gaps.
+    ///
+    /// The host guarantees that edits in gaps respect UTF-8 boundaries and
+    /// that the new regions are independent. Only supplied regions are
+    /// parsed. Index work is logarithmic plus the size of the changed window.
+    /// A bad range, stale revision or generated parser stop leaves the
+    /// document unchanged. Syntax errors stay attached to their regions.
+    ///
+    /// ```rust
+    /// use arbeto::{Document, Grammar, Span};
+    /// let grammar = Grammar::compile("rule word = [a-z]+")?;
+    /// let mut doc = Document::new(grammar.parser(), "word");
+    /// doc.update(0, "oak|?", &[Span::new(0, 3), Span::new(4, 5)])?;
+    /// let edit = doc.splice_regions(1, 1..1, Span::new(4, 4), "elm|", &[Span::new(0, 3)])?;
+    /// assert_eq!(edit.parsed, 1..2);
+    /// assert_eq!(doc.source_len(), 9);
+    /// assert_eq!(doc.region(2).unwrap().errors().next().unwrap().span, Span::new(8, 9));
+    /// doc.splice_regions(2, 1..2, Span::new(4, 8), "", &[])?;
+    /// assert_eq!(doc.region(1).unwrap().root().span(), Span::new(4, 5));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn splice_regions(
+        &mut self,
+        revision: u64,
+        range: Range<usize>,
+        removed: Span,
+        inserted: &str,
+        spans: &[Span],
+    ) -> Result<DocumentChange, DocumentError> {
+        let revision = self.next_revision(revision)?;
+        let invalid = DocumentError::InvalidSplice {
+            start: range.start,
+            end: range.end,
+            removed,
+        };
+        if range.start > range.end
+            || range.end > self.regions.len()
+            || removed.start > removed.end
+            || removed.end > self.source_len
+        {
+            return Err(invalid);
         }
-        self.positions.rebuild(spans);
-        Ok(self.replace_window(revision, replaced, spans[parsed].iter().map(text)))
+        let before = range
+            .start
+            .checked_sub(1)
+            .map_or(0, |i| self.regions.get(i).unwrap().1);
+        let after = self.region(range.end).map(|r| r.root().span());
+        if removed.start < before
+            || after.is_some_and(|s| removed.end > s.start)
+            || (!range.is_empty()
+                && (removed.start > self.region(range.start).unwrap().root().span().start
+                    || removed.end < self.regions.get(range.end - 1).unwrap().1))
+        {
+            return Err(invalid);
+        }
+        validate(inserted, spans)?;
+        let len = (self.source_len - (removed.end - removed.start))
+            .checked_add(inserted.len())
+            .ok_or(DocumentError::OffsetOverflow)?;
+        let last = spans.last().map_or(before, |s| removed.start + s.end);
+        // Include any trailing gap in the unchanged neighbor's weight.
+        let following =
+            after.map(|s| (removed.start + inserted.len() - last) + (s.end - removed.end));
+        let mut prev = before;
+        let inputs = spans.iter().map(|s| {
+            let end = removed.start + s.end;
+            let width = end - prev;
+            prev = end;
+            (width, removed.start + s.start, &inserted[s.start..s.end])
+        });
+        let change = self.replace_window(revision, range, inputs, following)?;
+        self.source_len = len;
+        Ok(change)
     }
 
     /// Find the unique region that contains an edit in the current revision.
@@ -428,12 +544,12 @@ impl<'a, 'g> Document<'a, 'g> {
     /// UTF-8 ranges. Searches the ordered region spans in logarithmic time.
     ///
     /// This checks coordinates only. Use [`Self::replace_region`] if the edit
-    /// preserves framing, or [`Self::update`] if it can change the boundaries.
+    /// preserves framing, or [`Self::splice_regions`] when boundaries move.
     #[must_use]
     pub fn region_for_edit(&self, removed: Span) -> Option<usize> {
         // A deletion starting at a shared boundary belongs to the right
         // region. For an insertion keep the left candidate to detect ties.
-        let index = self.positions.candidate(removed);
+        let index = self.regions.candidate(removed);
         let root = self.region(index)?.root();
         let start = root.span().start;
         root.text()
@@ -452,7 +568,7 @@ impl<'a, 'g> Document<'a, 'g> {
     ///
     /// The host guarantees that all gaps, other records and delimiters outside
     /// the region are unchanged. If the edit may change framing, use
-    /// [`Self::update`] with the new region map. A length change shifts later
+    /// [`Self::splice_regions`] with the new framing. A length change shifts later
     /// spans and diagnostics by updating a logarithmic number of index
     /// entries. No later records or diagnostics are visited.
     /// Generated parsers also look up the region start for absolute errors.
@@ -465,26 +581,61 @@ impl<'a, 'g> Document<'a, 'g> {
         text: &str,
     ) -> Result<DocumentChange, DocumentError> {
         let revision = self.next_revision(revision)?;
-        let region = self
+        let (region, _end) = self
             .regions
             .get(index)
             .ok_or(DocumentError::UnknownRegion { index })?;
         let old = region.root();
         if old.text() == text {
             let end = self.regions.len();
-            return Ok(self.replace_window(revision, end..end, core::iter::empty()));
+            let change = self.begin_change(revision, end..end, 0);
+            return Ok(self.finish_change(change));
         }
         let len = old.text().len();
-        #[cfg(feature = "generated")]
-        if self.generated.is_some() {
-            return self.replace_generated(revision, index, len, text);
-        }
-        let resize = self
-            .positions
-            .prepare_resize(index, len, text.len())
+        let new_len = (self.source_len - len)
+            .checked_add(text.len())
             .ok_or(DocumentError::OffsetOverflow)?;
-        resize();
-        Ok(self.replace_window(revision, index..index + 1, core::iter::once(text)))
+        let reused_nodes = self.nodes - old.subtree_len();
+        self.scratch.nodes = 0;
+        self.scratch.reused = 0;
+        let nodes = self.regions.edit_one(index, |row| {
+            #[cfg(feature = "generated")]
+            if let Some(engine) = self.generated.as_mut() {
+                generated::replace(
+                    &mut **engine,
+                    &mut self.parser,
+                    self.rule,
+                    &mut row.region,
+                    text,
+                    _end - len,
+                )?;
+                row.width = row.width - len + text.len();
+                return Ok::<_, DocumentError>(row.region.root().subtree_len());
+            }
+            self.mode.replace(
+                &mut self.parser,
+                self.rule,
+                &mut self.scratch,
+                &mut row.region,
+                text,
+            );
+            row.width = row.width - len + text.len();
+            Ok::<_, DocumentError>(row.region.root().subtree_len())
+        })?;
+        self.source_len = new_len;
+        let reused_bytes = self.bytes - len;
+        self.revision = revision;
+        self.bytes = reused_bytes + text.len();
+        self.nodes = reused_nodes + nodes;
+        Ok(DocumentChange {
+            revision,
+            replaced: index..index + 1,
+            parsed: index..index + 1,
+            parsed_bytes: text.len(),
+            reused_bytes,
+            reused_nodes: reused_nodes + self.scratch.nodes,
+            reused_subtrees: self.scratch.reused,
+        })
     }
 
     fn next_revision(&self, revision: u64) -> Result<u64, DocumentError> {
@@ -503,49 +654,50 @@ impl<'a, 'g> Document<'a, 'g> {
         &mut self,
         revision: u64,
         replaced: Range<usize>,
-        inputs: impl ExactSizeIterator<Item = &'s str>,
-    ) -> DocumentChange {
+        mut inputs: impl ExactSizeIterator<Item = (usize, usize, &'s str)>,
+        following: Option<usize>,
+    ) -> Result<DocumentChange, DocumentError> {
         let change = self.begin_change(revision, replaced.clone(), inputs.len());
-        let scratch = &mut self.scratch;
-        if let Mode::Subtrees(item) = self.mode
-            && inputs.len() == replaced.len()
-        {
-            for (region, input) in self.regions[replaced.clone()].iter_mut().zip(inputs) {
-                let (parse, index) = self.parser.inspect_edit(
-                    self.rule,
-                    input,
-                    0,
-                    item,
-                    scratch,
-                    Some(crate::matcher::Previous::edit(
-                        &region.tree,
-                        &region.index,
+        if matches!(self.mode, Mode::Subtrees(_)) && inputs.len() == replaced.len() {
+            let end = replaced.end + usize::from(following.is_some());
+            self.regions.edit(replaced.start..end, &mut |row| {
+                if let Some((width, _, input)) = inputs.next() {
+                    self.mode.replace(
+                        &mut self.parser,
+                        self.rule,
+                        &mut self.scratch,
+                        &mut row.region,
                         input,
-                    )),
-                );
-                (region.errors, region.metrics, region.recovery) =
-                    scratch.replace(&mut region.tree, &mut region.index, parse, index);
-            }
-        } else {
-            let added = inputs.map(|input| {
-                let (parse, index) = match self.mode {
-                    Mode::Subtrees(item) => self
-                        .parser
-                        .inspect_edit(self.rule, input, 0, item, scratch, None),
-                    Mode::Inspect => (
-                        self.parser.inspect(self.rule, input, 0),
-                        SubtreeIndex::default(),
-                    ),
-                    Mode::Recover => (
-                        self.parser.parse_recovering(self.rule, input, 0),
-                        SubtreeIndex::default(),
-                    ),
-                };
-                Region::from_parse(parse, index)
+                    );
+                    row.width = width;
+                } else {
+                    row.width = following.unwrap();
+                }
             });
-            self.regions.splice(replaced.clone(), added);
+        } else if !replaced.is_empty() || inputs.len() != 0 {
+            // Stage before splitting the old tree. A late parser stop must
+            // leave every earlier record and its coordinates untouched.
+            let added = Pages::build(inputs.len(), &mut || {
+                let (width, _start, text) = inputs.next().unwrap();
+                #[cfg(feature = "generated")]
+                if self.generated.is_some() {
+                    return Ok::<_, DocumentError>(Row {
+                        width,
+                        region: self.generate(text, _start)?,
+                    });
+                }
+                Ok::<_, DocumentError>(Row {
+                    width,
+                    region: self
+                        .mode
+                        .parse(&mut self.parser, self.rule, &mut self.scratch, text),
+                })
+            })?;
+            self.regions.splice(replaced, added, following);
+        } else if let Some(width) = following {
+            self.regions.edit_one(replaced.end, |row| row.width = width);
         }
-        self.finish_change(change)
+        Ok(self.finish_change(change))
     }
 
     // Measure the retiring window before replacing any of its trees.
@@ -557,10 +709,10 @@ impl<'a, 'g> Document<'a, 'g> {
     ) -> DocumentChange {
         let mut reused_bytes = self.bytes;
         let mut reused_nodes = self.nodes;
-        for old in &self.regions[replaced.clone()] {
-            reused_bytes -= old.root().text().len();
-            reused_nodes -= old.root().subtree_len();
-        }
+        self.regions.edit(replaced.clone(), &mut |row| {
+            reused_bytes -= row.region.root().text().len();
+            reused_nodes -= row.region.root().subtree_len();
+        });
         self.scratch.nodes = 0;
         self.scratch.reused = 0;
         DocumentChange {
@@ -577,14 +729,63 @@ impl<'a, 'g> Document<'a, 'g> {
     fn finish_change(&mut self, mut change: DocumentChange) -> DocumentChange {
         self.revision = change.revision;
         self.nodes = change.reused_nodes;
-        for new in &self.regions[change.parsed.clone()] {
-            change.parsed_bytes += new.root().text().len();
-            self.nodes += new.root().subtree_len();
-        }
+        self.regions.edit(change.parsed.clone(), &mut |row| {
+            change.parsed_bytes += row.region.root().text().len();
+            self.nodes += row.region.root().subtree_len();
+        });
         self.bytes = change.reused_bytes + change.parsed_bytes;
         change.reused_nodes += self.scratch.nodes;
         change.reused_subtrees = self.scratch.reused;
         change
+    }
+}
+
+fn validate(source: &str, spans: &[Span]) -> Result<(), DocumentError> {
+    let mut end = 0;
+    for (index, &span) in spans.iter().enumerate() {
+        if span.start < end || source.get(span.start..span.end).is_none() {
+            return Err(DocumentError::InvalidRegion { index, span });
+        }
+        end = span.end;
+    }
+    Ok(())
+}
+
+impl Mode {
+    fn parse<'g>(
+        self,
+        parser: &mut Parser<'_, 'g>,
+        rule: &'g str,
+        scratch: &mut SubtreeWork,
+        text: &str,
+    ) -> Region<'g> {
+        let (parse, index) = match self {
+            Self::Subtrees(item) => parser.inspect_edit(rule, text, 0, item, scratch, None),
+            Self::Inspect => (parser.inspect(rule, text, 0), SubtreeIndex::default()),
+            Self::Recover => (
+                parser.parse_recovering(rule, text, 0),
+                SubtreeIndex::default(),
+            ),
+        };
+        Region::from_parse(parse, index)
+    }
+
+    fn replace<'g>(
+        self,
+        parser: &mut Parser<'_, 'g>,
+        rule: &'g str,
+        scratch: &mut SubtreeWork,
+        region: &mut Region<'g>,
+        text: &str,
+    ) {
+        if let Self::Subtrees(item) = self {
+            let previous = crate::matcher::Previous::edit(&region.tree, &region.index, text);
+            let (parse, index) = parser.inspect_edit(rule, text, 0, item, scratch, Some(previous));
+            (region.errors, region.metrics, region.recovery) =
+                scratch.replace(&mut region.tree, &mut region.index, parse, index);
+        } else {
+            *region = self.parse(parser, rule, scratch, text);
+        }
     }
 }
 
@@ -594,7 +795,7 @@ mod tests {
     use crate::{Grammar, SyntaxKind};
     use alloc::vec;
 
-    fn compare(doc: &Document<'_, '_>, source: &str, spans: &[Span]) {
+    pub(super) fn compare(doc: &Document<'_, '_>, source: &str, spans: &[Span]) {
         assert_eq!(
             doc.bytes,
             spans.iter().map(|s| s.end - s.start).sum::<usize>()
@@ -1013,10 +1214,10 @@ mod tests {
         let (source, spans) = snapshot(&records);
         doc.update(0, &source, &spans).unwrap();
         let last = records.len() - 1;
-        let stored = doc.regions[last].errors.clone();
+        let stored = doc.regions.get(last).unwrap().0.errors.clone();
         assert!(stored.len() > 1);
         let expected = stored[0].expected.as_slice();
-        let fragments = doc.regions[last].errors[0].expected.as_ptr();
+        let fragments = doc.regions.get(last).unwrap().0.errors[0].expected.as_ptr();
         for (index, text) in [
             (0, "(λ)(a)"),
             (2, ""),
@@ -1030,7 +1231,7 @@ mod tests {
             assert_eq!(change.parsed, index..index + 1);
             let (source, spans) = snapshot(&records);
             compare(&doc, &source, &spans);
-            assert_eq!(doc.regions[last].errors, stored);
+            assert_eq!(doc.regions.get(last).unwrap().0.errors, stored);
             let tail = doc.region(last).unwrap();
             let error = tail.errors().next().unwrap();
             assert_eq!(error.expected.as_ptr(), fragments);
@@ -1059,8 +1260,9 @@ mod tests {
         doc.update(0, "a?", &[Span::new(0, 1), Span::new(1, 2)])
             .unwrap();
         // Model a host-owned gap too large to materialize in a string.
-        doc.positions
-            .rebuild(&[Span::new(0, 1), Span::new(usize::MAX - 1, usize::MAX)]);
+        doc.regions
+            .edit(1..2, &mut |row| row.width = usize::MAX - 1);
+        doc.source_len = usize::MAX;
         assert_eq!(
             doc.replace_region(1, 0, "aa"),
             Err(DocumentError::OffsetOverflow)

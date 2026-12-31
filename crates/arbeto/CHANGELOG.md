@@ -14,6 +14,8 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 
 ### Added
 
+- Insert, delete, split or join framed records with `Document::splice_regions`.
+  Only the affected window needs source text and new region boundaries.
 - Generate static query and highlight tables with `codegen::selectors`.
   Use them with generated parsers without loading a grammar at runtime.
 - Highlight skipped text with a fragment rule using

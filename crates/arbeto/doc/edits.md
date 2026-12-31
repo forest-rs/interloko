@@ -37,13 +37,20 @@ assert_eq!(change.reused_subtrees, 2);
 assert_eq!(doc.region(0).unwrap().root().text(), after);
 ```
 
-[`Document::region_for_edit`](crate::Document::region_for_edit) looks up an edit by its old byte range.
-An insertion between adjacent records is ambiguous. Use the host's
-framing rules to resolve it or supply an updated region map.
-[`Document::replace_region`](crate::Document::replace_region) accepts the new text of one existing record.
-A length change shifts later spans and diagnostics automatically. Continue
-using [`Document::update`](crate::Document::update) when inserting or removing records, changing
-gaps, or when an edit might change where the next record starts in the grammar.
+Choose an update based on what the host knows. All three move later
+spans and diagnostics automatically.
+
+- For one record with stable boundaries, use [`region_for_edit`](crate::Document::region_for_edit)
+  to find it and [`replace_region`](crate::Document::replace_region) to supply its complete text.
+- To insert, remove, split or join records or change gaps, use
+  [`splice_regions`](crate::Document::splice_regions). Supply the old region
+  range and byte window, then the replacement text and spans relative to it.
+  A rope only needs to supply that window.
+- If the host cannot tell where framing stabilizes, or already has a full
+  snapshot, pass the whole file and its spans to [`update`](crate::Document::update).
+
+An insertion between adjacent records is ambiguous. Use the host's framing
+rules to decide which records it affects.
 
 Use `doc.region(i)` for a single record and `doc.regions()` for a linear
 walk in source order. Both give you a [view](crate::RegionView) with syntax
