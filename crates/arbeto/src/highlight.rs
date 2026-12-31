@@ -2,7 +2,8 @@
 //!
 //! Compile the selectors once for the grammar that parses the source.
 //! Use [`visit`] for strict input and [`visit_tree`] for retained or
-//! recovered syntax. Both emit only the outermost selected spans.
+//! recovered syntax. [`visit_recovered`] can also highlight tokens inside
+//! damaged regions. All three emit only the outermost selected spans.
 //!
 //! ## Highlight an existing tree
 //!
@@ -58,7 +59,7 @@
 //! an explicit end marker, give the editor its own entry in the same grammar.
 //!
 //! ```rust
-//! use arbeto::{Grammar, Selectors, Span, SyntaxKind, highlight};
+//! use arbeto::{Grammar, Selectors, Span, highlight};
 //!
 //! let grammar = Grammar::compile(r"
 //!     rule editing = declaration*
@@ -74,17 +75,10 @@
 //!     name @variable
 //! ")])?;
 //! let text = "x=1;broken=;y=2;";
-//! let tree = grammar.parser().parse_repetition("editing", text, 20);
+//! let mut parser = grammar.parser();
+//! let tree = parser.parse_repetition("editing", text, 20);
 //! let mut spans = Vec::new();
-//! highlight::visit_tree(tree.root(), &rules, |item, scope| {
-//!     if matches!(item.kind, SyntaxKind::RecoveryError) {
-//!         // Pass the original offset so all spans stay in file coordinates.
-//!         let result = highlight::visit(&grammar, "fragments", item.text, item.span.start,
-//!             &rules, |part, role| spans.push((part.span, role)));
-//!         if result.is_ok() {
-//!             return;
-//!         }
-//!     }
+//! highlight::visit_recovered(&mut parser, "fragments", tree.root(), &rules, |item, scope| {
 //!     spans.push((item.span, scope));
 //! });
 //! assert_eq!(spans, [
@@ -174,8 +168,19 @@ pub fn visit<'g, 's, 'r>(
     rules: &Selectors<'r>,
     emit: impl FnMut(SyntaxElement<'g, 's>, &'r str),
 ) -> Result<(), ParseError<'g>> {
+    visit_source(&mut grammar.parser(), rule, source, offset, rules, emit)
+}
+
+fn visit_source<'g, 's, 'r>(
+    parser: &mut crate::Parser<'_, 'g>,
+    rule: &'g str,
+    source: &'s str,
+    offset: usize,
+    rules: &Selectors<'r>,
+    emit: impl FnMut(SyntaxElement<'g, 's>, &'r str),
+) -> Result<(), ParseError<'g>> {
     let mut select = scopes(rules, emit);
-    grammar.parser().visit(rule, source, offset, |event| {
+    parser.visit(rule, source, offset, |event| {
         if let SyntaxEvent::Start(e) | SyntaxEvent::Token(e) = event {
             select(e);
         }
@@ -195,6 +200,38 @@ pub fn visit_tree<'g, 's, 'r>(
     for node in root.walk() {
         select(node.element());
     }
+}
+
+/// Highlight a recovered tree, trying a second rule only on skipped text.
+///
+/// Use a parser and selectors for the same grammar as the tree. A
+/// `fragments` rule should consume an entire damaged region. If it fails,
+/// the region keeps its `error` scope. A successful match replaces that
+/// scope even when no tokens were selected. The original diagnostics and
+/// file offsets are preserved. See the [editor example](crate::highlight).
+pub fn visit_recovered<'g, 's, 'r>(
+    parser: &mut crate::Parser<'_, 'g>,
+    fragments: &'g str,
+    root: SyntaxNode<'_, 'g, 's>,
+    rules: &Selectors<'r>,
+    mut emit: impl FnMut(SyntaxElement<'g, 's>, &'r str),
+) {
+    visit_tree(root, rules, |item, role| {
+        if matches!(item.kind, SyntaxKind::RecoveryError)
+            && visit_source(
+                parser,
+                fragments,
+                item.text,
+                item.span.start,
+                rules,
+                &mut emit,
+            )
+            .is_ok()
+        {
+            return;
+        }
+        emit(item, role);
+    });
 }
 
 // Both sources visit elements in preorder. Nonempty siblings are disjoint,
@@ -361,6 +398,33 @@ mod tests {
         assert_eq!(
             spans,
             [(Span::new(10, 12), "key"), (Span::new(12, 13), "letter")]
+        );
+    }
+
+    #[test]
+    fn failed_fragment_does_not_duplicate_a_matched_prefix() {
+        let grammar = Grammar::compile(
+            "
+        rule file = entry*
+        rule entry = name `;`
+        rule name lexical token = [a-z]+
+    ",
+        )
+        .unwrap();
+        let rules = Selectors::highlights(&grammar, &[("", "name @variable")]).unwrap();
+        let mut parser = grammar.parser();
+        let parsed = parser.parse_repetition("file", "a;broken?;b;", 23);
+        let mut spans = Vec::new();
+        visit_recovered(&mut parser, "name", parsed.root(), &rules, |e, role| {
+            spans.push((e.text, e.span, role));
+        });
+        assert_eq!(
+            spans,
+            [
+                ("a", Span::new(23, 24), "variable"),
+                ("broken?;", Span::new(25, 33), "error"),
+                ("b", Span::new(33, 34), "variable"),
+            ]
         );
     }
 }

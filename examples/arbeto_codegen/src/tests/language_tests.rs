@@ -594,7 +594,7 @@ fn generated_tables_match_live_scopes_and_preserve_query_captures() {
         expected.push((item.span, role));
     })
     .unwrap();
-    let parsed = editor::parse(source, 20).unwrap();
+    let parsed = editor::parse(editor::Root::File, source, 20).unwrap();
     let mut actual = Vec::new();
     highlight::visit_tree(parsed.root(), &editor::SELECTORS, |item, role| {
         actual.push((item.span, role));
@@ -610,4 +610,37 @@ fn generated_tables_match_live_scopes_and_preserve_query_captures() {
     assert_eq!(first.capture("name").unwrap().text(), "name");
     assert_eq!(matches.next().unwrap().role, "punctuation");
     assert!(matches.next().is_none());
+}
+
+#[test]
+fn generated_editor_falls_back_one_token_at_a_time() {
+    use alloc::vec::Vec;
+    use editor::{Parser, Root, SELECTORS};
+    let source = "a=1;broken=🦀; // note\nb=2;";
+    let mut parser = Parser::default();
+    let err = parser.parse(Root::File, source, 20).unwrap_err();
+    assert!(err.is_mismatch());
+    let mut spans = Vec::new();
+    parser
+        .parse_scoped(Root::Editing, source, 20, |tree| {
+            arbeto::highlight::visit_tree(tree.root(), &SELECTORS, |e, role| {
+                assert_eq!(&source[e.span.start - 20..e.span.end - 20], e.text);
+                spans.push((e.text, role));
+            });
+        })
+        .unwrap();
+    assert_eq!(
+        spans,
+        [
+            ("a", "property"),
+            ("=", "operator"),
+            ("1", "number"),
+            ("broken", "variable"),
+            ("=", "operator"),
+            ("// note", "comment"),
+            ("b", "property"),
+            ("=", "operator"),
+            ("2", "number"),
+        ]
+    );
 }
