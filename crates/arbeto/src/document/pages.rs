@@ -109,7 +109,7 @@ impl<'g> Pages<'g> {
 
     // Join down the taller spine. On return one child may have grown
     // by one level. Rotate once, or twice for an inward-leaning child.
-    fn join(left: Self, right: Self) -> Self {
+    pub(super) fn join(left: Self, right: Self) -> Self {
         if left.count == 0 {
             return right;
         }

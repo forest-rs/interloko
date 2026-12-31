@@ -8,6 +8,7 @@ mod pages;
 #[cfg(test)]
 mod splice_tests;
 pub use append::{AppendChange, AppendSession};
+pub use batch::RegionBatch;
 use pages::{Pages, Row};
 
 use alloc::{boxed::Box, vec::Vec};
@@ -812,15 +813,18 @@ impl<'a, 'g> Document<'a, 'g> {
     }
 }
 
-fn validate(source: &str, spans: &[Span]) -> Result<(), DocumentError> {
+// Validated regions are disjoint, so their total cannot exceed the file length.
+fn validate(source: &str, spans: &[Span]) -> Result<usize, DocumentError> {
+    let mut bytes = 0;
     let mut end = 0;
     for (index, &span) in spans.iter().enumerate() {
         if span.start < end || source.get(span.start..span.end).is_none() {
             return Err(DocumentError::InvalidRegion { index, span });
         }
+        bytes += span.end - span.start;
         end = span.end;
     }
-    Ok(())
+    Ok(bytes)
 }
 
 impl Mode {

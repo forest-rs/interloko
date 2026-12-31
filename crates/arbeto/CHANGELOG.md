@@ -14,6 +14,8 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 
 ### Added
 
+- Open a framed document in parallel with `Document::load_with`.
+  The host schedules the batches and receives one editable document.
 - Visit visible records with `Document::regions_in` and find diagnostics
   with `Document::error_regions` without walking the entire document.
 - Generate one `Language` for several document roots with
