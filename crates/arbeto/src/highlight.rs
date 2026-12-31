@@ -49,33 +49,58 @@
 //! ## Keep highlighting while the user types
 //!
 //! A generated parser can call [`visit_tree`] inside `parse_scoped` on
-//! success. On an ordinary mismatch, reuse the same selectors with a
-//! recovered tree. Keep work and nesting limits in force by handling
-//! those failures separately.
+//! success. On a [syntax mismatch](crate::ReduceError::is_mismatch), reuse
+//! the same selectors with a recovered tree. Recovery is extra work outside
+//! the generated parser's limits.
 //!
 //! [`Parser::parse_repetition`](crate::Parser::parse_repetition) needs a
 //! root of the form `item*` or `item+`. If the compiler's root also checks
 //! an explicit end marker, give the editor its own entry in the same grammar.
 //!
 //! ```rust
-//! use arbeto::{Grammar, Selectors, highlight};
+//! use arbeto::{Grammar, Selectors, Span, SyntaxKind, highlight};
 //!
-//! let grammar = Grammar::compile("
+//! let grammar = Grammar::compile(r"
 //!     rule editing = declaration*
-//!     rule declaration = name `=` number `;`
-//!     rule name token = [a-z]+
-//!     rule number token = [0-9]+
+//!     rule declaration = key:name `=` number `;`
+//!     rule name lexical token = [a-z]+
+//!     rule number lexical token = [0-9]+
+//!
+//!     // In a damaged declaration, keep names and skip unknown characters.
+//!     rule fragments = (name | [\s\S])*
 //! ")?;
-//! let rules = Selectors::highlights(&grammar, &[("", "name @variable")])?;
+//! let rules = Selectors::highlights(&grammar, &[("", "
+//!     declaration:key @property
+//!     name @variable
+//! ")])?;
 //! let text = "x=1;broken=;y=2;";
-//! let tree = grammar.parser().parse_repetition("editing", text, 0);
+//! let tree = grammar.parser().parse_repetition("editing", text, 20);
 //! let mut spans = Vec::new();
 //! highlight::visit_tree(tree.root(), &rules, |item, scope| {
-//!     spans.push((item.text, scope));
+//!     if matches!(item.kind, SyntaxKind::RecoveryError) {
+//!         // Pass the original offset so all spans stay in file coordinates.
+//!         let result = highlight::visit(&grammar, "fragments", item.text, item.span.start,
+//!             &rules, |part, role| spans.push((part.span, role)));
+//!         if result.is_ok() {
+//!             return;
+//!         }
+//!     }
+//!     spans.push((item.span, scope));
 //! });
-//! assert_eq!(spans, [("x", "variable"), ("broken=;", "error"), ("y", "variable")]);
+//! assert_eq!(spans, [
+//!     (Span::new(20, 21), "property"),
+//!     (Span::new(24, 30), "variable"),
+//!     (Span::new(32, 33), "property"),
+//! ]);
+//! assert_eq!(tree.errors.len(), 1);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! Here the surrounding declarations still identify their keys. The damaged
+//! region only identifies a name. Keep diagnostics from the original tree.
+//! Without the second pass, [`visit_tree`] gives the skipped text the scope
+//! `error`. In a language with strings or comments, match those before the
+//! catch-all character so their contents do not look like code.
 
 use crate::{
     Grammar, ParseError, Selectors, Span, SyntaxElement, SyntaxEvent, SyntaxKind, SyntaxNode,
