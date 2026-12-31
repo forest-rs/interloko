@@ -12,6 +12,7 @@ pub use stack::Stack;
 
 pub use super::syntax::generated::Tree;
 pub use crate::document::generated::{RegionParser, document};
+pub use alloc::boxed::Box;
 
 /// Per-call limits for generated parsers.
 ///

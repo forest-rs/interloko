@@ -11,6 +11,14 @@ For a fixed grammar, `codegen::document` generates a `Language` whose
 `document()` returns this same type. The generated parser handles changed
 records and the runtime grammar supplies diagnostics on mismatches.
 
+For large files with many independent records,
+[`load_with`](crate::Document::load_with) lets the host open one document
+using scoped threads or a worker pool. The host supplies the complete
+source and spans. Each batch shares the grammar and has its own parser
+scratch space. Arbeto balances batches by the bytes in whole records,
+excluding gaps. A single large record still runs on one worker.
+Use `update` for small files where starting workers can cost more than parsing.
+
 When a single region contains many statements, [`Document::with_subtrees`](crate::Document::with_subtrees)
 can reuse statements inside the region too. Pick a rule that normally
 produces a single subtree. The parser checks the input it examined,

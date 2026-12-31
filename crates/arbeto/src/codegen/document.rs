@@ -75,6 +75,7 @@ fn emit(
     let default_root = if multiple { "root, " } else { "" };
     let pass = if multiple { ", root" } else { "" };
     let field = if multiple { ", Root" } else { "" };
+    let copy_root = if multiple { ", self.2" } else { "" };
     let argument = if multiple { "self.2, " } else { "" };
     writeln!(
         output,
@@ -112,6 +113,10 @@ impl Language {{
 struct Regions(Parser, ::arbeto::ParseLimits{field});
 
 impl ::arbeto::__generated::RegionParser for Regions {{
+    fn fresh(&self) -> ::arbeto::__generated::Box<dyn ::arbeto::__generated::RegionParser> {{
+        ::arbeto::__generated::Box::new(Self(Parser::default(), self.1{copy_root}))
+    }}
+
     fn region<'s>(&mut self, source: &'s str, offset: usize)
         -> Result<::arbeto::Parse<'static, 's>, ReduceError<::core::convert::Infallible>>
     {{

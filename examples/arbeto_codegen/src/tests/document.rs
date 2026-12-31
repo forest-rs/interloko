@@ -12,6 +12,14 @@ fn work_stops_at_the_absolute_offset_before_opening_a_document() {
             offset: 1
         }))
     );
+    assert_eq!(
+        doc.load_with(0, " 1 2", &[Span::new(1, 2), Span::new(3, 4)], 2, |jobs| {
+            jobs.iter_mut().rev().for_each(arbeto::RegionBatch::parse);
+        }),
+        Err(DocumentError::Generated(ReduceError::WorkLimit {
+            offset: 1
+        }))
+    );
     assert_eq!(doc.revision(), 0);
     assert_eq!(doc.regions().len(), 0);
     assert_eq!(
@@ -157,7 +165,11 @@ fn independent_document_roots_share_a_dialect_and_respect_their_own_limits() {
     outline
         .update(0, source, &[Span::new(0, source.len())])
         .unwrap();
-    properties.update(0, source, &spans).unwrap();
+    properties
+        .load_with(0, source, &spans, 2, |jobs| {
+            jobs.iter_mut().rev().for_each(arbeto::RegionBatch::parse);
+        })
+        .unwrap();
     assert!(outline.region(0).unwrap().has_errors());
     let mut parser = language.grammar().parser();
     for region in properties.regions() {
@@ -180,4 +192,59 @@ fn independent_document_roots_share_a_dialect_and_respect_their_own_limits() {
         }))
     );
     assert_eq!(bounded.revision(), 0);
+}
+
+#[test]
+fn a_parallel_load_returns_the_first_limit_in_source_order_and_keeps_the_old_document() {
+    extern crate std;
+    let language = json::Language::new().unwrap();
+    let mut doc = language.document_with_limits(ParseLimits::default().with_nesting(1));
+    doc.update(0, "?", &[Span::new(0, 1)]).unwrap();
+    let source = "1 [[]] 2 [[]]";
+    let spans = [
+        Span::new(0, 1),
+        Span::new(2, 6),
+        Span::new(7, 8),
+        Span::new(9, 13),
+    ];
+    let result = doc.load_with(1, source, &spans, 2, |jobs| {
+        // The later failure is already known. The caller must still check
+        // the unscheduled earlier batch before reporting a stop.
+        jobs.reverse();
+        jobs[0].parse();
+    });
+    assert_eq!(
+        result,
+        Err(DocumentError::Generated(ReduceError::NestingLimit {
+            offset: 3
+        }))
+    );
+    assert_eq!(doc.revision(), 1);
+    assert_eq!(doc.source_len(), 1);
+    assert_eq!(doc.error_regions().next().unwrap().root().text(), "?");
+    let repaired = "1 [23] ? null";
+    let change = doc
+        .load_with(1, repaired, &spans, 2, |jobs| {
+            std::thread::scope(|scope| {
+                for job in jobs {
+                    scope.spawn(|| job.parse());
+                }
+            });
+        })
+        .unwrap();
+    assert_eq!(change.replaced, 0..1);
+    assert_eq!(change.parsed, 0..4);
+    assert_eq!(doc.error_regions().next().unwrap().root().span(), spans[2]);
+    doc.replace_region(2, 0, "true").unwrap();
+    assert_eq!(doc.region(3).unwrap().root().span(), Span::new(12, 16));
+    assert_eq!(
+        doc.error_regions()
+            .next()
+            .unwrap()
+            .errors()
+            .next()
+            .unwrap()
+            .span,
+        Span::new(10, 11)
+    );
 }

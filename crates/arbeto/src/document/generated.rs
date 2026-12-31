@@ -7,6 +7,8 @@ use core::convert::Infallible;
 
 /// Implemented by an emitted parser for one fixed rule.
 pub trait RegionParser: Send + Sync + core::panic::UnwindSafe + core::panic::RefUnwindSafe {
+    /// Preserve the selected root and limits with independent scratch.
+    fn fresh(&self) -> Box<dyn RegionParser>;
     /// Parse a complete record with absolute error offsets.
     fn region<'s>(
         &mut self,

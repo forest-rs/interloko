@@ -140,6 +140,16 @@ impl<'a, 'g> Parser<'a, 'g> {
         self.grammar
     }
 
+    // Share configuration with a worker without copying parser scratch.
+    pub(crate) fn fresh(&self) -> Self {
+        Self {
+            recovery_limit: self.recovery_limit,
+            reduction_limit: self.reduction_limit,
+            visit_batch_size: self.visit_batch_size,
+            ..self.grammar.parser()
+        }
+    }
+
     /// Sets the maximum number of recovery attempts per region, shared by
     /// resynchronization, editing retries and diagnostic queries. The default
     /// (`usize::MAX`) leaves recovery unrestricted. Zero disables all three.
