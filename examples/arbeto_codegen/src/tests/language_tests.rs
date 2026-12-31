@@ -696,3 +696,28 @@ fn reachable_views_keep_repeated_children_and_spans_for_both_parsers() {
         assert!(items.next().is_none());
     }
 }
+
+mod basic {
+    include!(concat!(env!("OUT_DIR"), "/basic.rs"));
+}
+
+#[test]
+fn uniform_keyword_case_and_boundary_follow_the_grammar() {
+    let grammar = languages::basic();
+    for (input, valid) in [
+        ("PRINT42", true),
+        ("print 42", true),
+        (" PRINT foo", true),
+        ("PRINTfoo", false),
+        ("printX", false),
+        ("PrInT 42", false),
+    ] {
+        let actual = basic::parse(input, 13);
+        let expected = grammar.parser().parse("line", input, 13);
+        assert_eq!(expected.is_ok(), valid, "{input}");
+        assert_eq!(actual.is_ok(), valid, "{input}");
+        if valid {
+            assert_eq!(actual.unwrap().root(), expected.unwrap().root());
+        }
+    }
+}

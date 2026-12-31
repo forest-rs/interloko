@@ -267,3 +267,16 @@ pub const SCOPES: &str = "
     declaration#assignment:key @property
     `=` @operator
 ";
+
+pub fn basic() -> Grammar<'static> {
+    Grammar::compile(
+        "
+        rule line = print (number | name)
+        rule print lexical token = k`PRINT` | k`print`
+        rule word-char raw = [A-Za-z]
+        rule number lexical token = [0-9]+
+        rule name lexical token = [A-Za-z]+
+    ",
+    )
+    .unwrap()
+}
