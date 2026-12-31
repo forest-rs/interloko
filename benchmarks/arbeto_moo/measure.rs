@@ -2,12 +2,14 @@
 #[global_allocator]
 static ALLOC: &stats_alloc::StatsAlloc<std::alloc::System> = &stats_alloc::INSTRUMENTED_SYSTEM;
 
-pub fn measure_batch(name: &str, mut run: impl FnMut()) {
+// Allow callers to retain the output until after the timer stops. This
+// separates opening a document from dropping every record in it.
+pub fn measure_batch<T>(name: &str, mut run: impl FnMut() -> T) {
     run();
     #[cfg(feature = "stats_alloc")]
     {
         let region = stats_alloc::Region::new(ALLOC);
-        run();
+        let _output = run();
         let delta = region.change();
         println!(
             "{name}: {} alloc, {} realloc, {} bytes",
@@ -19,7 +21,7 @@ pub fn measure_batch(name: &str, mut run: impl FnMut()) {
         let mut samples = [0.; 7];
         for ms in &mut samples {
             let start = std::time::Instant::now();
-            run();
+            let _output = run();
             *ms = start.elapsed().as_secs_f64() * 1000.;
         }
         samples.sort_by(f64::total_cmp);

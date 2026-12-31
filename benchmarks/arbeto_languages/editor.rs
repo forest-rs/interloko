@@ -81,6 +81,9 @@ fn turtle_regions() {
             source.push_str(if i == 0 { "<s><p>0." } else { RECORD });
             spans.push(Span::new(start, source.len()));
         }
+        if count >= 100 {
+            turtle_open(&source, &spans);
+        }
         let mut doc = Document::new(grammar.parser(), "triple-statement");
         doc.update(0, &source, &spans).unwrap();
         assert!(doc.regions().all(|r| !r.has_errors()));
@@ -170,6 +173,32 @@ fn turtle_regions() {
             }
         });
         assert!(doc.regions().map(|r| r.root().span()).eq(spans));
+    }
+}
+
+fn turtle_open(source: &str, spans: &[Span]) {
+    let language = arbeto_codegen_example::turtle::Language::new().unwrap();
+    for workers in [1, 4, 8] {
+        measure_batch(&format!("generated open, workers={workers}"), || {
+            let mut doc = language.document();
+            if workers == 1 {
+                doc.update(0, source, spans).unwrap();
+            } else {
+                doc.load_with(0, source, spans, workers, |batches| {
+                    std::thread::scope(|scope| {
+                        for batch in batches {
+                            scope.spawn(|| batch.parse());
+                        }
+                    });
+                })
+                .unwrap();
+            }
+            assert_eq!(doc.regions().len(), spans.len());
+            assert_eq!(doc.error_regions().len(), 0);
+            let last = spans.len() - 1;
+            assert_eq!(doc.region(last).unwrap().root().span(), spans[last]);
+            black_box(doc)
+        });
     }
 }
 
