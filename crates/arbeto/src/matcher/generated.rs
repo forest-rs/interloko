@@ -7,6 +7,7 @@ use crate::{AlternativeId, DeclarationId, ReduceError, Reducer, Reduction, RuleS
 pub(super) mod replay;
 pub use replay::Reductions;
 mod stack;
+pub use crate::selectors::{branch, selectors};
 pub use stack::Stack;
 
 pub use super::syntax::generated::Tree;

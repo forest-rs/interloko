@@ -573,3 +573,41 @@ fn output_replay_falls_back_across_the_retention_limit() {
         assert_eq!(names[552], "endname");
     }
 }
+
+mod editor {
+    include!(concat!(env!("OUT_DIR"), "/editor.rs"));
+}
+
+mod query {
+    include!(concat!(env!("OUT_DIR"), "/query.rs"));
+}
+
+#[test]
+fn generated_tables_match_live_scopes_and_preserve_query_captures() {
+    use alloc::vec::Vec;
+    use arbeto::{Selectors, highlight};
+    let grammar = languages::editor();
+    let scopes = Selectors::highlights(&grammar, &[("", languages::SCOPES)]).unwrap();
+    let source = "// 🦀\nname = 42;";
+    let mut expected = Vec::new();
+    highlight::visit(&grammar, "file", source, 20, &scopes, |item, role| {
+        expected.push((item.span, role));
+    })
+    .unwrap();
+    let parsed = editor::parse(source, 20).unwrap();
+    let mut actual = Vec::new();
+    highlight::visit_tree(parsed.root(), &editor::SELECTORS, |item, role| {
+        actual.push((item.span, role));
+    });
+    assert_eq!(actual, expected);
+    assert_eq!(
+        actual.iter().map(|p| p.1).collect::<Vec<_>>(),
+        ["comment", "property", "operator", "number"]
+    );
+    let mut matches = query::SELECTORS.matches(parsed.root());
+    let first = matches.next().unwrap();
+    assert_eq!(first.role, "definition");
+    assert_eq!(first.capture("name").unwrap().text(), "name");
+    assert_eq!(matches.next().unwrap().role, "punctuation");
+    assert!(matches.next().is_none());
+}

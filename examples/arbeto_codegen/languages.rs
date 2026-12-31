@@ -233,3 +233,26 @@ pub fn cuts() -> Grammar<'static> {
     )
     .unwrap()
 }
+
+pub fn editor() -> Grammar<'static> {
+    Grammar::compile(
+        r"
+        rule file = declaration*
+        rule declaration = key:name `=` number `;` #assignment
+        rule name lexical token = [a-z]+
+        rule number lexical token = [0-9]+
+        rule trivia raw = space | comment
+        rule space raw = [\s]+
+        rule comment raw = `//` [^\n]*
+    ",
+    )
+    .unwrap()
+}
+
+pub const SCOPES: &str = "
+    trivia#comment @comment
+    name @variable
+    number @number
+    declaration#assignment:key @property
+    `=` @operator
+";

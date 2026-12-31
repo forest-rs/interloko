@@ -1,6 +1,7 @@
 //! Generate a Rust parser for a fixed grammar at build time.
 #![doc = include_str!("../doc/codegen.md")]
 
+pub use crate::selectors::emit as selectors;
 mod bindings;
 pub use bindings::{bindings, views};
 mod document;
@@ -29,6 +30,8 @@ use crate::{DeclarationId, Grammar, RuleShape, TriviaMode, TriviaPolicy};
 pub enum GenerateError {
     /// The embedded document grammar could not be compiled.
     Grammar(String),
+    /// Assign the selector fallback function in the target crate.
+    SelectorFallback,
     /// No rules were requested.
     EmptyRoots,
     /// Two grammar names would produce the same Rust identifier.
@@ -53,6 +56,7 @@ impl fmt::Display for GenerateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Grammar(message) => f.write_str(message),
+            Self::SelectorFallback => f.write_str("attach selector fallback after generation"),
             Self::EmptyRoots => write!(f, "expected at least one rule"),
             Self::NameConflict { first, second } => write!(
                 f,
