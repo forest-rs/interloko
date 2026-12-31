@@ -406,6 +406,7 @@ fn bindings_follow_local_calls_and_recursive_inline_captures() {
     let generated = pair::parse(source, 0).unwrap();
     for node in [interpreted.matched().unwrap(), generated.matched().unwrap()] {
         let view = captures::Bindings::cast(node).unwrap();
+        assert_eq!(view.syntax(), node);
         assert!(view.parts().map(|n| n.text()).eq(["a", "b"]));
         assert_eq!(view.head().text(), "1");
         assert!(view.more().map(|n| n.text()).eq(["2", "3", "4"]));
@@ -433,6 +434,28 @@ fn bindings_reject_a_shadowed_branch_with_identical_fields() {
 }
 
 #[test]
+fn selected_views_follow_cut_and_nested_repetition_bindings() {
+    mod blocks {
+        include!(concat!(env!("OUT_DIR"), "/blocks.rs"));
+    }
+    let grammar = languages::blocks();
+    for tree in [
+        grammar.parser().parse("file", "a b c", 10).unwrap(),
+        blocks::parse("a b c", 10).unwrap(),
+    ] {
+        let file = blocks::File::cast(tree.matched().unwrap()).unwrap();
+        assert_eq!(file.item_view().unwrap().node().text(), "a");
+        let mut items = file.items_views();
+        assert_eq!(
+            items.next().unwrap().unwrap().syntax().span(),
+            arbeto::Span::new(12, 13)
+        );
+        assert_eq!(items.next().unwrap().unwrap().node().text(), "c");
+        assert!(items.next().is_none());
+    }
+}
+
+#[test]
 fn binding_views_work_on_both_backends_without_searching_descendants() {
     use crate::{
         cons::Bindings,
@@ -450,7 +473,9 @@ fn binding_views_work_on_both_backends_without_searching_descendants() {
         let interpreted = grammar.parser().parse("list", source, 23).unwrap();
         let generated = list::parse(source, 23).unwrap();
         for node in [interpreted.matched().unwrap(), generated.matched().unwrap()] {
-            let view = match List::cast(node).unwrap() {
+            let list = List::cast(node).unwrap();
+            assert_eq!(list.syntax(), node);
+            let view = match list {
                 List::Empty(empty) => {
                     assert_eq!(source, "()");
                     assert_eq!(empty, node);
@@ -459,6 +484,7 @@ fn binding_views_work_on_both_backends_without_searching_descendants() {
                 }
                 List::Cons(view) => view,
             };
+            assert_eq!(view.syntax(), node);
             assert!(List::cast(view.first()).is_none());
             assert_eq!(view.first().text(), "a");
             assert_eq!(view.first().span().start, 24);
@@ -643,4 +669,30 @@ fn generated_editor_falls_back_one_token_at_a_time() {
             ("2", "number"),
         ]
     );
+}
+
+mod editor_views {
+    include!(concat!(env!("OUT_DIR"), "/editor_views.rs"));
+}
+
+#[test]
+fn reachable_views_keep_repeated_children_and_spans_for_both_parsers() {
+    use editor_views::{Declaration, File};
+    let grammar = languages::editor();
+    let source = "left=1;right=2;";
+    for tree in [
+        grammar.parser().parse("file", source, 20).unwrap(),
+        editor::parse(editor::Root::File, source, 20).unwrap(),
+    ] {
+        let file = File::cast(tree.matched().unwrap()).unwrap();
+        let mut items = file.items_views();
+        let decl = items.next().unwrap().unwrap();
+        assert_eq!(decl.syntax().span(), arbeto::Span::new(20, 27));
+        let Declaration::Assignment(first) = decl;
+        assert_eq!(first.syntax(), decl.syntax());
+        let Declaration::Assignment(second) = items.next().unwrap().unwrap();
+        assert_eq!(first.key().text(), "left");
+        assert_eq!(second.key().span(), arbeto::Span::new(27, 32));
+        assert!(items.next().is_none());
+    }
 }

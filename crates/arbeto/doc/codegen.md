@@ -159,40 +159,46 @@ can limit the extra work to skipped regions.
 
 ## Read a tree with typed views
 
-Use [`views()`] to generate one module for the rules your compiler lowers.
-For the list grammar in [`views()`], write the returned module to
-`lists.rs` and include it alongside the parser. Adding another labeled
-alternative now makes Rust flag incomplete matches.
+Use [`views_from`] to follow calls from entry rules or [`views()`] to
+choose the rules yourself. Both generate typed child accessors when the
+module contains the parent and the direct target of a binding. The raw
+accessor remains available even when you omit the child type.
+
+For the list grammar in [`views()`], generate from `["list"]` with
+`views_from` or select `["list", "dotted-tail"]` with `views`. Write the
+module to `lists.rs` and include it alongside the parser.
 
 ```rust,ignore
 mod lists {
     include!(concat!(env!("OUT_DIR"), "/lists.rs"));
 }
 
-use lists::{DottedTail, List};
+use lists::List;
 
 let list = List::cast(parsed.matched()?)?;
+let span = list.syntax().span();
 match list {
-    List::Empty(node) => println!("empty at {:?}", node.span()),
+    List::Empty(_) => println!("empty at {span:?}"),
     List::Cons(items) => {
         println!("first item: {}", items.first().text());
         for item in items.rest() {
             println!("next item: {}", item.text());
         }
-        if let Some(tail) = items.tail() {
-            println!("tail: {}", DottedTail::cast(tail)?.cdr().text());
+        if let Some(tail) = items.tail_view() {
+            println!("tail: {}", tail.cdr().text());
         }
     }
 }
 ```
 
-Views borrow the tree. Keep the original node for its span or unbound
-children. Add a binding such as `item:func-def` when you want a checked
-accessor for a child. A labeled branch without bindings carries the
-matched node itself.
+Call `syntax()` on any view to inspect its full source span, text or
+unbound children. For example, `items.tail_view()?.syntax()` returns
+the same node as `items.tail()?`. A labeled branch without bindings
+carries the node itself. The names `syntax` and `cast` are reserved for
+view methods.
 
 [`bindings()`] emits a single `Bindings` struct for one rule or labeled
-alternative. Both generators work on trees from a runtime grammar,
+alternative. All three generators work on trees from a runtime grammar,
 even when a rule uses an operation the parser generator cannot emit.
 For an occasional lookup, use
 [`child_by_rule`](crate::SyntaxNode::child_by_rule) or
