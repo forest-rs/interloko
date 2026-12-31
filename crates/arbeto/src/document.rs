@@ -1,6 +1,7 @@
 //! Incremental parsing of framed regions and growing inputs.
 
 mod append;
+mod batch;
 #[cfg(feature = "generated")]
 pub(crate) mod generated;
 mod pages;
@@ -474,6 +475,9 @@ impl<'a, 'g> Document<'a, 'g> {
     ) -> Result<DocumentChange, DocumentError> {
         let revision = self.next_revision(revision)?;
         validate(source, spans)?;
+        if self.regions.len() == 0 {
+            return self.load_snapshot(revision, source, spans);
+        }
         let same = |(old, span): &(&Row<'g>, &Span)| {
             old.region.root().text() == &source[span.start..span.end]
         };
@@ -719,6 +723,16 @@ impl<'a, 'g> Document<'a, 'g> {
             .ok_or(DocumentError::RevisionExhausted)
     }
 
+    fn parse_record(&mut self, text: &str, _start: usize) -> Result<Record<'g>, DocumentError> {
+        #[cfg(feature = "generated")]
+        if self.generated.is_some() {
+            return self.generate(text, _start);
+        }
+        Ok(self
+            .mode
+            .parse(&mut self.parser, self.rule, &mut self.scratch, text))
+    }
+
     fn replace_window<'s>(
         &mut self,
         revision: u64,
@@ -747,20 +761,9 @@ impl<'a, 'g> Document<'a, 'g> {
             // Stage before splitting the old tree. A late parser stop must
             // leave every earlier record and its coordinates untouched.
             let added = Pages::build(inputs.len(), &mut || {
-                let (width, _start, text) = inputs.next().unwrap();
-                #[cfg(feature = "generated")]
-                if self.generated.is_some() {
-                    return Ok::<_, DocumentError>(Row {
-                        width,
-                        region: self.generate(text, _start)?,
-                    });
-                }
-                Ok::<_, DocumentError>(Row {
-                    width,
-                    region: self
-                        .mode
-                        .parse(&mut self.parser, self.rule, &mut self.scratch, text),
-                })
+                let (width, start, text) = inputs.next().unwrap();
+                let region = self.parse_record(text, start)?;
+                Ok::<_, DocumentError>(Row { width, region })
             })?;
             self.regions.splice(replaced, added, following);
         } else if let Some(width) = following {
