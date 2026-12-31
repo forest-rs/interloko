@@ -27,7 +27,7 @@ pub struct RecoveryReport<'g> {
 }
 
 impl RecoveryReport<'_> {
-    pub(super) fn new(limit: usize) -> Self {
+    pub(crate) const fn new(limit: usize) -> Self {
         Self {
             resync_attempts: 0,
             layer_retries: 0,

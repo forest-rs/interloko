@@ -2,7 +2,7 @@
 //! so an edit can move every later record by changing one path to the root.
 //! The AVL height bound also bounds recursion independently of grammar depth.
 
-use super::{Region, Span};
+use super::{Record, Span};
 use alloc::{boxed::Box, vec::Vec};
 use core::ops::Range;
 
@@ -13,7 +13,7 @@ const PAGE: usize = 40;
 pub(super) struct Row<'g> {
     // Includes the preceding host-owned gap. Independent of the page base.
     pub width: usize,
-    pub region: Region<'g>,
+    pub region: Record<'g>,
 }
 
 enum Body<'g> {
@@ -266,7 +266,9 @@ impl<'g> Pages<'g> {
                 rows.shrink_to_fit();
                 for row in rows {
                     row.region.tree.compact();
-                    row.region.index.compact();
+                    if let Some(details) = &mut row.region.details {
+                        details.index.compact();
+                    }
                 }
             }
             Body::Branch(children) => {
@@ -277,7 +279,7 @@ impl<'g> Pages<'g> {
         }
     }
 
-    pub fn get(&self, mut index: usize) -> Option<(&Region<'g>, usize)> {
+    pub fn get(&self, mut index: usize) -> Option<(&Record<'g>, usize)> {
         if index >= self.count {
             return None;
         }
