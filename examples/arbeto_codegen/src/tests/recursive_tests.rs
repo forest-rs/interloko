@@ -738,7 +738,7 @@ fn selected_reductions_keep_growth_marks_and_all_syntax() {
 fn selected_prefix_keeps_inline_parents_and_respects_opaque_tokens() {
     let mut rest = "((42)) next";
     let mut trace = Trace::default();
-    words::reduce_prefix(&mut rest, 7, &mut trace).unwrap();
+    words::reduce_prefix(words::Root::Root, &mut rest, 7, &mut trace).unwrap();
     assert_eq!(rest, " next");
     // The selected digit is inside a token. Its lexeme is never exposed.
     let names: Vec<_> = trace.0.iter().map(|(m, _)| m.rule).collect();
@@ -746,13 +746,13 @@ fn selected_prefix_keeps_inline_parents_and_respects_opaque_tokens() {
     assert_eq!(trace.0[0].0.span, Span::new(9, 11));
     let saved = trace.0.clone();
     assert!(matches!(
-        words::reduce("stop", 20, &mut trace),
+        words::reduce(words::Root::Item, "stop", 20, &mut trace),
         Err(ReduceError::Output { .. })
     ));
     assert_eq!(trace.0, saved);
-    assert!(words::reduce("(blocked)", 0, &mut trace).is_err());
+    assert!(words::reduce(words::Root::Root, "(blocked)", 0, &mut trace).is_err());
     assert_eq!(trace.0, saved);
-    let tree = words::parse("(!)", 7).unwrap();
+    let tree = words::parse(words::Root::Root, "(!)", 7).unwrap();
     assert_eq!(tree.root(), shapes::parse("(!)", 7).unwrap().root());
 }
 

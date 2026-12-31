@@ -14,6 +14,9 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 
 ### Added
 
+- Generate one parser for several entry rules with `codegen::parser_roots`.
+  Switch between them with a typed `Root` while reusing parser storage.
+  Use `codegen::parser_roots_with_reductions` to filter callbacks.
 - Select anonymous literals in queries and highlighting files with a
   backtick-quoted spelling, such as `` `&&` @operator ``.
 - Check `ReduceError::is_mismatch` before replaying for diagnostics. Use

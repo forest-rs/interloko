@@ -213,7 +213,7 @@ mod tests {
         grammar: &Grammar<'static>,
         root: &'static str,
         text: &'s str,
-        generated: fn(&'s str, usize, &mut Trace<'s>) -> Result<usize, ReduceError<&'static str>>,
+        generated: impl Fn(&'s str, usize, &mut Trace<'s>) -> Result<usize, ReduceError<&'static str>>,
     ) {
         let mut parser = grammar.parser();
         for offset in [0, 20, usize::MAX - text.len()] {

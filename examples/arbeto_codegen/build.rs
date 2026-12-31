@@ -29,9 +29,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     fs::write(
         out.join("words.rs"),
-        codegen::parser_with_reductions(&languages::shapes(), "root", |name| {
+        codegen::parser_roots_with_reductions(&languages::shapes(), &["root", "item"], |name| {
             matches!(name, "word" | "digits" | "digit" | "item")
         })?,
+    )?;
+    fs::write(
+        out.join("roots.rs"),
+        codegen::parser_roots(&languages::shapes(), &["root", "item", "hex", "word-char"])?,
     )?;
     let captures = languages::captures();
     fs::write(out.join("pair.rs"), codegen::parser(&captures, "pair")?)?;

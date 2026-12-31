@@ -5,6 +5,53 @@ use super::{Trace, compare};
 use crate::languages;
 use arbeto::ReduceError;
 
+mod roots {
+    include!(concat!(env!("OUT_DIR"), "/roots.rs"));
+}
+
+#[test]
+fn one_parser_switches_between_recursive_inline_and_raw_entries() {
+    use roots::Root;
+    let grammar = languages::shapes();
+    let mut parser = roots::Parser::default();
+    for (root, text) in [
+        (Root::Root, " (new) "),
+        (Root::Item, " ((abc)) "),
+        (Root::Hex, "#xF"),
+        (Root::Hex, " #xF"),
+        (Root::Hex, "#xF "),
+        (Root::WordChar, "x"),
+        (Root::Item, "(bad"),
+        (Root::Root, "(#x12)"),
+    ] {
+        let expected = grammar.parser().parse(root.name(), text, 10);
+        let actual = parser.parse(root, text, 10);
+        assert_eq!(
+            actual.as_ref().ok().map(|t| t.root()),
+            expected.as_ref().ok().map(|t| t.root()),
+            "{root:?} {text}"
+        );
+        compare(&grammar, root.name(), text, |text, offset, out| {
+            roots::reduce(root, text, offset, out)
+        });
+    }
+    assert_eq!(Root::WordChar.name(), "word-char");
+    let mut rest = "(abc)!";
+    assert!(matches!(
+        parser.reduce_prefix_with_limit(Root::Item, &mut rest, 3, &mut (), 0),
+        Err(ReduceError::WorkLimit { offset: 3 })
+    ));
+    assert_eq!(rest, "(abc)!");
+    parser
+        .reduce_prefix(Root::Item, &mut rest, 3, &mut ())
+        .unwrap();
+    assert_eq!(rest, "!");
+    let span = parser
+        .parse_scoped(Root::Hex, "#xF", 21, |t| t.matched().unwrap().span())
+        .unwrap();
+    assert_eq!(span, arbeto::Span::new(21, 24));
+}
+
 mod lexical {
     include!(concat!(env!("OUT_DIR"), "/lexical.rs"));
 }

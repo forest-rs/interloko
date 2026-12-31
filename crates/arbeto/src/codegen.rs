@@ -7,6 +7,7 @@ mod document;
 pub use document::document;
 mod driver;
 mod link;
+mod roots;
 
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -28,6 +29,15 @@ use crate::{DeclarationId, Grammar, RuleShape, TriviaMode, TriviaPolicy};
 pub enum GenerateError {
     /// The embedded document grammar could not be compiled.
     Grammar(String),
+    /// No entry rules were requested.
+    EmptyRoots,
+    /// Two grammar names would produce the same Rust identifier.
+    NameConflict {
+        /// First name in the input.
+        first: String,
+        /// Conflicting name.
+        second: String,
+    },
     /// No entry rule has this name.
     UnknownRoot(String),
     /// A reachable rule needs an operation the generator cannot emit.
@@ -43,6 +53,11 @@ impl fmt::Display for GenerateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Grammar(message) => f.write_str(message),
+            Self::EmptyRoots => write!(f, "expected at least one entry rule"),
+            Self::NameConflict { first, second } => write!(
+                f,
+                "{first:?} and {second:?} produce the same Rust identifier"
+            ),
             Self::UnknownRoot(root) => write!(f, "unknown root rule {root:?}"),
             Self::Unsupported { rule, construct } => {
                 write!(f, "cannot generate rule {rule:?} with {construct}")
@@ -55,7 +70,8 @@ impl core::error::Error for GenerateError {}
 /// Emit a Rust module with `parse` and `reduce` functions using the effective
 /// declarations reachable from `root`. Names and labels have static lifetimes.
 /// Generated code needs `arbeto` under its usual crate name.
-/// Use [`parser_with_reductions`] to generate callbacks for a subset of rules.
+/// Use [`parser_roots`] to share code across several entry rules or
+/// [`parser_with_reductions`] to generate callbacks for a subset of rules.
 ///
 /// Supports consuming recursion, literals, classes, sequences, ordered
 /// choices, cuts, labels, bindings, lookahead, optional operands and repetitions.
@@ -144,17 +160,57 @@ pub fn parser_with_reductions(
     root: &str,
     keep: impl Fn(&str) -> bool,
 ) -> Result<String, GenerateError> {
-    let target = grammar
-        .resolve_rule(root)
-        .ok_or_else(|| GenerateError::UnknownRoot(root.to_string()))?;
-    let skip = if skips(grammar, &target) {
-        "skip"
-    } else {
-        "|_| Ok(())"
-    };
-    let root = target.id;
-    let id = root.0;
-    let mut rules = link::link(grammar, target)?;
+    generate(grammar, &[root], false, keep)
+}
+
+/// Emit one parser with several entry rules and a shared rule graph.
+///
+/// Pass the generated `Root` as the first argument of every parse and
+/// reduction call, for example `parser.parse(Root::StmtList, text, 0)`.
+/// [`parser`] describes the supported grammar features and methods.
+/// `Root::name()` returns the grammar spelling for runtime diagnostics.
+///
+/// # Errors
+///
+/// Supply at least one rule. Names must form distinct Rust variants after
+/// capitalizing the first letter of each hyphen or underscore separated
+/// part. Only ASCII letters and digits are supported within parts.
+/// Every requested entry must satisfy the same checks as [`parser`].
+pub fn parser_roots(grammar: &Grammar<'_>, roots: &[&str]) -> Result<String, GenerateError> {
+    parser_roots_with_reductions(grammar, roots, |_| true)
+}
+
+/// Generate a [multi-root parser](parser_roots) with one reduction filter
+/// shared by all entries. As in [`parser_with_reductions`], the predicate
+/// runs at build time and never affects the syntax tree.
+///
+/// # Errors
+///
+/// Returns the same grammar and entry errors as [`parser_roots`].
+pub fn parser_roots_with_reductions(
+    grammar: &Grammar<'_>,
+    roots: &[&str],
+    keep: impl Fn(&str) -> bool,
+) -> Result<String, GenerateError> {
+    generate(grammar, roots, true, keep)
+}
+
+fn generate(
+    grammar: &Grammar<'_>,
+    names: &[&str],
+    multiple: bool,
+    keep: impl Fn(&str) -> bool,
+) -> Result<String, GenerateError> {
+    let mut targets = Vec::new();
+    for &name in names {
+        targets.push(
+            grammar
+                .resolve_rule(name)
+                .ok_or_else(|| GenerateError::UnknownRoot(name.into()))?,
+        );
+    }
+    let entries: Vec<_> = targets.iter().map(|t| Key::Plain(t.id)).collect();
+    let mut rules = link::link(grammar, targets)?;
     for rule in rules.values_mut() {
         rule.reduce = keep(rule.target.rule.name);
     }
@@ -180,17 +236,25 @@ pub fn parser_with_reductions(
     } else {
         ("", "None")
     };
-    let (fields, stack) = if rules[&Key::Plain(root)].entry.is_some() {
+    let resumable = rules.values().any(|r| r.entry.is_some());
+    let fields = match (resumable, shared) {
+        (false, _) => "",
+        (true, true) => "stack: ::arbeto::__generated::Stack<true>,",
+        (true, false) => "stack: ::arbeto::__generated::Stack,",
+    };
+    let (root_arg, pass_root, skip, call) = if multiple {
+        roots::emit(&mut output, &rules, &entries, resumable, shared)?;
+        let stack = if resumable { ", &mut self.stack" } else { "" };
         (
-            if shared {
-                "stack: ::arbeto::__generated::Stack<true>,"
-            } else {
-                "stack: ::arbeto::__generated::Stack,"
-            },
-            ", &mut self.stack",
+            "root: Root, ",
+            "root, ",
+            "|s| root.skip(s)",
+            alloc::format!("root.start(s{stack})"),
         )
     } else {
-        ("", "")
+        let rule = &rules[&entries[0]];
+        let skip = if rule.skip { "skip" } else { "|_| Ok(())" };
+        ("", "", skip, roots::call(rule, "&mut self.stack", shared))
     };
     writeln!(
         output,
@@ -229,33 +293,33 @@ pub struct Parser {{ tree: ::arbeto::__generated::Tree, {fields} {storage} {triv
     writeln!(output, r#"
 #[allow(dead_code, reason = "consumers choose which parser entry points to use")]
 impl Parser {{
-    fn match_tree(&mut self, mut source: &str, offset: usize, limits: ::arbeto::ParseLimits)
+    fn match_tree(&mut self, {root_arg}mut source: &str, offset: usize, limits: ::arbeto::ParseLimits)
         -> Result<(), ReduceError<::core::convert::Infallible>>
     {{
         const NAMES: &[&str] = &{names:?};
         static KINDS: [::arbeto::SyntaxKind<'static>; {size}] =
             ::arbeto::__generated::Tree::kinds(NAMES, {decl});
         self.tree.start(NAMES, &KINDS);
-        State::run::<false>(&mut source, offset, &mut self.tree, (None, {trivia}), limits, {skip}, |s| rule_{id}(s, true{stack}))?;
+        State::run::<false>(&mut source, offset, &mut self.tree, (None, {trivia}), limits, {skip}, |s| {call})?;
         Ok(())
     }}
 
     /// Inspect a complete tree and reuse its storage after the callback.
     /// The result can borrow source text, but cannot keep syntax nodes.
     /// On failure the callback does not run.
-    pub fn parse_scoped<'s, T>(&mut self, source: &'s str, offset: usize,
+    pub fn parse_scoped<'s, T>(&mut self, {root_arg}source: &'s str, offset: usize,
         inspect: impl FnOnce(&::arbeto::Parse<'static, 's>) -> T)
         -> Result<T, ReduceError<::core::convert::Infallible>>
     {{
-        self.parse_scoped_with_limits(source, offset, ::arbeto::ParseLimits::default(), inspect)
+        self.parse_scoped_with_limits({pass_root}source, offset, ::arbeto::ParseLimits::default(), inspect)
     }}
 
     /// Inspect a successful parse under the supplied work and nesting limits.
-    pub fn parse_scoped_with_limits<'s, T>(&mut self, source: &'s str, offset: usize,
+    pub fn parse_scoped_with_limits<'s, T>(&mut self, {root_arg}source: &'s str, offset: usize,
         limits: ::arbeto::ParseLimits, inspect: impl FnOnce(&::arbeto::Parse<'static, 's>) -> T)
         -> Result<T, ReduceError<::core::convert::Infallible>>
     {{
-        self.match_tree(source, offset, limits)?;
+        self.match_tree({pass_root}source, offset, limits)?;
         Ok(self.tree.scoped(source, offset, inspect))
     }}
 }}"#).unwrap();
@@ -265,21 +329,21 @@ impl Parser {{
             r#"
 /// Parse a complete source region into a lossless tree with {kind}.
 #[allow(dead_code, reason = "consumers choose which parser entry points to use")]
-pub fn parse{suffix}(source: &str, offset: usize{arg})
+pub fn parse{suffix}({root_arg}source: &str, offset: usize{arg})
     -> Result<::arbeto::Parse<'static, '_>, ReduceError<::core::convert::Infallible>>
 {{
     let mut parser = Parser::default();
-    parser.match_tree(source, offset, {budget})?;
+    parser.match_tree({pass_root}source, offset, {budget})?;
     Ok(parser.tree.into_parse(source, offset))
 }}
 
 #[allow(dead_code, reason = "consumers choose which parser entry points to use")]
 impl Parser {{
     /// Parse a complete source region with {kind}, reusing the parser's stack.
-    pub fn parse{suffix}<'s>(&mut self, source: &'s str, offset: usize{arg})
+    pub fn parse{suffix}<'s>(&mut self, {root_arg}source: &'s str, offset: usize{arg})
         -> Result<::arbeto::Parse<'static, 's>, ReduceError<::core::convert::Infallible>>
     {{
-        self.match_tree(source, offset, {budget})?;
+        self.match_tree({pass_root}source, offset, {budget})?;
         Ok(self.tree.finish(source, offset))
     }}
 }}"#
@@ -303,20 +367,20 @@ impl Parser {{
             writeln!(output, r#"
 /// {description} with {kind}.
 #[allow(dead_code, reason = "consumers choose which parser entry points to use")]
-pub fn {name}<'s, R: Reducer<'static, 's>>({args})
+pub fn {name}<'s, R: Reducer<'static, 's>>({root_arg}{args})
     -> Result<usize, ReduceError<R::Error>>
 {{
-    Parser::default().{name}(source, offset, out{pass})
+    Parser::default().{name}({pass_root}source, offset, out{pass})
 }}
 
 #[allow(dead_code, reason = "consumers choose which parser entry points to use")]
 impl Parser {{
     /// {description} with {kind}.
-    pub fn {name}<'s, R: Reducer<'static, 's>>(&mut self, {binding}{args})
+    pub fn {name}<'s, R: Reducer<'static, 's>>(&mut self, {root_arg}{binding}{args})
         -> Result<usize, ReduceError<R::Error>>
     {{
         let replay = {replay};
-        State::run::<{prefix}>({cursor}, offset, out, (replay, {trivia}), {budget}, {skip}, |s| rule_{id}(s, true{stack}))
+        State::run::<{prefix}>({cursor}, offset, out, (replay, {trivia}), {budget}, {skip}, |s| {call})
     }}
 }}"#).unwrap();
         }
@@ -324,8 +388,8 @@ impl Parser {{
     for rule in rules.values().filter(|rule| rule.entry.is_none()) {
         rule.direct(&mut output, &rules, false);
     }
-    if let Some(entry) = rules[&Key::Plain(root)].entry {
-        driver::emit(&mut output, &rules, root, entry, false, shared);
+    if resumable {
+        driver::emit(&mut output, &rules, None, shared);
     }
     Ok(output)
 }
@@ -358,7 +422,7 @@ fn skip<'s, R: Output<'s>>(s: &mut State<'_, 's, R>) -> Step<R::Error> {{"
             .ok_or_else(|| unsupported(name, "unresolved trivia"))?;
         let root_id = root.id;
         let id = root_id.0;
-        let mut pieces = link::link(grammar, root)?;
+        let mut pieces = link::link(grammar, [root])?;
         if pieces[&Key::Plain(root_id)].growth.is_some() {
             return Err(unsupported(name, "left-recursive trivia root"));
         }
@@ -374,8 +438,9 @@ fn skip<'s, R: Output<'s>>(s: &mut State<'_, 's, R>) -> Step<R::Error> {{"
         let first = grammar.trivia_first().0;
         if let Some(entry) = pieces[&Key::Plain(root_id)].entry {
             recursive = true;
-            driver::emit(output, &pieces, root_id, entry, true, false);
-            writeln!(output, "    s.skip_recursive({first}, rule_{id})").unwrap();
+            driver::emit(output, &pieces, Some(root_id), false);
+            let branch = pieces[&Key::Plain(root_id)].opening == RuleShape::Node;
+            writeln!(output, "    s.skip_recursive({first}, |s, emit, stack| s.drive::<{branch}, false>(stack, {entry}, emit, resume))").unwrap();
         } else {
             writeln!(output, "    s.skip_rule({first}, |s| rule_{id}(s, false))").unwrap();
         }
@@ -797,7 +862,7 @@ mod tests {
         .unwrap();
         let root = grammar.resolve_rule("choice").unwrap();
         let id = root.id;
-        let rules = link::link(&grammar, root).unwrap();
+        let rules = link::link(&grammar, [root]).unwrap();
         let mut sites = rules[&Key::Plain(id)].calls.values();
         let word = sites.next().unwrap().first;
         let digit = sites.next().unwrap().first;
@@ -818,7 +883,7 @@ mod tests {
         ",
         )
         .unwrap();
-        let rules = link::link(&grammar, grammar.resolve_rule("root").unwrap()).unwrap();
+        let rules = link::link(&grammar, [grammar.resolve_rule("root").unwrap()]).unwrap();
         for (name, resumable) in [("root", true), ("nested", true), ("word", false)] {
             let id = grammar.resolve_rule(name).unwrap().id;
             assert_eq!(rules[&Key::Plain(id)].entry.is_some(), resumable);
