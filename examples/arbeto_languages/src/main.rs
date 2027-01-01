@@ -211,7 +211,7 @@ fn diagnostic(source: &str, error: &arbeto::ParseError<'_>, label: Option<&str>)
 fn recovery_diagnostic(source: &str, error: &arbeto::ParseError<'_>) -> String {
     let label = error
         .expected
-        .contains(&arbeto::ExpectedFragment::Rule("primary"))
+        .contains(&arbeto::ExpectedFragment::Label("expression"))
         .then_some("an expression");
     let prefix = source[..error.span.start]
         .rsplit('\n')

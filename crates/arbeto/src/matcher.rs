@@ -250,6 +250,8 @@ struct ParseFailure<'g> {
     path: Option<NonZeroU32>,
     span: Span,
     expected: Vec<ExpectedFragment<'g>>,
+    // Primary alternatives precede the structural details covered by labels.
+    primary: usize,
     /// Set when a [`RuleExpression::Cut`] earlier in the failing sequence has
     /// committed. [`RuleExpression::Choice`] returns the failure as the
     /// choice's failure (no fallthrough) and clears the flag so an outer
@@ -638,6 +640,7 @@ impl<'a, 'p, 'g, 's, O: Output<'g, 's>> ParseContext<'a, 'p, 'g, 's, O> {
             path: None,
             span,
             expected: vec![expected],
+            primary: 1,
             committed: false,
         }
     }
@@ -1142,7 +1145,14 @@ fn interpret_rule_error_with<'g>(
     // On a tie put the required operand ahead of incidental probes,
     // such as another digit before a missing delimiter.
     let mut selected = Some(failure);
-    if let Some(probe) = context.farthest.take().flatten() {
+    if let Some(mut probe) = context.farthest.take().flatten() {
+        // Replaying incidental probes must not unhide a labeled rule's details.
+        if let Some(required) = &selected
+            && required.position() == probe.position()
+            && required.primary < required.expected.len()
+        {
+            probe.primary = 0;
+        }
         merge_failure(&mut selected, probe);
     }
     selected.expect("failed rule").into_error(source_offset)
@@ -1531,6 +1541,18 @@ impl<'p, 'g> RuleFrame<'p, 'g> {
         mut result: RuleResult<'g>,
         reused: Option<usize>,
     ) -> RuleResult<'g> {
+        // An expectation names the whole construct. Once it has consumed
+        // input, keep the more precise failure inside the construct.
+        if let Err(error) = &mut result
+            && context.collect_expected
+            && error.position() == self.start
+            && let Some(key) = self.target.rule.annotation_value("expect")
+        {
+            let label = ExpectedFragment::Label(key);
+            error.expected.retain(|item| *item != label);
+            error.expected.insert(0, label);
+            error.primary = 1;
+        }
         if let Err(error) = &mut result
             && let Some(trace) = &mut context.explanation
         {
@@ -2528,6 +2550,7 @@ impl<'g> ParseFailure<'g> {
             path: None,
             span: Span::new(position, position),
             expected: Vec::new(),
+            primary: 0,
             committed: false,
         }
     }
@@ -2539,6 +2562,7 @@ impl<'g> ParseFailure<'g> {
                 source_offset + self.span.end,
             ),
             expected: self.expected,
+            primary: self.primary,
         }
     }
 }
@@ -2550,8 +2574,20 @@ fn merge_failure<'g>(failure: &mut Option<ParseFailure<'g>>, next: ParseFailure<
             if next.span.end > current.span.end {
                 current.span.end = next.span.end;
             }
-            for expected in next.expected {
-                if !current.expected.contains(&expected) {
+            for (i, expected) in next.expected.into_iter().enumerate() {
+                if i < next.primary {
+                    if current.expected[..current.primary].contains(&expected) {
+                        continue;
+                    }
+                    if let Some(index) = current.expected[current.primary..]
+                        .iter()
+                        .position(|e| *e == expected)
+                    {
+                        current.expected.remove(current.primary + index);
+                    }
+                    current.expected.insert(current.primary, expected);
+                    current.primary += 1;
+                } else if !current.expected.contains(&expected) {
                     current.expected.push(expected);
                 }
             }

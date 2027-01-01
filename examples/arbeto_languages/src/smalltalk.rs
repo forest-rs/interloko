@@ -25,7 +25,10 @@ fn method_error(
     } else {
         error
     };
-    let label = if error.expected.contains(&ExpectedFragment::Rule("primary")) {
+    let label = if error
+        .expected
+        .contains(&ExpectedFragment::Label("expression"))
+    {
         Some("an expression")
     } else if error.expected == [ExpectedFragment::NegativeLookahead] {
         Some("end of method")

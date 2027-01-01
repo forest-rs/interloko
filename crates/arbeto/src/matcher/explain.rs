@@ -131,8 +131,12 @@ pub(super) struct Trace<'g> {
 
 impl<'g> Trace<'g> {
     fn matches(&self, failure: &ParseFailure<'g>) -> bool {
+        // An enclosing label is only known when the rule returns. Track
+        // candidates at that byte until the winning failure propagates.
+        let first = self.report.error.expected.first();
         self.report.error.span.start == self.offset + failure.span.start
-            && self.report.error.expected.first() == failure.expected.first()
+            && (matches!(first, Some(crate::ExpectedFragment::Label(_)))
+                || first == failure.expected.first())
     }
 
     fn frame(&self, id: NonZeroU32) -> (RuleContext<'g>, Option<NonZeroU32>) {
@@ -220,7 +224,10 @@ impl<'g, 's, O: Output<'g, 's>> ParseContext<'_, '_, 'g, 's, O> {
         let Some(trace) = &mut self.explanation else {
             return;
         };
-        if !trace.capture_probe || !trace.matches(failure) {
+        if !trace.capture_probe
+            || !trace.matches(failure)
+            || trace.report.error.expected.first() != failure.expected.first()
+        {
             return;
         }
         trace.capture_probe = false;

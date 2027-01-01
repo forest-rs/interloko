@@ -135,6 +135,32 @@ fallbacks using the winning declaration. To combine both strategies,
 [`Parser::parse_repetition_with`](crate::Parser::parse_repetition_with) retries skipped runs with an editing
 layer and preserves the original diagnostic on partial repairs.
 
+## Give expectations a public name
+
+Use `@expect` on a rule to add a label when it fails at its first byte.
+The label stands for that rule alone. With ``expr | `return` expr``, labeling
+`expr` as `expression` still leaves `return` in the message. Once the rule
+makes progress, the diagnostic points to what was missing inside it.
+
+For localization, translate the labels in [`ParseError::primary`](crate::ParseError::primary).
+This slice is what the default display uses. The full `expected` list also
+includes the structural details behind each label.
+
+```rust
+use arbeto::{ExpectedFragment, Grammar};
+
+let grammar = Grammar::compile("
+    rule declaration = name `=` number
+    rule name lexical token @expect=identifier = [a-z]+
+    rule number lexical token @expect=integer = [0-9]+
+")?;
+let error = grammar.diagnose("declaration", "x=?", 0, 20);
+assert!(error.expected.contains(&ExpectedFragment::Label("integer")));
+assert!(!error.expected.contains(&ExpectedFragment::Label("identifier")));
+assert!(error.to_string().ends_with("expected integer"));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 ## Limiting recovery work
 
 By default the parser searches the whole region. An editor can limit how

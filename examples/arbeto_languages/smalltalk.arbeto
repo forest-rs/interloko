@@ -28,7 +28,7 @@ rule unary-expression = primary unary-send*
 rule unary-send = selector:identifier => send(selector: selector)
 rule binary-send = selector:operator unary-expression => send(selector: selector, arguments: unary-expression*)
 rule keyword-send = (part:keyword binary-expression)+ => send(selector: part*, arguments: binary-expression*)
-rule primary = variable | literal | block | dynamic-array | `(` expression `)`
+rule primary @expect=expression = variable | literal | block | dynamic-array | `(` expression `)`
 rule block = `[` ((`:` variable)+ `|`)? temporaries? statements? `]`
 rule dynamic-array = `{` (expression (`.` expression)* `.`?)? `}`
 rule literal = number | string | symbol | character | literal-array | byte-array
