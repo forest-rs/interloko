@@ -8,7 +8,7 @@ use alloc::{
 };
 
 use crate::{
-    AlternativeId, Grammar, RuleExpression, RuleShape, SyntaxElement, SyntaxKind, SyntaxNode,
+    AlternativeId, Grammar, RuleExpression, RuleShape, Span, SyntaxElement, SyntaxKind, SyntaxNode,
     TriviaPolicy,
 };
 
@@ -424,7 +424,25 @@ impl<'r> Selectors<'r> {
         &'q self,
         root: SyntaxNode<'a, 'g, 's>,
     ) -> impl Iterator<Item = SelectorMatch<'q, 'r, 'a, 'g, 's>> {
-        root.walk().filter_map(move |node| {
+        self.select(root.walk())
+    }
+
+    /// Find nonempty matches overlapping an absolute byte window. Each
+    /// match retains the whole node and all captures, even outside the
+    /// window. See [`SyntaxNode::walk_in`] for traversal and boundary rules.
+    pub fn matches_in<'q, 'a, 'g, 's>(
+        &'q self,
+        root: SyntaxNode<'a, 'g, 's>,
+        window: Span,
+    ) -> impl Iterator<Item = SelectorMatch<'q, 'r, 'a, 'g, 's>> {
+        self.select(root.walk_in(window))
+    }
+
+    fn select<'q, 'a, 'g: 'a, 's>(
+        &'q self,
+        nodes: impl Iterator<Item = SyntaxNode<'a, 'g, 's>>,
+    ) -> impl Iterator<Item = SelectorMatch<'q, 'r, 'a, 'g, 's>> {
+        nodes.filter_map(move |node| {
             let (role, bindings) = match node.element().kind {
                 SyntaxKind::Literal { value } => (lookup(&self.literals, value)?, &[][..]),
                 _ => {
