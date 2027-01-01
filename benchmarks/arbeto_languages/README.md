@@ -80,3 +80,12 @@ editor range, locating and replacing the record, maintaining the line
 index, and querying the diagnostic after each change. The host keeps text
 per record. Opening the file and establishing the CRLF framing happen
 before measurement. The separate snapshot row builds one index from scratch.
+
+The line index rows isolate coordinate maintenance from parsing and host
+text storage. They measure building an index, looking up UTF-16 positions
+across the file, replacing a single byte, and pasting 100 lines followed by
+undo near the front, middle and end. The paste forces blocks to split and
+merge. A separate 2,000-line paste in the middle crosses page boundaries.
+Compare the same batch across file sizes to spot work proportional
+to the untouched text. As with the document benchmarks, edits are warmed
+and the build timer stops before teardown.

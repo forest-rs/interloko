@@ -18,6 +18,7 @@ fn main() {
     smalltalk_edits();
     turtle_regions();
     turtle_positions();
+    line_index_edits();
     turtle_formatting();
 }
 
@@ -353,6 +354,53 @@ fn turtle_formatting() {
             doc.region(count - 1).unwrap().root().span(),
             *spans.last().unwrap()
         );
+    }
+}
+
+fn line_index_edits() {
+    use arbeto::{LineIndex, Position, PositionEncoding::Utf16};
+
+    const ROW: &str = "abcdefghij\n";
+    let paste = "abc\n".repeat(100);
+    let large = "abc\n".repeat(2000);
+    for count in [10_000, 100_000, 1_000_000] {
+        println!("Line index, {count} short lines");
+        let source = ROW.repeat(count);
+        measure_batch("build", || LineIndex::new(black_box(&source)));
+        let mut index = LineIndex::new(&source);
+        measure_batch("UTF-16 positions x4096", || {
+            for i in 0..4096 {
+                let at = (i * 7919 % count) * ROW.len() + 3;
+                black_box(index.position(black_box(at), Utf16).unwrap());
+            }
+        });
+        measure_batch("type at front x1000", || {
+            for _ in 0..1000 {
+                index.replace(black_box(Span::new(2, 3)), "x").unwrap();
+            }
+        });
+        for (label, line, text) in [
+            ("front", 0, &paste),
+            ("middle", count / 2, &paste),
+            ("end", count - 1, &paste),
+            ("middle multi-page", count / 2, &large),
+        ] {
+            let at = line * ROW.len() + 1;
+            measure_batch(&format!("{label} paste + undo x100"), || {
+                for _ in 0..100 {
+                    index.replace(Span::new(at, at), black_box(text)).unwrap();
+                    index.replace(Span::new(at, at + text.len()), "").unwrap();
+                }
+            });
+            assert_eq!(index.line_count(), count + 1);
+            assert_eq!(
+                index.position(source.len(), Utf16),
+                Some(Position {
+                    line: count,
+                    column: 0
+                })
+            );
+        }
     }
 }
 
