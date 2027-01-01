@@ -3,7 +3,8 @@
 //! The AVL height bound also bounds recursion independently of grammar depth.
 
 use super::{Record, RegionView, Span};
-use alloc::{boxed::Box, vec::Vec};
+use crate::pages::{Body, Measured, Tree};
+use alloc::vec::Vec;
 use core::ops::Range;
 
 // A page built from a snapshot can grow locally before it must split.
@@ -22,67 +23,40 @@ pub(super) enum Query {
     Window(Span),
 }
 
-enum Body<'g> {
-    Leaf(Vec<Row<'g>>),
-    Branch(Box<[Pages<'g>; 2]>),
-}
+pub(super) type Pages<'g> = Tree<Row<'g>>;
 
-pub(super) struct Pages<'g> {
-    body: Body<'g>,
-    count: usize,
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Totals {
     width: usize,
     errors: usize,
-    height: usize,
 }
 
-impl Default for Pages<'_> {
-    fn default() -> Self {
-        Self::leaf(Vec::new())
+impl Measured for Row<'_> {
+    type Sum = Totals;
+    const CAPACITY: usize = PAGE;
+
+    fn measure(rows: &[Self]) -> Totals {
+        rows.iter().fold(Totals::default(), |sum, row| Totals {
+            width: sum.width + row.width,
+            errors: sum.errors + usize::from(row.region.has_errors()),
+        })
+    }
+
+    fn combine(left: Totals, right: Totals) -> Totals {
+        Totals {
+            width: left.width + right.width,
+            errors: left.errors + right.errors,
+        }
     }
 }
 
 impl<'g> Pages<'g> {
-    pub fn len(&self) -> usize {
-        self.count
-    }
-
-    pub fn error_count(&self) -> usize {
-        self.errors
-    }
-
-    fn totals(rows: &[Row<'g>]) -> (usize, usize) {
-        rows.iter().fold((0, 0), |(width, errors), row| {
-            (
-                width + row.width,
-                errors + usize::from(row.region.has_errors()),
-            )
-        })
-    }
-
-    fn leaf(rows: Vec<Row<'g>>) -> Self {
-        let (width, errors) = Self::totals(&rows);
-        Self {
-            count: rows.len(),
-            width,
-            errors,
-            height: 0,
-            body: Body::Leaf(rows),
-        }
-    }
-
-    fn pair(left: Self, right: Self) -> Self {
-        debug_assert!(left.height.abs_diff(right.height) <= 1);
-        Self {
-            count: left.count + right.count,
-            width: left.width + right.width,
-            errors: left.errors + right.errors,
-            height: 1 + left.height.max(right.height),
-            body: Body::Branch(Box::new([left, right])),
-        }
+    pub(super) fn error_count(&self) -> usize {
+        self.sum.errors
     }
 
     // Fill pages directly, without a second, document-sized staging vector.
-    pub fn build<E>(
+    pub(super) fn build<E>(
         count: usize,
         next: &mut impl FnMut() -> Result<Row<'g>, E>,
     ) -> Result<Self, E> {
@@ -100,129 +74,31 @@ impl<'g> Pages<'g> {
         ))
     }
 
-    fn children(self) -> [Self; 2] {
-        let Body::Branch(children) = self.body else {
-            unreachable!("positive height")
-        };
-        *children
-    }
-
-    // Join down the taller spine. On return one child may have grown
-    // by one level. Rotate once, or twice for an inward-leaning child.
-    pub(super) fn join(left: Self, right: Self) -> Self {
-        if left.count == 0 {
-            return right;
-        }
-        if right.count == 0 {
-            return left;
-        }
-        if left.height > right.height + 1 {
-            let [a, b] = left.children();
-            let tail = Self::join(b, right);
-            if tail.height > a.height + 1 {
-                let [b, c] = tail.children();
-                if b.height > c.height {
-                    let [x, y] = b.children();
-                    return Self::pair(Self::pair(a, x), Self::pair(y, c));
-                }
-                return Self::pair(Self::pair(a, b), c);
-            }
-            return Self::pair(a, tail);
-        }
-        if right.height > left.height + 1 {
-            let [b, c] = right.children();
-            let head = Self::join(left, b);
-            if head.height > c.height + 1 {
-                let [a, b] = head.children();
-                if b.height > a.height {
-                    let [x, y] = b.children();
-                    return Self::pair(Self::pair(a, x), Self::pair(y, c));
-                }
-                return Self::pair(a, Self::pair(b, c));
-            }
-            return Self::pair(head, c);
-        }
-        if left.height == 0 && right.height == 0 && left.count + right.count <= PAGE {
-            let (Body::Leaf(mut a), Body::Leaf(b)) = (left.body, right.body) else {
-                unreachable!()
-            };
-            a.extend(b);
-            return Self::leaf(a);
-        }
-        Self::pair(left, right)
-    }
-
-    fn split(self, at: usize) -> (Self, Self) {
-        if at == 0 {
-            return (Self::default(), self);
-        }
-        if at == self.count {
-            return (self, Self::default());
-        }
-        match self.body {
-            Body::Leaf(mut rows) => {
-                let right = rows.split_off(at);
-                (Self::leaf(rows), Self::leaf(right))
-            }
-            Body::Branch(children) => {
-                let [left, right] = *children;
-                if at < left.count {
-                    let (a, b) = left.split(at);
-                    (a, Self::join(b, right))
-                } else {
-                    let (a, b) = right.split(at - left.count);
-                    (Self::join(left, a), b)
-                }
-            }
-        }
-    }
-
-    // Avoid allocating a new spine when the entire seam fits one page.
-    // A deletion that empties a leaf must go through split/join instead.
-    fn local(
+    pub(super) fn splice(
         &mut self,
         range: Range<usize>,
-        added: &mut Vec<Row<'g>>,
+        mut added: Self,
         following: Option<usize>,
-    ) -> bool {
-        match &mut self.body {
-            Body::Leaf(rows) => {
-                let count = rows.len() - range.len() + added.len();
+    ) {
+        // Keep a small edit local if the entire seam fits on one page.
+        if self.count != 0
+            && let Body::Leaf(incoming) = &mut added.body
+            && self.edit_leaf(range.clone(), |rows, range, sum| {
+                let count = rows.len() - range.len() + incoming.len();
                 if count == 0 || count > PAGE {
                     return false;
                 }
                 if let Some(width) = following {
-                    rows[range.end].width = width;
+                    let Some(next) = rows.get_mut(range.end) else {
+                        return false;
+                    };
+                    next.width = width;
                 }
-                rows.splice(range, added.drain(..));
-                self.count = count;
-                (self.width, self.errors) = Self::totals(rows);
-            }
-            Body::Branch(children) => {
-                let [left, right] = children.as_mut();
-                let mid = left.count;
-                let fits = if range.start >= mid {
-                    right.local(range.start - mid..range.end - mid, added, following)
-                } else if range.end < mid || (range.end == mid && following.is_none()) {
-                    left.local(range, added, following)
-                } else {
-                    false
-                };
-                if !fits {
-                    return false;
-                }
-                self.count = left.count + right.count;
-                self.width = left.width + right.width;
-                self.errors = left.errors + right.errors;
-            }
-        }
-        true
-    }
-
-    pub fn splice(&mut self, range: Range<usize>, mut added: Self, following: Option<usize>) {
-        if self.count != 0
-            && let Body::Leaf(rows) = &mut added.body
-            && self.local(range.clone(), rows, following)
+                Self::reserve_leaf(rows, count);
+                rows.splice(range, incoming.drain(..));
+                *sum = Row::measure(rows);
+                true
+            })
         {
             return;
         }
@@ -236,16 +112,16 @@ impl<'g> Pages<'g> {
 
     // The typing path changes one row without splitting a page or
     // summing unrelated widths. Only its ancestors need the delta.
-    pub fn edit_one<R>(&mut self, index: usize, f: impl FnOnce(&mut Row<'g>) -> R) -> R {
+    pub(super) fn edit_one<R>(&mut self, index: usize, f: impl FnOnce(&mut Row<'g>) -> R) -> R {
         match &mut self.body {
             Body::Leaf(rows) => {
                 let row = &mut rows[index];
                 let old = row.width;
                 let had_errors = row.region.has_errors();
                 let result = f(row);
-                self.width = self.width - old + row.width;
-                self.errors =
-                    self.errors - usize::from(had_errors) + usize::from(row.region.has_errors());
+                self.sum.width = self.sum.width - old + row.width;
+                self.sum.errors = self.sum.errors - usize::from(had_errors)
+                    + usize::from(row.region.has_errors());
                 result
             }
             Body::Branch(children) => {
@@ -255,15 +131,14 @@ impl<'g> Pages<'g> {
                 } else {
                     right.edit_one(index - left.count, f)
                 };
-                self.width = left.width + right.width;
-                self.errors = left.errors + right.errors;
+                self.sum = Row::combine(left.sum, right.sum);
                 result
             }
         }
     }
 
     // Visit only pages intersecting the range. Recompute sums on the way out.
-    pub fn edit(&mut self, range: Range<usize>, f: &mut impl FnMut(&mut Row<'g>)) {
+    pub(super) fn edit(&mut self, range: Range<usize>, f: &mut impl FnMut(&mut Row<'g>)) {
         if range.is_empty() {
             return;
         }
@@ -272,7 +147,7 @@ impl<'g> Pages<'g> {
                 for row in &mut rows[range] {
                     f(row);
                 }
-                (self.width, self.errors) = Self::totals(rows);
+                self.sum = Row::measure(rows);
             }
             Body::Branch(children) => {
                 let [left, right] = children.as_mut();
@@ -283,13 +158,12 @@ impl<'g> Pages<'g> {
                 if range.end > mid {
                     right.edit(range.start.saturating_sub(mid)..range.end - mid, f);
                 }
-                self.width = left.width + right.width;
-                self.errors = left.errors + right.errors;
+                self.sum = Row::combine(left.sum, right.sum);
             }
         }
     }
 
-    pub fn compact(&mut self) {
+    pub(super) fn compact(&mut self) {
         match &mut self.body {
             Body::Leaf(rows) => {
                 rows.shrink_to_fit();
@@ -308,7 +182,7 @@ impl<'g> Pages<'g> {
         }
     }
 
-    pub fn get(&self, mut index: usize) -> Option<(&Record<'g>, usize)> {
+    pub(super) fn get(&self, mut index: usize) -> Option<(&Record<'g>, usize)> {
         if index >= self.count {
             return None;
         }
@@ -325,7 +199,7 @@ impl<'g> Pages<'g> {
                     if index < left.count {
                         node = left;
                     } else {
-                        at += left.width;
+                        at += left.sum.width;
                         index -= left.count;
                         node = right;
                     }
@@ -336,7 +210,7 @@ impl<'g> Pages<'g> {
 
     // At a shared boundary consider the left side for insertions and
     // the right side for deletions. The caller checks actual containment.
-    pub fn candidate(&self, removed: Span) -> usize {
+    pub(super) fn candidate(&self, removed: Span) -> usize {
         let before = |end| end < removed.start || (end == removed.start && !removed.is_empty());
         let mut node = self;
         let mut index = 0;
@@ -355,8 +229,8 @@ impl<'g> Pages<'g> {
                 }
                 Body::Branch(children) => {
                     let [left, right] = children.as_ref();
-                    if before(at + left.width) {
-                        at += left.width;
+                    if before(at + left.sum.width) {
+                        at += left.sum.width;
                         index += left.count;
                         node = right;
                     } else {
@@ -379,19 +253,19 @@ impl<'g> Pages<'g> {
                 depth = depth.checked_sub(1)?;
                 let node = stack[depth];
                 let visit = match query {
-                    Query::Errors => node.errors != 0,
+                    Query::Errors => node.sum.errors != 0,
                     Query::Window(span) => span
-                        .intersect(Span::new(bytes, bytes + node.width))
+                        .intersect(Span::new(bytes, bytes + node.sum.width))
                         .is_some(),
                 };
                 if !visit {
-                    bytes += node.width;
+                    bytes += node.sum.width;
                     continue;
                 }
                 match &node.body {
                     Body::Leaf(rows) => {
                         let start = bytes;
-                        bytes += node.width;
+                        bytes += node.sum.width;
                         return Some((start, rows.as_slice()));
                     }
                     Body::Branch(children) => {
@@ -404,7 +278,7 @@ impl<'g> Pages<'g> {
         })
     }
 
-    pub fn selected(&self, query: Query) -> impl Iterator<Item = RegionView<'_, 'g>> {
+    pub(super) fn selected(&self, query: Query) -> impl Iterator<Item = RegionView<'_, 'g>> {
         self.selected_pages(query).flat_map(move |(mut end, rows)| {
             rows.iter().filter_map(move |row| {
                 end += row.width;
@@ -420,7 +294,7 @@ impl<'g> Pages<'g> {
 
     // Full snapshot comparisons also walk backwards. They need neither
     // offsets nor filtering, just a cursor over every row.
-    pub fn iter<const REVERSE: bool>(&self) -> impl ExactSizeIterator<Item = &Row<'g>> {
+    pub(super) fn iter<const REVERSE: bool>(&self) -> impl ExactSizeIterator<Item = &Row<'g>> {
         // The minimum leaf count doubles every two AVL levels.
         // One deferred sibling per level fits even for usize::MAX rows.
         let mut stack = [self; 2 * usize::BITS as usize];
