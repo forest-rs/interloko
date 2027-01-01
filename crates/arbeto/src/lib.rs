@@ -50,6 +50,7 @@ mod grammar;
 pub mod highlight;
 mod line_index;
 mod matcher;
+mod pages;
 mod selectors;
 mod source;
 #[cfg(test)]
