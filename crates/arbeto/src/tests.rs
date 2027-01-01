@@ -2285,18 +2285,6 @@ fn path_to_offset_walks_to_smallest_covering_node() {
 }
 
 #[test]
-fn line_column_at_byte_offset_reports_1_based_positions() {
-    let source = "abc\ndef\nghi";
-    assert_eq!(line_column_at_byte_offset(source, 0), (1, 1));
-    assert_eq!(line_column_at_byte_offset(source, 2), (1, 3));
-    assert_eq!(line_column_at_byte_offset(source, 3), (1, 4)); // the newline itself
-    assert_eq!(line_column_at_byte_offset(source, 4), (2, 1));
-    assert_eq!(line_column_at_byte_offset(source, 9), (3, 2));
-    // Clamped past the end.
-    assert_eq!(line_column_at_byte_offset(source, source.len() + 5), (3, 4));
-}
-
-#[test]
 fn grammar_source_diagnostic_code_round_trips_as_str() {
     for code in [
         GrammarSourceDiagnosticCode::MissingRuleKeyword,

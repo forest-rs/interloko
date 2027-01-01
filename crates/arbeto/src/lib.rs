@@ -177,27 +177,3 @@ impl Span {
         }
     }
 }
-
-/// Returns the 1-based line and byte column of `offset` inside `source`.
-///
-/// For repeated lookups and zero-based editor coordinates, use [`LineIndex`].
-///
-/// Lines are split by `'\n'` (CRLF is treated as a trailing carriage return
-/// on the previous line). Columns count bytes from the start of the line; for
-/// ASCII grammars this matches character columns. When `offset` is past the
-/// end of `source`, the location is clamped to one past the final byte of the
-/// last line so callers can render end-of-file diagnostics.
-#[must_use]
-pub fn line_column_at_byte_offset(source: &str, offset: usize) -> (usize, usize) {
-    let clamped = offset.min(source.len());
-    let mut line = 1_usize;
-    let mut line_start = 0_usize;
-    for (index, byte) in source.as_bytes().iter().enumerate().take(clamped) {
-        if *byte == b'\n' {
-            line += 1;
-            line_start = index + 1;
-        }
-    }
-    let column = clamped - line_start + 1;
-    (line, column)
-}
