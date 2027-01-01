@@ -42,6 +42,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         codegen::document_roots(
             "
         grammar base
+        rule editing = name nest(`{`, (property | damaged)*, `}`)
+        rule damaged @recover=property = [^;}]+ `;`
         rule record = name nest(`{`, property*, `}`)
         rule property = name `=` name `;`
         rule name lexical token = [a-z]+

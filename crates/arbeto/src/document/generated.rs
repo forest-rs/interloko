@@ -31,13 +31,34 @@ pub fn document<'a>(
     grammar: &'a Grammar<'static>,
     root: &'static str,
     parser: impl RegionParser + 'static,
+    recovery_limit: Option<usize>,
 ) -> Document<'a, 'static> {
-    let mut doc = Document::new(grammar.parser(), root);
+    let mut doc = if let Some(limit) = recovery_limit {
+        let mut parser = grammar.parser();
+        parser.set_recovery_limit(limit);
+        Document::recovering(parser, root)
+    } else {
+        Document::new(grammar.parser(), root)
+    };
     doc.generated = Some(Box::new(parser));
     doc
 }
 
+fn mismatch<'g, 's>(
+    mode: super::Mode,
+    parser: &mut crate::Parser<'_, 'g>,
+    rule: &'g str,
+    text: &'s str,
+) -> Parse<'g, 's> {
+    match mode {
+        super::Mode::Recover => parser.parse_recovering(rule, text, 0),
+        super::Mode::Inspect => parser.inspect(rule, text, 0),
+        super::Mode::Subtrees(_) => unreachable!("generated records have no subtree index"),
+    }
+}
+
 pub(super) fn replace<'g>(
+    mode: super::Mode,
     engine: &mut dyn RegionParser,
     parser: &mut crate::Parser<'_, 'g>,
     rule: &'g str,
@@ -55,7 +76,7 @@ pub(super) fn replace<'g>(
     match result {
         Ok(()) => {}
         Err(error) if error.is_mismatch() => {
-            *target = Record::from_parse(parser.inspect(rule, text, 0), None);
+            *target = Record::from_parse(mismatch(mode, parser, rule, text), None);
         }
         Err(error) => return Err(DocumentError::Generated(error)),
     }
@@ -75,7 +96,9 @@ impl<'g> Document<'_, 'g> {
                 parse.recovery.limit = usize::MAX;
                 parse
             }
-            Err(error) if error.is_mismatch() => self.parser.inspect(self.rule, text, 0),
+            Err(error) if error.is_mismatch() => {
+                mismatch(self.mode, &mut self.parser, self.rule, text)
+            }
             Err(error) => return Err(DocumentError::Generated(error)),
         };
         Ok(Record::from_parse(parse, None))

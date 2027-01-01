@@ -1,3 +1,7 @@
+mod records {
+    include!(concat!(env!("OUT_DIR"), "/records.rs"));
+}
+
 use crate::{json, turtle};
 use arbeto::{DocumentError, ParseLimits, ReduceError, Span};
 
@@ -152,9 +156,6 @@ fn a_generated_splice_is_atomic_even_when_its_last_record_stops() {
 
 #[test]
 fn independent_document_roots_share_a_dialect_and_respect_their_own_limits() {
-    mod records {
-        include!(concat!(env!("OUT_DIR"), "/records.rs"));
-    }
     use records::{Language, Root};
     let language = Language::new().unwrap();
     let mut outline = language.document(Root::Record);
@@ -247,4 +248,53 @@ fn a_parallel_load_returns_the_first_limit_in_source_order_and_keeps_the_old_doc
             .span,
         Span::new(10, 11)
     );
+}
+
+#[test]
+fn generated_documents_recover_only_mismatched_regions() {
+    use records::{Language, Root};
+    let language = Language::new().unwrap();
+    let limits = ParseLimits::default();
+    assert!(
+        language
+            .recovering_document(Root::Record, "typo", limits, 2)
+            .is_err()
+    );
+    let mut doc = language
+        .recovering_document(Root::Record, "editing", limits, 2)
+        .unwrap();
+    let source = "a{x=y;} b{x=y;?;z=w;}";
+    let spans = [Span::new(0, 7), Span::new(8, source.len())];
+    doc.load_with(0, source, &spans, 2, |jobs| jobs.reverse())
+        .unwrap();
+    assert!(doc.region(0).unwrap().root().find_rule("record").is_some());
+    let bad = doc.error_regions().next().unwrap();
+    assert_eq!(bad.recovery().limit, 2);
+    assert_eq!(
+        bad.errors().next().unwrap().span.start,
+        source.find('?').unwrap()
+    );
+    assert_eq!(
+        bad.root().walk().filter(|n| n.is_rule("property")).count(),
+        2
+    );
+    doc.replace_region(1, 1, "b{}").unwrap();
+    assert_eq!(doc.error_regions().len(), 0);
+    doc.replace_region(2, 0, "a{?;x=y;}").unwrap();
+    assert_eq!(doc.error_regions().len(), 1);
+    assert!(
+        doc.region(0)
+            .unwrap()
+            .root()
+            .find_rule("property")
+            .is_some()
+    );
+    let mut stopped = language
+        .recovering_document(Root::Record, "editing", limits.with_work(0), 2)
+        .unwrap();
+    assert!(matches!(
+        stopped.update(0, source, &spans),
+        Err(DocumentError::Generated(ReduceError::WorkLimit { .. }))
+    ));
+    assert_eq!(stopped.revision(), 0);
 }
