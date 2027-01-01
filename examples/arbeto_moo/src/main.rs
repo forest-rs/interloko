@@ -13,7 +13,7 @@ use std::io::{self, Read};
 use std::{env, fs, process::ExitCode};
 
 use arbeto::Selectors;
-use arbeto::{Grammar, Parse, Parser, line_column_at_byte_offset, parse_grammar_source};
+use arbeto::{Grammar, LineIndex, Parse, Parser, PositionEncoding, parse_grammar_source};
 use ast::{Ast, Kind, NodeId};
 
 const SAMPLE: &str = include_str!("../sample.moo");
@@ -71,14 +71,14 @@ impl<'s> Verb<'s> {
             } else {
                 error
             };
-            let (line, column) = line_column_at_byte_offset(source, error.span.start - offset);
+            let at = location(&LineIndex::new(source), error.span.start - offset);
             let expected = error
                 .expected
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(" or ");
-            format!("{line}:{column}: expected {expected}")
+            format!("{at}: expected {expected}")
         })?;
         let ast = Ast::lower(
             syntax
@@ -166,12 +166,19 @@ fn recover<'s>(mut g: Grammar<'static>, source: &'s str) -> Parse<'static, 's> {
     g.parser().parse_recovering("block", source, 0)
 }
 
+fn location(lines: &LineIndex, byte: usize) -> String {
+    match lines.position(byte, PositionEncoding::Utf8) {
+        Some(pos) => format!("{}:{}", pos.line + 1, pos.column + 1),
+        None => format!("byte {byte}"),
+    }
+}
+
 fn invalid_verb(grammar: &Grammar<'_>, source: &str, offset: usize) -> String {
     // A verb is a repetition. A rejected statement can look like trailing
     // input at its first byte. Replay failures to find the offending token.
     let offset = offset.max(grammar.diagnose("verb", source, 0, 0).span.start);
-    let (line, column) = line_column_at_byte_offset(source, offset);
-    format!("{line}:{column}: invalid verb")
+    let at = location(&LineIndex::new(source), offset);
+    format!("{at}: invalid verb")
 }
 
 fn highlight_rules(grammar: &Grammar<'_>) -> Result<Selectors<'static>, String> {
@@ -266,13 +273,11 @@ fn run() -> Result<(), String> {
             );
         }
         if !report.errors.is_empty() {
+            let lines = LineIndex::new(&source);
             return Err(report
                 .errors
                 .iter()
-                .map(|e| {
-                    let (line, col) = line_column_at_byte_offset(&source, e.span.start);
-                    format!("{line}:{col}: invalid statement")
-                })
+                .map(|e| format!("{}: invalid statement", location(&lines, e.span.start)))
                 .collect::<Vec<_>>()
                 .join("\n"));
         }
