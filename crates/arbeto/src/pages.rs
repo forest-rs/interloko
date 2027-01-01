@@ -65,6 +65,27 @@ impl<T: Measured> Tree<T> {
         }
     }
 
+    // Build from a stream whose length is unknown. Combine adjacent
+    // equal-height trees as they arrive, keeping one per height.
+    pub(crate) fn from_leaves(rows: impl Iterator<Item = Vec<T>>) -> Self {
+        let mut leaves = rows.map(Self::leaf);
+        let Some(mut tree) = leaves.next() else {
+            return Self::default();
+        };
+        let mut stack = Vec::<Self>::new();
+        for leaf in leaves {
+            stack.push(tree);
+            tree = leaf;
+            while stack.last().is_some_and(|left| left.height == tree.height) {
+                tree = Self::pair(stack.pop().unwrap(), tree);
+            }
+        }
+        while let Some(left) = stack.pop() {
+            tree = Self::join(left, tree);
+        }
+        tree
+    }
+
     // Try an edit inside one page. A rejected edit must leave the rows
     // untouched. A successful edit must preserve a nonempty page.
     pub(crate) fn edit_leaf(

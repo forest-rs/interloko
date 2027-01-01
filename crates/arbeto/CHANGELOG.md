@@ -70,7 +70,8 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
   file coordinates. Changing one record's length updates the position
   index without visiting later records or their diagnostics.
 - `LineIndex` stores character widths and line breaks independently of
-  the source text.
+  the source text. Inserting or deleting lines now updates only the
+  affected pages and their ancestors, even when a block splits.
 
 ### Fixed
 

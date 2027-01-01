@@ -57,15 +57,15 @@ fn every_splice_matches_a_fresh_snapshot() {
 }
 
 #[test]
-fn edits_cross_blocks_and_rejoin_terminators() {
+fn edits_cross_pages_and_rejoin_terminators() {
     // Equal-width scalars coalesce. Alternate widths so the CR is the
-    // last run of the first block and the LF lives in its neighbor.
-    let mut text: String = "πa".chars().cycle().take(TARGET - 1).collect();
+    // last run of the first page and the LF lives in its neighbor.
+    let mut text: String = "πa".chars().cycle().take(PAGE * TARGET - 1).collect();
     text.push_str("\r!\n");
     text.push_str(&"🦀\r\na\n".repeat(TARGET));
     let mut index = LineIndex::new(&text);
     let seam = text.find('!').unwrap();
-    assert_eq!(index.blocks[0].size.bytes, seam);
+    assert_eq!(index.blocks.locate(|s| s.bytes > seam).0, PAGE);
     for (from, to, insert) in [
         (seam, seam + 1, ""),
         (seam, seam, "x"),
@@ -83,6 +83,95 @@ fn edits_cross_blocks_and_rejoin_terminators() {
     compare(&text, &index);
     index.replace(Span::new(0, text.len()), "").unwrap();
     compare("", &index);
+}
+
+#[test]
+fn merging_a_full_snapshot_page_keeps_only_usable_capacity() {
+    let lines = PAGE * TARGET / 2;
+    let left = LineIndex::new(&"x\n".repeat(lines));
+    let right = LineIndex::new("y\n");
+    let merged = Tree::join(left.blocks, right.blocks);
+    let Body::Leaf(rows) = merged.body else {
+        panic!("the extra block fits in the page");
+    };
+    assert_eq!(rows.len(), PAGE + 1);
+    assert_eq!(merged.sum.breaks, lines + 1);
+    assert!(rows.capacity() <= Block::CAPACITY);
+}
+
+#[test]
+fn repeated_local_splits_grow_pages_then_undo_back_to_one_block() {
+    let mut index = LineIndex::new("a🦀");
+    let paste = "x\n".repeat(100);
+    let at = Span::new(1, 1);
+    let undo = Span::new(1, 1 + paste.len());
+    for i in 1..=100 {
+        index.replace(at, &paste).unwrap();
+        assert_eq!(index.line_count(), 100 * i + 1);
+        let end = Position {
+            line: 100 * i,
+            column: 2,
+        };
+        assert_eq!(index.offset(end, Utf16), Some(5 + paste.len() * i));
+    }
+    assert!(index.blocks.len() > Block::CAPACITY);
+    for i in (0..100).rev() {
+        index.replace(undo, "").unwrap();
+        assert_eq!(index.line_count(), 100 * i + 1);
+    }
+    assert_eq!(index.blocks.len(), 1);
+    compare("a🦀", &index);
+}
+
+#[test]
+fn large_pastes_and_deletions_preserve_coordinates_across_pages() {
+    // Cross multiple pages per paste. Vary the seams so cuts can fall
+    // between CR and LF, inside long lines, and at either end of the tree.
+    let chunk = "aβ\r\n🙂木\r".repeat(PAGE * TARGET / 2);
+    let mut text = chunk.repeat(3);
+    let mut index = LineIndex::new(&text);
+    for step in 0..72 {
+        let byte = match step % 5 {
+            0 => 0,
+            1 => text.len(),
+            _ => text.floor_char_boundary((step * 7919) % text.len()),
+        };
+        let (from, to, inserted) = if step % 2 == 0 {
+            (byte, byte, chunk.as_str())
+        } else {
+            let start = byte.min(text.len() - chunk.len());
+            (
+                text.floor_char_boundary(start),
+                text.ceil_char_boundary(start + chunk.len()),
+                "",
+            )
+        };
+        index.replace(Span::new(from, to), inserted).unwrap();
+        text.replace_range(from..to, inserted);
+        let fresh = LineIndex::new(&text);
+        assert_eq!(index.line_count(), fresh.line_count());
+        for byte in (0..text.len())
+            .step_by(997)
+            .chain([from, from + inserted.len(), text.len()])
+        {
+            for encoding in [Utf8, Utf16, Utf32] {
+                let expected = fresh.position(byte, encoding);
+                assert_eq!(index.position(byte, encoding), expected);
+                if let Some(pos) = expected {
+                    assert_eq!(index.offset(pos, encoding), Some(byte));
+                    assert_eq!(index.line_span(pos.line), fresh.line_span(pos.line));
+                }
+            }
+        }
+    }
+    // An invalid far endpoint must not commit the valid prefix.
+    let middle = text.rfind('β').unwrap() + 1;
+    assert_eq!(index.replace(Span::new(0, middle), "x"), None);
+    assert_eq!(index.blocks.sum.bytes, text.len());
+    index.replace(Span::new(0, text.len()), "").unwrap();
+    compare("", &index);
+    index.replace(Span::new(0, 0), "🦀\n").unwrap();
+    compare("🦀\n", &index);
 }
 
 #[test]

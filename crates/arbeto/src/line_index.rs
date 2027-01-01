@@ -1,8 +1,11 @@
 //! The host keeps the text. A run records only what matters to coordinates.
-//! Block totals form a Fenwick tree over four additive measures. Splitting
+//! Balanced pages sum four coordinate measures over blocks of runs. Splitting
 //! a CRLF between blocks would break additivity, so it is always one run.
 
-use crate::Span;
+use crate::{
+    Span,
+    pages::{Body, Measured, Tree},
+};
 use alloc::vec::Vec;
 use core::ops::Range;
 
@@ -52,8 +55,7 @@ pub enum PositionEncoding {
 /// ```
 #[derive(Debug)]
 pub struct LineIndex {
-    blocks: Vec<Block>,
-    total: Counts,
+    blocks: Tree<Block>,
     scratch: Vec<Run>,
 }
 
@@ -228,7 +230,6 @@ struct Block {
     runs: [Run; CAPACITY],
     len: usize,
     size: Counts,
-    sum: Counts,
 }
 
 impl Block {
@@ -237,7 +238,6 @@ impl Block {
             runs: [Run::one(Kind::Ascii); CAPACITY],
             len: 0,
             size: Counts::default(),
-            sum: Counts::default(),
         };
         for run in runs {
             block.runs[block.len] = run;
@@ -276,133 +276,174 @@ impl Block {
     }
 }
 
+// With 64 blocks, a full page holds roughly 1,500 short ASCII lines.
+// Allow a few extra splits in the page before touching its neighbors.
+const PAGE: usize = 64;
+
+impl Measured for Block {
+    type Sum = Counts;
+    const CAPACITY: usize = PAGE + 8;
+
+    fn measure(blocks: &[Self]) -> Counts {
+        blocks
+            .iter()
+            .fold(Counts::default(), |sum, block| sum.plus(block.size))
+    }
+
+    fn combine(left: Counts, right: Counts) -> Counts {
+        left.plus(right)
+    }
+}
+
+fn pack(blocks: impl Iterator<Item = Block>) -> Tree<Block> {
+    let mut blocks = blocks.peekable();
+    Tree::from_leaves(core::iter::from_fn(move || {
+        let first = blocks.next()?;
+        if blocks.peek().is_none() {
+            return Some(alloc::vec![first]);
+        }
+        let mut rows = Vec::with_capacity(PAGE);
+        rows.push(first);
+        rows.extend(blocks.by_ref().take(PAGE - 1));
+        rows.shrink_to_fit();
+        Some(rows)
+    }))
+}
+
+impl Tree<Block> {
+    // Find the first block whose inclusive total passes the target.
+    // EOF belongs to the last block, even for the empty document.
+    fn locate(&self, passed: impl Fn(Counts) -> bool) -> (usize, Counts, &Block) {
+        let mut node = self;
+        let mut index = 0;
+        let mut base = Counts::default();
+        loop {
+            match &node.body {
+                Body::Branch(children) => {
+                    let [left, right] = children.as_ref();
+                    let next = base.plus(left.sum);
+                    if passed(next) {
+                        node = left;
+                    } else {
+                        base = next;
+                        index += left.count;
+                        node = right;
+                    }
+                }
+                Body::Leaf(blocks) => {
+                    for (i, block) in blocks.iter().enumerate() {
+                        let next = base.plus(block.size);
+                        if passed(next) || i + 1 == blocks.len() {
+                            return (index + i, base, block);
+                        }
+                        base = next;
+                    }
+                    unreachable!("the line index always has a block")
+                }
+            }
+        }
+    }
+
+    fn replace_blocks(&mut self, range: Range<usize>, runs: &[Run]) {
+        // Spread the runs evenly after a split so typing at either end
+        // has room to grow. Always keep one block, even for empty text.
+        let width = if runs.len() <= CAPACITY {
+            CAPACITY
+        } else if runs.len() <= 2 * CAPACITY {
+            runs.len().div_ceil(2)
+        } else {
+            TARGET
+        };
+        let count = runs.len().div_ceil(width).max(1);
+        let replacement = || {
+            (0..count).map(|i| {
+                let part = &runs[i * width..runs.len().min((i + 1) * width)];
+                Block::new(part.iter().copied())
+            })
+        };
+
+        // A keystroke may touch two adjacent pages. Update their paths
+        // independently when neither block needs to split or merge.
+        if count <= 2 && count == range.len() {
+            for (index, new) in range.zip(replacement()) {
+                let edited = self.edit_leaf(index..index + 1, |blocks, slot, sum| {
+                    let old = &mut blocks[slot.start];
+                    *sum = sum.minus(old.size).plus(new.size);
+                    *old = new;
+                    true
+                });
+                debug_assert!(edited);
+            }
+            return;
+        }
+
+        let fits = self.edit_leaf(range.clone(), |blocks, range, sum| {
+            let len = blocks.len() - range.len() + count;
+            if len > Block::CAPACITY {
+                return false;
+            }
+            Self::reserve_leaf(blocks, len);
+            blocks.splice(range, replacement());
+            *sum = Block::measure(blocks);
+            true
+        });
+        if !fits {
+            let (before, rest) = core::mem::take(self).split(range.start);
+            let (_, after) = rest.split(range.len());
+            let added = pack(replacement());
+            *self = Tree::join(Tree::join(before, added), after);
+        }
+    }
+}
+
 impl LineIndex {
     /// Scan an initial snapshot. No reference to the text is kept.
     #[must_use]
     pub fn new(source: &str) -> Self {
-        let mut index = Self {
-            blocks: Vec::new(),
-            total: Counts::default(),
-            scratch: Vec::new(),
-        };
         let mut runs = Run::scan(source);
-        loop {
+        // The first block also represents EOF in an empty document.
+        let first = Block::new(runs.by_ref().take(TARGET));
+        let rest = core::iter::from_fn(|| {
             let block = Block::new(runs.by_ref().take(TARGET));
-            let done = block.len < TARGET;
-            if block.len != 0 || index.blocks.is_empty() {
-                index.blocks.push(block);
-            }
-            if done {
-                break;
-            }
+            (block.len != 0).then_some(block)
+        });
+        let blocks = pack(core::iter::once(first).chain(rest));
+        Self {
+            blocks,
+            scratch: Vec::new(),
         }
-        // Trim unused blocks from geometric growth, keeping a little room
-        // for the first splits when the host starts editing.
-        index.blocks.shrink_to(index.blocks.len() + 2);
-        index.rebuild();
-        index
-    }
-
-    fn rebuild(&mut self) {
-        self.total = Counts::default();
-        for block in &mut self.blocks {
-            block.sum = block.size;
-            self.total = self.total.plus(block.size);
-        }
-        for i in 0..self.blocks.len() {
-            let sum = self.blocks[i].sum;
-            if let Some(parent) = self.blocks.get_mut(i | (i + 1)) {
-                parent.sum = parent.sum.plus(sum);
-            }
-        }
-    }
-
-    // Find the first block whose inclusive total passes the target.
-    // EOF belongs to the last block, even for the empty document.
-    fn locate(&self, passed: impl Fn(Counts) -> bool) -> (usize, Counts) {
-        let mut i = 0;
-        let mut base = Counts::default();
-        let mut step = self.blocks.len().next_power_of_two() / 2;
-        while step != 0 {
-            let next = i + step;
-            if next < self.blocks.len() {
-                let sum = base.plus(self.blocks[next - 1].sum);
-                if !passed(sum) {
-                    i = next;
-                    base = sum;
-                }
-            }
-            step >>= 1;
-        }
-        (i, base)
     }
 
     /// Replace a byte span in the current revision. Returns `None` without
     /// changing the index for reversed, out-of-bounds or non-scalar boundaries.
     /// Unlike editor positions, byte edits may split an existing CRLF.
     ///
-    /// Small edits usually touch at most two blocks and update their sums
-    /// in logarithmic time. Changing the number of blocks also takes time
-    /// linear in the block count. Unchanged text is never scanned again.
+    /// A local edit updates a logarithmic number of page totals, even
+    /// when it splits a block. Unchanged source text is never scanned again.
     pub fn replace(&mut self, removed: Span, inserted: &str) -> Option<()> {
-        if removed.start > removed.end || removed.end > self.total.bytes {
+        if removed.start > removed.end || removed.end > self.blocks.sum.bytes {
             return None;
         }
-        let kept = self.total.bytes - (removed.end - removed.start);
+        let kept = self.blocks.sum.bytes - (removed.end - removed.start);
         // Even an all-newline file has one more line than terminators.
         kept.checked_add(inserted.len())?.checked_add(1)?;
         // Include the byte on either side to catch newly joined CR + LF.
-        let (first, left) = self.locate(|s| s.bytes >= removed.start);
-        let (last, right) = self.locate(|s| s.bytes > removed.end);
-        self.scratch.clear();
-        self.blocks[first].copy(0, removed.start - left.bytes, &mut self.scratch)?;
-        for run in Run::scan(inserted) {
-            run.push(&mut self.scratch);
-        }
-        let suffix = self.blocks[last].copy(
-            removed.end - right.bytes,
-            self.blocks[last].size.bytes,
-            &mut self.scratch,
-        );
-        if suffix.is_none() {
-            self.scratch = Vec::new();
-            return None;
-        }
-        let count = last + 1 - first;
-        let len = self.scratch.len();
-        if count <= 2 && len <= count * CAPACITY && (len >= count || self.blocks.len() == 1) {
-            // A seam may involve two blocks. Redistribute without moving the
-            // rest of the directory, even for an edit at a block boundary.
-            let split = len.div_ceil(count);
-            for i in first..=last {
-                let start = (i - first) * split;
-                let runs = &self.scratch[start..len.min(start + split)];
-                let mut block = Block::new(runs.iter().copied());
-                block.sum = self.blocks[i].sum;
-                let old = self.blocks[i].size;
-                let new = block.size;
-                self.blocks[i] = block;
-                self.total = self.total.minus(old).plus(new);
-                let mut j = i;
-                while let Some(ancestor) = self.blocks.get_mut(j) {
-                    ancestor.sum = ancestor.sum.minus(old).plus(new);
-                    j |= j + 1;
-                }
-            }
+        let (first, left, prefix) = self.blocks.locate(|s| s.bytes >= removed.start);
+        let (last, right, suffix) = if removed.end < left.bytes + prefix.size.bytes {
+            (first, left, prefix)
         } else {
-            let replacement = self
-                .scratch
-                .chunks(TARGET)
-                .map(|runs| Block::new(runs.iter().copied()));
-            self.blocks.splice(first..=last, replacement);
-            if self.blocks.is_empty() {
-                self.blocks.push(Block::new(core::iter::empty()));
-            }
-            self.rebuild();
-            // A large paste need not keep a second copy of its index alive.
-            if self.scratch.capacity() > 4 * CAPACITY {
-                self.scratch = Vec::new();
-            }
+            self.blocks.locate(|s| s.bytes > removed.end)
+        };
+        let mut scratch = core::mem::take(&mut self.scratch);
+        scratch.clear();
+        prefix.copy(0, removed.start - left.bytes, &mut scratch)?;
+        for run in Run::scan(inserted) {
+            run.push(&mut scratch);
+        }
+        suffix.copy(removed.end - right.bytes, suffix.size.bytes, &mut scratch)?;
+        self.blocks.replace_blocks(first..last + 1, &scratch);
+        if scratch.capacity() <= 4 * CAPACITY {
+            self.scratch = scratch;
         }
         Some(())
     }
@@ -410,7 +451,7 @@ impl LineIndex {
     /// Number of lines, including the final line even when empty.
     #[must_use]
     pub fn line_count(&self) -> usize {
-        self.total.breaks + 1
+        self.blocks.sum.breaks + 1
     }
 
     // Return both sides of the nth terminator. Line zero begins at byte zero.
@@ -418,8 +459,8 @@ impl LineIndex {
         if line == 0 {
             return Some((0, Counts::default()));
         }
-        let (i, mut base) = self.locate(|s| s.breaks >= line);
-        for run in self.blocks[i].runs() {
+        let (_, mut base, block) = self.blocks.locate(|s| s.breaks >= line);
+        for run in block.runs() {
             let next = base.plus(run.counts());
             if next.breaks == line {
                 return Some((base.bytes, next));
@@ -435,13 +476,13 @@ impl LineIndex {
         let start = self.start(line)?.1.bytes;
         let end = self
             .start(line + 1)
-            .map_or(self.total.bytes, |(end, _)| end);
+            .map_or(self.blocks.sum.bytes, |(end, _)| end);
         Some(Span::new(start, end))
     }
 
     fn prefix(&self, units: usize, enc: PositionEncoding) -> Option<Counts> {
-        let (i, mut base) = self.locate(|s| s.units(enc) > units);
-        for &run in self.blocks[i].runs() {
+        let (_, mut base, block) = self.blocks.locate(|s| s.units(enc) > units);
+        for &run in block.runs() {
             let next = base.plus(run.counts());
             if next.units(enc) > units {
                 let tail = units - base.units(enc);
