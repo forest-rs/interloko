@@ -573,10 +573,10 @@ impl<'g> Recovery<'_, 'g> {
         self.errors.push(if self.report.replay() {
             grammar.diagnose(rule, element.text, 0, element.span.start)
         } else {
-            ParseError {
-                span: element.span,
-                expected: alloc::vec![crate::ExpectedFragment::Rule(rule)],
-            }
+            ParseError::new(
+                element.span,
+                alloc::vec![crate::ExpectedFragment::Rule(rule)],
+            )
         });
         Some(if element.text.is_empty() {
             SyntaxKind::Missing { rule }

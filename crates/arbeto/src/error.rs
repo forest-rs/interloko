@@ -49,6 +49,9 @@ impl core::error::Error for RootError {}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum ExpectedFragment<'g> {
+    /// A user-facing expectation key supplied by a rule's `@expect` annotation.
+    /// Localize this key in the host. Structural fragments remain available.
+    Label(&'g str),
     /// A named grammar rule.
     Rule(&'g str),
     /// A literal token.
@@ -67,7 +70,7 @@ pub enum ExpectedFragment<'g> {
 impl fmt::Display for ExpectedFragment<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Rule(name) => formatter.write_str(name),
+            Self::Rule(name) | Self::Label(name) => formatter.write_str(name),
             Self::Literal(value) => write!(formatter, "`{value}`"),
             Self::CharacterClass(value) => write!(formatter, "[{value}]"),
             Self::EndOfRegion => formatter.write_str("end of region"),
@@ -98,6 +101,25 @@ pub struct ParseError<'g> {
     /// These are parser fragments such as rule names, literal tokens, character
     /// classes, or `end of region`; callers decide how to render them.
     pub expected: Vec<ExpectedFragment<'g>>,
+    pub(crate) primary: usize,
+}
+
+impl<'g> ParseError<'g> {
+    /// Construct a diagnostic that displays all its expectations.
+    #[must_use]
+    pub fn new(span: Span, expected: Vec<ExpectedFragment<'g>>) -> Self {
+        Self {
+            span,
+            primary: expected.len(),
+            expected,
+        }
+    }
+
+    /// The expectations used for display, with labeled details folded away.
+    #[must_use]
+    pub fn primary(&self) -> &[ExpectedFragment<'g>] {
+        &self.expected[..self.primary.min(self.expected.len())]
+    }
 }
 
 /// A borrowed diagnostic with a span in the current source coordinates.
@@ -108,11 +130,30 @@ pub struct ParseErrorRef<'a, 'g> {
     pub span: Span,
     /// Fragments that could have matched here.
     pub expected: &'a [ExpectedFragment<'g>],
+    pub(crate) primary: usize,
+}
+
+impl<'a, 'g> ParseErrorRef<'a, 'g> {
+    /// Construct a borrowed diagnostic that displays all its expectations.
+    #[must_use]
+    pub fn new(span: Span, expected: &'a [ExpectedFragment<'g>]) -> Self {
+        Self {
+            span,
+            primary: expected.len(),
+            expected,
+        }
+    }
+
+    /// The expectations used for display, with labeled details folded away.
+    #[must_use]
+    pub fn primary(self) -> &'a [ExpectedFragment<'g>] {
+        &self.expected[..self.primary.min(self.expected.len())]
+    }
 }
 
 impl PartialEq<&ParseError<'_>> for ParseErrorRef<'_, '_> {
     fn eq(&self, other: &&ParseError<'_>) -> bool {
-        self.span == other.span && self.expected == other.expected
+        self.span == other.span && self.expected == other.expected && self.primary == other.primary
     }
 }
 
@@ -121,6 +162,7 @@ impl<'g> From<ParseErrorRef<'_, 'g>> for ParseError<'g> {
         Self {
             span: error.span,
             expected: error.expected.to_vec(),
+            primary: error.primary,
         }
     }
 }
@@ -130,6 +172,7 @@ impl fmt::Display for ParseError<'_> {
         ParseErrorRef {
             span: self.span,
             expected: &self.expected,
+            primary: self.primary,
         }
         .fmt(f)
     }
@@ -140,9 +183,10 @@ impl core::error::Error for ParseErrorRef<'_, '_> {}
 impl fmt::Display for ParseErrorRef<'_, '_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "parse error at {}..{}", self.span.start, self.span.end)?;
-        if let Some((first, others)) = self.expected.split_first() {
+        let mut fragments = self.primary().iter();
+        if let Some(first) = fragments.next() {
             write!(f, ": expected {first}")?;
-            for fragment in others {
+            for fragment in fragments {
                 write!(f, " or {fragment}")?;
             }
         }
@@ -455,14 +499,86 @@ mod tests {
     use alloc::{string::ToString, vec};
 
     #[test]
+    fn labels_preserve_sibling_expectations() {
+        let grammar = crate::Grammar::compile(
+            "
+            rule stmt = expr | `return` expr
+            rule expr @expect=expression = word | [0-9]+
+            rule word @expect=identifier = [a-z]+
+        ",
+        )
+        .unwrap();
+        let strict = grammar.parser().parse("stmt", "?", 7).err().unwrap();
+        let diagnostic = grammar.diagnose("stmt", "?", 0, 7);
+        assert_eq!(
+            strict.to_string(),
+            "parse error at 7..8: expected expression or `return`",
+        );
+        assert_eq!(diagnostic.to_string(), strict.to_string());
+        assert_eq!(
+            strict.primary(),
+            &[
+                ExpectedFragment::Label("expression"),
+                ExpectedFragment::Literal("return")
+            ]
+        );
+        assert!(
+            strict
+                .expected
+                .contains(&ExpectedFragment::CharacterClass("a-z"))
+        );
+        let report = grammar.parser().explain("stmt", "?", 7).unwrap();
+        assert_eq!(report.error, strict);
+        assert!(
+            report
+                .context
+                .iter()
+                .map(|frame| frame.rule)
+                .eq(["stmt", "expr", "word"]),
+            "{report:?}"
+        );
+
+        let mut doc = crate::Document::new(grammar.parser(), "stmt");
+        doc.update(0, "prefix ?", &[Span::new(7, 8)]).unwrap();
+        let borrowed = doc.region(0).unwrap().errors().next().unwrap();
+        assert_eq!(borrowed.primary(), strict.primary());
+        assert_eq!(ParseError::from(borrowed), strict);
+    }
+
+    #[test]
+    fn a_detail_can_also_be_an_independent_alternative() {
+        let grammar = crate::Grammar::compile(
+            "
+            rule left = expr | `0`
+            rule right = `0` | expr
+            rule expr @expect=number = `0` | `1` [0-9]+
+        ",
+        )
+        .unwrap();
+        for (rule, display) in [
+            ("left", "expected number or `0`"),
+            ("right", "expected `0` or number"),
+        ] {
+            assert!(
+                grammar
+                    .diagnose(rule, "?", 0, 0)
+                    .to_string()
+                    .ends_with(display)
+            );
+        }
+        let err = grammar.parser().parse("expr", "1?", 0).err().unwrap();
+        assert_eq!(err.primary(), &[ExpectedFragment::CharacterClass("0-9")]);
+    }
+
+    #[test]
     fn errors_show_locations_and_expectations() {
-        let error = ParseError {
-            span: Span::new(8, 9),
-            expected: vec![
+        let error = ParseError::new(
+            Span::new(8, 9),
+            vec![
                 ExpectedFragment::Rule("word"),
                 ExpectedFragment::Literal(";"),
             ],
-        };
+        );
         assert_eq!(
             error.to_string(),
             "parse error at 8..9: expected word or `;`"

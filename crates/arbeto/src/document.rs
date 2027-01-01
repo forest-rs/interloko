@@ -195,6 +195,7 @@ impl<'a, 'g> RegionView<'a, 'g> {
             ParseErrorRef {
                 span: Span::new(self.offset + start, self.offset + end),
                 expected: &error.expected,
+                primary: error.primary,
             }
         })
     }
