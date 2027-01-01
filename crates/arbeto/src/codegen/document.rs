@@ -20,7 +20,10 @@ use core::fmt::Write;
 /// [`Document::replace_region`](crate::Document::replace_region) can reuse
 /// the region's text and tree buffers after a successful match. Like
 /// [`Document::new`](crate::Document::new),
-/// this operates on complete regions without recovery annotations or subtree reuse.
+/// this operates on complete regions without subtree reuse. To retain good
+/// syntax inside a damaged region, call `language.recovering_document`
+/// with a separate editing rule, generated limits and a per-region recovery
+/// allowance. Keep the fallback rules out of the strict root.
 pub fn document(base: &str, layers: &[&str], root: &str) -> Result<String, GenerateError> {
     emit(base, layers, &[root], false)
 }
@@ -106,7 +109,17 @@ impl Language {{
     /// Set independent recognition limits for each changed region.
     /// Ordinary mismatches may also require runtime diagnostic work.
     pub fn document_with_limits(&self{parameters}, limits: ::arbeto::ParseLimits) -> ::arbeto::Document<'_, 'static> {{
-        ::arbeto::__generated::document(&self.0, {name}, Regions(Parser::default(), limits{pass}))
+        ::arbeto::__generated::document(&self.0, {name}, Regions(Parser::default(), limits{pass}), None)
+    }}
+
+    /// Use an interpreted editing rule only after an ordinary mismatch.
+    /// Keep recovery alternatives out of the generated strict entry point.
+    /// Work and nesting stops reject the update without retrying. The
+    /// recovery allowance applies independently to each damaged record.
+    pub fn recovering_document(&self{parameters}, editing: &str, limits: ::arbeto::ParseLimits, recovery_limit: usize)
+        -> Result<::arbeto::Document<'_, 'static>, ::arbeto::RootError> {{
+        let rule = self.0.root_rule(editing)?;
+        Ok(::arbeto::__generated::document(&self.0, rule, Regions(Parser::default(), limits{pass}), Some(recovery_limit)))
     }}
 }}
 

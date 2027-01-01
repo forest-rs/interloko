@@ -676,6 +676,7 @@ impl<'a, 'g> Document<'a, 'g> {
             #[cfg(feature = "generated")]
             if let Some(engine) = self.generated.as_mut() {
                 generated::replace(
+                    self.mode,
                     &mut **engine,
                     &mut self.parser,
                     self.rule,
