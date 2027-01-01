@@ -354,6 +354,51 @@ impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
         })
     }
 
+    /// Visit nonempty nodes overlapping an absolute byte window, in preorder.
+    /// Nodes keep their full text and span, including ancestors that enclose
+    /// the window. Empty or reversed windows yield nothing.
+    ///
+    /// This skips each disjoint subtree in constant time without allocating.
+    /// Locating the window still visits preceding siblings. For framed files,
+    /// narrow the search first with [`Document::regions_in`](crate::Document::regions_in).
+    pub fn walk_in(self, window: Span) -> impl Iterator<Item = Self> {
+        self.walk_window(window, false)
+    }
+
+    // A caret touches both adjacent siblings and any zero-width matches
+    // between them. Keep those boundary paths only for caret queries.
+    fn walk_window(self, window: Span, caret: bool) -> impl Iterator<Item = Self> {
+        let mut entries = self.subtree();
+        let mut start = self.offset;
+        core::iter::from_fn(move || {
+            loop {
+                let entry = entries.first()?;
+                let end = start + entry.width;
+                if start > window.end
+                    || (!caret && (start == window.end || window.start >= window.end))
+                {
+                    return None;
+                }
+                if end < window.start || (!caret && (end == window.start || start == end)) {
+                    entries = &entries[entry.subtree_len..];
+                    start = end;
+                    continue;
+                }
+                let node = Self {
+                    table: self.table,
+                    entries,
+                    text: &self.text[start - self.offset..end - self.offset],
+                    offset: start,
+                };
+                entries = &entries[1..];
+                if entry.subtree_len == 1 {
+                    start = end;
+                }
+                return Some(node);
+            }
+        })
+    }
+
     /// Walk from this cursor to the innermost child containing a byte,
     /// skipping unrelated subtrees. End offsets are exclusive. Empty
     /// matches contain no bytes and never mask the next sibling.
@@ -388,8 +433,7 @@ impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
         }
         if span.is_empty() {
             return self
-                .walk()
-                .filter(|node| node.span().contains_span(span))
+                .walk_window(span, true)
                 .min_by_key(|node| (node.text.len(), node.subtree_len()));
         }
         self.path_to_offset(span.start)
@@ -821,6 +865,35 @@ mod tests {
         assert_eq!(cursor.children().count(), 2);
         assert_eq!(cursor.leaves().map(|n| n.text()).collect::<String>(), "λ");
         assert_eq!(cursor.walk().last().unwrap().span(), Span::new(32, 32));
+    }
+
+    #[test]
+    fn windows_and_carets_match_exhaustive_search_at_every_byte() {
+        let grammar = Grammar::compile(
+            "rule root = part*
+rule part = [λ] maybe
+rule maybe = [!]?",
+        )
+        .unwrap();
+        let tree = grammar.parser().parse("root", "λλ!λ", 30).unwrap();
+        for root in [tree.root(), tree.root().find_rule("part").unwrap()] {
+            for start in 29..=38 {
+                for end in 29..=38 {
+                    let span = Span::new(start, end);
+                    let expected = root.walk().filter(|n| {
+                        let s = n.span();
+                        s.start.max(start) < s.end.min(end)
+                    });
+                    assert!(root.walk_in(span).eq(expected));
+                }
+                let caret = Span::new(start, start);
+                let expected = root
+                    .walk()
+                    .filter(|n| n.span().contains_span(caret))
+                    .min_by_key(|n| (n.text().len(), n.subtree_len()));
+                assert_eq!(root.smallest_covering_span(caret), expected);
+            }
+        }
     }
 
     #[test]

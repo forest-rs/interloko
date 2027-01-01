@@ -202,6 +202,21 @@ pub fn visit_tree<'g, 's, 'r>(
     }
 }
 
+/// Visit the same highlights as [`visit_tree`] that overlap an absolute
+/// byte window. Spans and spellings remain whole, including a highlight
+/// that started before the window. Empty windows produce no output.
+pub fn visit_tree_in<'g, 's, 'r>(
+    root: SyntaxNode<'_, 'g, 's>,
+    window: Span,
+    rules: &Selectors<'r>,
+    emit: impl FnMut(SyntaxElement<'g, 's>, &'r str),
+) {
+    let mut select = scopes(rules, emit);
+    for node in root.walk_in(window) {
+        select(node.element());
+    }
+}
+
 /// Highlight a recovered tree, trying a second rule only on skipped text.
 ///
 /// Use a parser and selectors for the same grammar as the tree. A
@@ -301,6 +316,35 @@ pub fn render_tree(root: SyntaxNode<'_, '_, '_>, rules: &Selectors<'_>) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewport_keeps_ancestor_roles_and_whole_captures() {
+        let grammar = Grammar::compile(
+            "rule file = call*
+rule call = callee:name `(` name `)`
+rule name token = [a-z]+",
+        )
+        .unwrap();
+        let tree = grammar.parser().parse("file", "f(x)foo(bar)", 10).unwrap();
+        let rules = Selectors::highlights(
+            &grammar,
+            &[("", "call @function\ncall:callee @name\nname @variable")],
+        )
+        .unwrap();
+        let window = Span::new(19, 20);
+        let mut matches = rules.matches_in(tree.root(), window);
+        assert_eq!(
+            matches.next().unwrap().capture("name").unwrap().text(),
+            "foo"
+        );
+        assert_eq!(matches.next().unwrap().node.text(), "bar");
+        assert!(matches.next().is_none());
+        let mut output = Vec::new();
+        visit_tree_in(tree.root(), window, &rules, |e, role| {
+            output.push((e.text, role))
+        });
+        assert_eq!(output, [("foo(bar)", "function")]);
+    }
 
     #[test]
     fn utf16_ranges_reject_bad_spans_without_losing_the_cursor() {
