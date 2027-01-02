@@ -4,6 +4,7 @@
 //! Use [`visit`] for strict input and [`visit_tree`] for retained or
 //! recovered syntax. [`visit_recovered`] can also highlight tokens inside
 //! damaged regions. All three emit only the outermost selected spans.
+//! Use [`visit_layers`] to color selected details inside a larger scope.
 //!
 //! ## Highlight an existing tree
 //!
@@ -179,7 +180,7 @@ fn visit_source<'g, 's, 'r>(
     rules: &Selectors<'r>,
     emit: impl FnMut(SyntaxElement<'g, 's>, &'r str),
 ) -> Result<(), ParseError<'g>> {
-    let mut select = scopes(rules, emit);
+    let mut select = scopes(rules, |_| false, emit);
     parser.visit(rule, source, offset, |event| {
         if let SyntaxEvent::Start(e) | SyntaxEvent::Token(e) = event {
             select(e);
@@ -196,7 +197,7 @@ pub fn visit_tree<'g, 's, 'r>(
     rules: &Selectors<'r>,
     emit: impl FnMut(SyntaxElement<'g, 's>, &'r str),
 ) {
-    let mut select = scopes(rules, emit);
+    let mut select = scopes(rules, |_| false, emit);
     for node in root.walk() {
         select(node.element());
     }
@@ -211,10 +212,77 @@ pub fn visit_tree_in<'g, 's, 'r>(
     rules: &Selectors<'r>,
     emit: impl FnMut(SyntaxElement<'g, 's>, &'r str),
 ) {
-    let mut select = scopes(rules, emit);
+    let mut select = scopes(rules, |_| false, emit);
     for node in root.walk_in(window) {
         select(node.element());
     }
+}
+
+/// Emit ordered, non-overlapping highlight runs clipped to a byte window.
+/// A role for which `transparent` returns true lets selected children
+/// override it. The enclosing role resumes after each child. Other roles
+/// cover their entire subtree. Unselected gaps have no output.
+///
+/// Pass `root.span()` for the whole tree. Use UTF-8 boundaries for the
+/// window if you slice the source with the resulting spans. An opaque
+/// grammar token has no children, regardless of its highlighting policy.
+///
+/// ```rust
+/// use arbeto::{Grammar, Selectors, Span, highlight};
+/// let grammar = Grammar::compile("
+///     rule string raw = ['] (escape | [a-z])* [']
+///     rule escape raw = [%] [a-z]
+/// ")?;
+/// let rules = Selectors::highlights(&grammar, &[("", "
+///     string @string
+///     escape @string.escape
+/// ")])?;
+/// let tree = grammar.parser().parse("string", "'a%nb'", 10)?;
+/// let mut runs = Vec::new();
+/// highlight::visit_layers(tree.root(), Span::new(11, 15), &rules,
+///     |role| role == "string", |span, role| runs.push((span, role)));
+/// assert_eq!(runs, [
+///     (Span::new(11, 12), "string"),
+///     (Span::new(12, 14), "string.escape"),
+///     (Span::new(14, 15), "string"),
+/// ]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn visit_layers<'r>(
+    root: SyntaxNode<'_, '_, '_>,
+    window: Span,
+    rules: &Selectors<'r>,
+    transparent: impl FnMut(&'r str) -> bool,
+    mut emit: impl FnMut(Span, &'r str),
+) {
+    let mut layers = Vec::<(usize, &'r str)>::new();
+    let mut at = window.start;
+    // Flush only up to the next selected start. Until then a deeper
+    // selection could still take precedence over the current spelling.
+    let mut advance = |layers: &mut Vec<(usize, &'r str)>, stop: usize| {
+        while let Some(&(end, role)) = layers.last() {
+            let until = end.min(stop);
+            if at < until {
+                emit(Span::new(at, until), role);
+                at = until;
+            }
+            if end > stop {
+                break;
+            }
+            layers.pop();
+        }
+        at = at.max(stop);
+    };
+    {
+        let mut select = scopes(rules, transparent, |item, role| {
+            advance(&mut layers, item.span.start);
+            layers.push((item.span.end, role));
+        });
+        for node in root.walk_in(window) {
+            select(node.element());
+        }
+    }
+    advance(&mut layers, window.end);
 }
 
 /// Highlight a recovered tree, trying a second rule only on skipped text.
@@ -253,6 +321,7 @@ pub fn visit_recovered<'g, 's, 'r>(
 // so the next byte offset tells us which parents are still open.
 fn scopes<'a, 'g, 's, 'r>(
     rules: &'a Selectors<'r>,
+    mut transparent: impl FnMut(&'r str) -> bool + 'a,
     mut emit: impl FnMut(SyntaxElement<'g, 's>, &'r str) + 'a,
 ) -> impl FnMut(SyntaxElement<'g, 's>) + 'a
 where
@@ -276,8 +345,12 @@ where
         };
         if let Some(scope) = scope {
             emit(element, scope);
-            covered_until = span.end;
-        } else if matches!(element.kind, SyntaxKind::Region | SyntaxKind::Rule { .. }) {
+            if !transparent(scope) {
+                covered_until = span.end;
+                return;
+            }
+        }
+        if matches!(element.kind, SyntaxKind::Region | SyntaxKind::Rule { .. }) {
             parents.push(element);
         }
     }

@@ -53,16 +53,35 @@ fn highlight_rules(grammar: &arbeto::Grammar<'_>) -> Result<arbeto::Selectors<'s
 
 /// Show RDF terms and directives before expanding the graph.
 pub fn highlight(source: &str) -> Result<String, String> {
-    let grammar = grammar();
-    if let Ok(scopes) =
-        arbeto::highlight::render(&grammar, "document", source, &highlight_rules(&grammar)?)
-    {
-        return Ok(scopes);
-    }
     let grammar = editing_grammar();
     let rules = highlight_rules(&grammar)?;
     let tree = grammar.parser().parse_recovering("document", source, 0);
-    Ok(arbeto::highlight::render_tree(tree.root(), &rules))
+    let root = tree.root();
+    let mut out = String::new();
+    arbeto::highlight::visit_layers(
+        root,
+        root.span(),
+        &rules,
+        |role| role == "string",
+        |span, role| {
+            writeln!(
+                out,
+                "{}..{} {role} {:?}",
+                span.start,
+                span.end,
+                &source[span.start..span.end]
+            )
+            .unwrap();
+        },
+    );
+    Ok(out)
+}
+
+#[test]
+fn escape_highlighting_resumes_the_string() {
+    let output = highlight(r#"<s><p>"a\nb"."#).unwrap();
+    assert!(output.contains("8..10 string.escape"), "{output}");
+    assert!(output.contains("10..12 string "), "{output}");
 }
 
 // Preserve the relationship between expanded triples and their shared
