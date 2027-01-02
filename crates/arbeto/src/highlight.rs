@@ -285,6 +285,74 @@ pub fn visit_layers<'r>(
     advance(&mut layers, window.end);
 }
 
+/// Highlight a host tree, handing `@inject.language` spellings to a
+/// caller-supplied highlighter. Select just the content, excluding any
+/// delimiters. The resolver receives the suffix after `inject.`, the full
+/// source slice and its file offset, and a callback for absolute runs.
+/// It may use a generated parser or a runtime grammar.
+///
+/// Emit ordered, non-overlapping runs inside the slice. Invalid, empty or
+/// overlapping runs are ignored. If the resolver emits no valid runs (for
+/// example an unknown language or a strict mismatch), the original role
+/// remains. Only whole runs overlapping `window` reach the caller.
+/// The host controls recursive injections and any nesting limit.
+///
+/// ```rust
+/// use arbeto::{Grammar, Selectors, Span, highlight};
+/// let host = Grammar::compile("
+///     rule snippet raw = `{` code `}`
+///     rule code raw token = [^}]+
+/// ")?;
+/// let rules = Selectors::highlights(&host, &[("", "code @inject.math")])?;
+/// let math = Grammar::compile("rule sum = number `+` number\nrule number token = [0-9]+")?;
+/// let numbers = Selectors::highlights(&math, &[("", "number @number")])?;
+/// let tree = host.parser().parse("snippet", "{1+23}", 40)?;
+/// let mut runs = Vec::new();
+/// highlight::visit_injected(tree.root(), tree.root().span(), &rules,
+///     |language, text, offset, emit| {
+///         if language == "math" {
+///             let _ = highlight::visit(&math, "sum", text, offset, &numbers,
+///                 |node, role| emit(node.span, role));
+///         }
+///     },
+///     |span, role| runs.push((span, role)),
+/// );
+/// assert_eq!(runs, [(Span::new(41, 42), "number"), (Span::new(43, 45), "number")]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn visit_injected<'s, 'r>(
+    root: SyntaxNode<'_, '_, 's>,
+    window: Span,
+    rules: &Selectors<'r>,
+    mut resolve: impl FnMut(&str, &'s str, usize, &mut dyn FnMut(Span, &'r str)),
+    mut emit: impl FnMut(Span, &'r str),
+) {
+    visit_tree_in(root, window, rules, |item, role| {
+        if let Some(language) = role.strip_prefix("inject.") {
+            let start = item.span.start;
+            let mut next = start;
+            resolve(language, item.text, start, &mut |span, scope| {
+                if span.start < next
+                    || span.start >= span.end
+                    || span.end > item.span.end
+                    || !item.text.is_char_boundary(span.start - start)
+                    || !item.text.is_char_boundary(span.end - start)
+                {
+                    return;
+                }
+                next = span.end;
+                if span.start < window.end && window.start < span.end {
+                    emit(span, scope);
+                }
+            });
+            if next != start {
+                return;
+            }
+        }
+        emit(item.span, role);
+    });
+}
+
 /// Highlight a recovered tree, trying a second rule only on skipped text.
 ///
 /// Use a parser and selectors for the same grammar as the tree. A
@@ -388,6 +456,40 @@ pub fn render_tree(root: SyntaxNode<'_, '_, '_>, rules: &Selectors<'_>) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn injections_cannot_escape_their_slice_or_cover_offscreen_gaps() {
+        let grammar = Grammar::compile("rule code raw token = [a-zπ]+").unwrap();
+        let rules = Selectors::highlights(&grammar, &[("", "code @inject.test")]).unwrap();
+        let tree = grammar.parser().parse("code", "πabc", 10).unwrap();
+        let mut out = Vec::new();
+        visit_injected(
+            tree.root(),
+            Span::new(12, 14),
+            &rules,
+            |_, _, _, emit| {
+                for span in [
+                    Span::new(0, 15),
+                    Span::new(10, 11),
+                    Span::new(10, 12),
+                    Span::new(11, 15),
+                    Span::new(14, 15),
+                ] {
+                    emit(span, "inner");
+                }
+            },
+            |s, r| out.push((s, r)),
+        );
+        assert!(out.is_empty());
+        visit_injected(
+            tree.root(),
+            Span::new(12, 14),
+            &rules,
+            |_, _, _, _| {},
+            |s, r| out.push((s, r)),
+        );
+        assert_eq!(out, [(Span::new(10, 15), "inject.test")]);
+    }
 
     #[test]
     fn viewport_keeps_ancestor_roles_and_whole_captures() {
