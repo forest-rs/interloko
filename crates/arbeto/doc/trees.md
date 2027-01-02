@@ -166,3 +166,52 @@ Read names and labels through `cursor.element()` and match on [`SyntaxKind`](cra
 filter the walk with `span.contains_span(node.span())`.
 Byte queries skip empty matches. For a zero-width selection, use
 [`SyntaxNode::smallest_covering_span`](crate::SyntaxNode::smallest_covering_span) to include them.
+
+## Editor queries
+
+Use separate [`Selectors`](crate::Selectors) tables for features that
+assign different roles to the same node. The names below are conventions
+for the host. Only the locals helper expects a particular vocabulary.
+
+| File | Example selection | Host operation |
+| --- | --- | --- |
+| Tags | `function @definition.function` and `function:name @name` | Navigate to the definition and display its captured name |
+| References | `call @reference.function` and `call:callee @name` | List call sites without resolving overloads |
+| Folds | `block @fold` | Fold a multi-line span |
+| Indentation | `block @indent.begin` and `block:close @indent.end` | Increase indentation inside the block and restore it on the closing line |
+| Text objects | `function @function.outer` and `function:body @function.inner` | Select the declaration or its body |
+| Locals | `block @local.scope` | [Resolve names](crate::locals) with lexical shadowing |
+
+The selector compiler checks the path against the grammar. Use a role
+validator to catch misspelled tool roles, too. A window restricts the
+matched nodes. Each match can still supply captures outside the window.
+
+```rust
+use arbeto::{Grammar, Selectors, Span};
+
+let grammar = Grammar::compile("
+    rule function = header `{` body:word `}`
+    rule header = `fn` name:word
+    rule word lexical token = [a-z]+
+")?;
+let tags = Selectors::compile(&grammar, "tags", &[("", "
+    function @definition.function
+    function > header:name @name
+")], |role| matches!(role, "definition.function" | "name"))?;
+let tree = grammar.parser().parse("function", "fn double {x}", 20)?;
+let window = Span::new(31, 32);
+let hit = tags.matches_in(tree.root(), window).next().unwrap();
+assert_eq!(hit.capture("name").unwrap().text(), "double");
+assert_eq!(hit.node.span(), Span::new(20, 33));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+For framed files, start with [`Document::regions_in`](crate::Document::regions_in).
+Pass each region root and the same file window to
+[`matches_in`](crate::Selectors::matches_in) or
+[`visit_tree_in`](crate::highlight::visit_tree_in).
+Use [`visit_layers`](crate::highlight::visit_layers) for nested colors,
+and [`visit_injected`](crate::highlight::visit_injected) when a content
+slice needs its own grammar. An opaque token has no descendants to query.
+For name resolution, begin at the enclosing scope so declarations before
+the viewport remain visible.

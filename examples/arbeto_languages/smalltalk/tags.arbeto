@@ -1,0 +1,12 @@
+// Capture every written part, so the editor can link a multi-keyword
+// selector to its separate occurrences without including the arguments.
+method @definition.method
+method > pattern > unary-pattern:selector @name
+method > pattern > binary-pattern:selector @name
+method > pattern > keyword-pattern:part @name
+unary-send @reference.method
+unary-send:selector @name
+binary-send @reference.method
+binary-send:selector @name
+keyword-send @reference.method
+keyword-send:part @name
