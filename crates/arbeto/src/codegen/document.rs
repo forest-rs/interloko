@@ -68,7 +68,12 @@ fn emit(
             .push_layer(parse_grammar_source(layer))
             .map_err(|e| GenerateError::Grammar(e.to_string()))?;
     }
-    let mut output = generate(&grammar, roots, multiple, |_| true)?;
+    let interface = if multiple {
+        super::Interface::Roots
+    } else {
+        super::Interface::Single
+    };
+    let mut output = generate(&grammar, roots, interface, |_| true)?;
     let name = if multiple {
         "root.name()".into()
     } else {

@@ -53,6 +53,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &["record", "property"],
         )?,
     )?;
+    fs::write(
+        out.join("typed.rs"),
+        codegen::typed_parser(&languages::arithmetic(), &["expr", "number"], |name| {
+            name != "atom"
+        })?,
+    )?;
     let editor = languages::editor();
     let scopes = arbeto::Selectors::highlights(&editor, &[("", languages::SCOPES)])?;
     fs::write(

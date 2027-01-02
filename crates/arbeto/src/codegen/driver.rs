@@ -243,7 +243,11 @@ fn emit_body(
                 continue;
             }
             Op::Bind(name) => {
-                code.line(format_args!("stack.bind(s, {});", rule.symbols.id(name)));
+                let selected = rule.reduce && rule.target.rule.shape != RuleShape::Token;
+                code.line(format_args!(
+                    "stack.bind(s, {}, {selected})?;",
+                    rule.symbols.id(name)
+                ));
                 continue;
             }
             Op::Accept => {
