@@ -132,3 +132,45 @@ fn captures_follow_the_winning_branch_and_bound_left_operand() {
     assert_eq!(out.0, before);
     assert_eq!(input, "1=99");
 }
+
+#[test]
+fn shared_allowance_rolls_back_prefixes_and_typed_output_at_every_cutoff() {
+    use arbeto::{ParseLimits, WorkBudget};
+    let mut parser = Parser::default();
+    let mut out = Output::default();
+    let source = "1 + 2 - 3";
+    let limits = ParseLimits::default();
+    let budget = WorkBudget::new(10000);
+    parser
+        .reduce_with_budget(Root::Expr, source, 31, &mut out, limits, &budget)
+        .unwrap();
+    let len = out.0.len();
+    assert!(len > 0);
+    for limit in 0..10000 - budget.remaining() {
+        let mut input = source;
+        let work = WorkBudget::new(limit);
+        let result =
+            parser.reduce_prefix_with_budget(Root::Expr, &mut input, 31, &mut out, limits, &work);
+        if let Err(error) = result {
+            assert!(matches!(error, ReduceError::WorkLimit { .. }));
+            assert_eq!(input, source);
+            assert_eq!(out.0.len(), len);
+        } else {
+            assert!(input.is_empty());
+            out.0.truncate(len);
+        }
+    }
+    let mut input = source;
+    let polls = core::cell::Cell::new(0);
+    let cancelled = || {
+        polls.set(polls.get() + 1);
+        polls.get() == 12
+    };
+    let work = WorkBudget::new(10000).with_cancellation(1, &cancelled);
+    let error = parser
+        .reduce_prefix_with_budget(Root::Expr, &mut input, 31, &mut out, limits, &work)
+        .unwrap_err();
+    assert!(matches!(error, ReduceError::Cancelled { .. }));
+    assert_eq!(input, source);
+    assert_eq!(out.0.len(), len);
+}

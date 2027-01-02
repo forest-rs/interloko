@@ -224,3 +224,50 @@ fn changing_page_boundaries_agrees_with_an_independent_flat_snapshot() {
         }
     }
 }
+
+#[test]
+fn late_budget_stops_preserve_the_snapshot_and_indexed_siblings() {
+    use crate::WorkBudget;
+    let grammar = crate::Grammar::compile("rule file = item+\nrule item = [a-z]+ `;`").unwrap();
+    let spans = [Span::new(1, 5), Span::new(6, 10)];
+    for mut doc in [
+        Document::new(grammar.parser(), "file"),
+        Document::with_subtrees(grammar.parser(), "file", "item").unwrap(),
+    ] {
+        let original = "|a;b;|c;d;";
+        doc.update_with_budget(0, original, &spans, &WorkBudget::new(5000))
+            .unwrap();
+        let first = doc.anchor_region(0).unwrap();
+        let text = "z;y;|w;x;";
+        let relative = [Span::new(0, 4), Span::new(5, 9)];
+        let mut success = false;
+        for limit in 0..500 {
+            let work = WorkBudget::new(limit);
+            match doc.splice_regions_with_budget(1, 0..2, Span::new(1, 10), text, &relative, &work)
+            {
+                Err(DocumentError::WorkLimit { offset }) => {
+                    assert!((1..=10).contains(&offset));
+                    assert_eq!(doc.resolve(&first).unwrap().root().text(), "a;b;");
+                    assert_eq!(doc.region(1).unwrap().root().text(), "c;d;");
+                }
+                Ok(_) => {
+                    success = true;
+                    break;
+                }
+                Err(error) => panic!("{error:?}"),
+            }
+        }
+        assert!(success);
+        let cancel = || true;
+        let work = WorkBudget::new(999).with_cancellation(1, &cancel);
+        assert_eq!(
+            doc.replace_region_with_budget(2, 1, "w;u;", &work),
+            Err(DocumentError::Cancelled { offset: 6 })
+        );
+        assert_eq!(doc.region(1).unwrap().root().text(), "w;x;");
+        doc.replace_region_with_budget(2, 1, "w;u;", &WorkBudget::new(999))
+            .unwrap();
+        assert_eq!(doc.region(1).unwrap().root().span(), Span::new(6, 10));
+        assert_eq!(doc.region(1).unwrap().root().text(), "w;u;");
+    }
+}

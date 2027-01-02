@@ -20,6 +20,7 @@ use pages::{Pages, Row};
 use alloc::{boxed::Box, vec::Vec};
 use core::{fmt, ops::Range};
 
+use crate::WorkBudget;
 use crate::matcher::{IndexedRule, LocalSyntax, SubtreeIndex, SubtreeWork};
 use crate::{
     Parse, ParseError, ParseErrorRef, ParseMetrics, Parser, RecoveryReport, Span, SyntaxNode,
@@ -282,10 +283,31 @@ pub enum DocumentError {
     OffsetOverflow,
     /// The revision counter cannot advance. Start a new document.
     RevisionExhausted,
+    /// The shared operation budget was exhausted before publication.
+    WorkLimit {
+        /// Absolute byte position of the denied operation.
+        offset: usize,
+    },
+    /// The host cancelled this update before publication.
+    Cancelled {
+        /// Absolute byte position where the parser polled.
+        offset: usize,
+    },
     /// A generated parser stopped before the update could commit.
     /// Ordinary mismatches instead produce region diagnostics.
     #[cfg(feature = "generated")]
     Generated(crate::ReduceError<core::convert::Infallible>),
+}
+
+impl DocumentError {
+    fn interruption(error: crate::ReduceError<core::convert::Infallible>) -> Self {
+        match error {
+            crate::ReduceError::WorkLimit { offset } => Self::WorkLimit { offset },
+            crate::ReduceError::Cancelled { offset } => Self::Cancelled { offset },
+            crate::ReduceError::OffsetOverflow => Self::OffsetOverflow,
+            _ => unreachable!("budget checks cannot report a grammar error"),
+        }
+    }
 }
 
 impl fmt::Display for DocumentError {
@@ -307,6 +329,8 @@ impl fmt::Display for DocumentError {
                 "cannot replace regions {start}..{end} at bytes {}..{}",
                 removed.start, removed.end
             ),
+            Self::WorkLimit { offset } => write!(f, "work limit reached at byte {offset}"),
+            Self::Cancelled { offset } => write!(f, "edit cancelled at byte {offset}"),
             Self::OffsetOverflow => f.write_str("document offset overflow"),
             #[cfg(feature = "generated")]
             Self::Generated(error) => error.fmt(f),
@@ -485,10 +509,36 @@ impl<'a, 'g> Document<'a, 'g> {
         source: &str,
         spans: &[Span],
     ) -> Result<DocumentChange, DocumentError> {
+        self.update_inner(revision, source, spans, None)
+    }
+
+    /// Update a snapshot under one work allowance for all changed records.
+    /// Matching, recovery and diagnostics share this budget. Framing,
+    /// snapshot comparison and position maintenance are outside it.
+    pub fn update_with_budget(
+        &mut self,
+        revision: u64,
+        source: &str,
+        spans: &[Span],
+        work: &WorkBudget<'_>,
+    ) -> Result<DocumentChange, DocumentError> {
+        self.update_inner(revision, source, spans, Some(work))
+    }
+
+    fn update_inner(
+        &mut self,
+        revision: u64,
+        source: &str,
+        spans: &[Span],
+        work: Option<&WorkBudget<'_>>,
+    ) -> Result<DocumentChange, DocumentError> {
+        if let Some(work) = work {
+            work.check().map_err(DocumentError::interruption)?;
+        }
         let revision = self.next_revision(revision)?;
         validate(source, spans)?;
         if self.regions.len() == 0 {
-            return self.load_snapshot(revision, source, spans);
+            return self.load_snapshot(revision, source, spans, work);
         }
         let same = |(old, span): &(&Row<'g>, &Span)| {
             old.region.root().text() == &source[span.start..span.end]
@@ -528,6 +578,7 @@ impl<'a, 'g> Document<'a, 'g> {
                 .iter()
                 .map(|s| (0, s.start, &source[s.start..s.end])),
             None,
+            work,
         )?;
         let mut prev = 0;
         let mut spans = spans.iter();
@@ -575,6 +626,35 @@ impl<'a, 'g> Document<'a, 'g> {
         inserted: &str,
         spans: &[Span],
     ) -> Result<DocumentChange, DocumentError> {
+        self.splice(revision, range, removed, inserted, spans, None)
+    }
+
+    /// Like [`Self::splice_regions`] with a shared parser budget. Stage all
+    /// incoming records before publication, even for a same-size splice.
+    pub fn splice_regions_with_budget(
+        &mut self,
+        revision: u64,
+        range: Range<usize>,
+        removed: Span,
+        inserted: &str,
+        spans: &[Span],
+        work: &WorkBudget<'_>,
+    ) -> Result<DocumentChange, DocumentError> {
+        self.splice(revision, range, removed, inserted, spans, Some(work))
+    }
+
+    fn splice(
+        &mut self,
+        revision: u64,
+        range: Range<usize>,
+        removed: Span,
+        inserted: &str,
+        spans: &[Span],
+        work: Option<&WorkBudget<'_>>,
+    ) -> Result<DocumentChange, DocumentError> {
+        if let Some(work) = work {
+            work.check().map_err(DocumentError::interruption)?;
+        }
         let revision = self.next_revision(revision)?;
         let invalid = DocumentError::InvalidSplice {
             start: range.start,
@@ -616,7 +696,7 @@ impl<'a, 'g> Document<'a, 'g> {
             prev = end;
             (width, removed.start + s.start, &inserted[s.start..s.end])
         });
-        let mut change = self.replace_window(revision, range, inputs, following)?;
+        let mut change = self.replace_window(revision, range, inputs, following, work)?;
         change.identity = self.identity.clone();
         self.source_len = len;
         Ok(change)
@@ -666,7 +746,21 @@ impl<'a, 'g> Document<'a, 'g> {
         index: usize,
         text: &str,
     ) -> Result<DocumentChange, DocumentError> {
-        self.replace(revision, index, text, false)
+        self.replace(revision, index, text, false, None)
+            .map(|(change, _)| change)
+    }
+
+    /// Replace one record under a shared work allowance. A generated
+    /// mismatch uses the remaining allowance for interpreted diagnostics
+    /// and recovery. A stop leaves the previous revision and anchors intact.
+    pub fn replace_region_with_budget(
+        &mut self,
+        revision: u64,
+        index: usize,
+        text: &str,
+        work: &WorkBudget<'_>,
+    ) -> Result<DocumentChange, DocumentError> {
+        self.replace(revision, index, text, false, Some(work))
             .map(|(change, _)| change)
     }
 
@@ -681,7 +775,7 @@ impl<'a, 'g> Document<'a, 'g> {
         index: usize,
         text: &str,
     ) -> Result<(DocumentChange, Option<SyntaxChange>), DocumentError> {
-        self.replace(revision, index, text, true)
+        self.replace(revision, index, text, true, None)
     }
 
     fn replace(
@@ -690,6 +784,7 @@ impl<'a, 'g> Document<'a, 'g> {
         index: usize,
         text: &str,
         compare: bool,
+        work: Option<&WorkBudget<'_>>,
     ) -> Result<(DocumentChange, Option<SyntaxChange>), DocumentError> {
         let revision = self.next_revision(revision)?;
         let (region, end) = self
@@ -697,6 +792,9 @@ impl<'a, 'g> Document<'a, 'g> {
             .get(index)
             .ok_or(DocumentError::UnknownRegion { index })?;
         let old = region.root();
+        if let Some(work) = work {
+            work.check().map_err(DocumentError::interruption)?;
+        }
         if old.text() == text {
             let end = self.regions.len();
             let mut change = self.begin_change(revision, end..end, 0);
@@ -714,6 +812,7 @@ impl<'a, 'g> Document<'a, 'g> {
             text,
             start: end - len,
             compare,
+            work,
         };
         let (nodes, difference) = self.regions.edit_one(index, |row| {
             #[cfg(feature = "generated")]
@@ -735,7 +834,7 @@ impl<'a, 'g> Document<'a, 'g> {
                 &mut self.scratch,
                 &mut row.region,
                 &edit,
-            );
+            )?;
             row.width = row.width - len + text.len();
             Ok::<_, DocumentError>((row.region.root().subtree_len(), difference))
         })?;
@@ -771,14 +870,23 @@ impl<'a, 'g> Document<'a, 'g> {
             .ok_or(DocumentError::RevisionExhausted)
     }
 
-    fn parse_record(&mut self, text: &str, _start: usize) -> Result<Record<'g>, DocumentError> {
+    fn parse_record(
+        &mut self,
+        text: &str,
+        start: usize,
+        work: Option<&WorkBudget<'_>>,
+    ) -> Result<Record<'g>, DocumentError> {
         #[cfg(feature = "generated")]
         if self.generated.is_some() {
-            return self.generate(text, _start);
+            return self.generate(text, start, work);
         }
-        Ok(self
-            .mode
-            .parse(&mut self.parser, self.rule, &mut self.scratch, text))
+        self.mode.parse(
+            &mut self.parser,
+            self.rule,
+            &mut self.scratch,
+            text,
+            work.map(|w| (start, w)),
+        )
     }
 
     fn replace_window<'s>(
@@ -787,23 +895,30 @@ impl<'a, 'g> Document<'a, 'g> {
         replaced: Range<usize>,
         mut inputs: impl ExactSizeIterator<Item = (usize, usize, &'s str)>,
         following: Option<usize>,
+        work: Option<&WorkBudget<'_>>,
     ) -> Result<DocumentChange, DocumentError> {
         let change = self.begin_change(revision, replaced.clone(), inputs.len());
-        if matches!(self.mode, Mode::Subtrees(_)) && inputs.len() == replaced.len() {
+        if work.is_none()
+            && matches!(self.mode, Mode::Subtrees(_))
+            && inputs.len() == replaced.len()
+        {
             let end = replaced.end + usize::from(following.is_some());
             self.regions.edit(replaced.start..end, &mut |row| {
                 if let Some((width, _, input)) = inputs.next() {
-                    self.mode.replace(
-                        &mut self.parser,
-                        self.rule,
-                        &mut self.scratch,
-                        &mut row.region,
-                        &Replacement {
-                            text: input,
-                            start: 0,
-                            compare: false,
-                        },
-                    );
+                    self.mode
+                        .replace(
+                            &mut self.parser,
+                            self.rule,
+                            &mut self.scratch,
+                            &mut row.region,
+                            &Replacement {
+                                text: input,
+                                start: 0,
+                                compare: false,
+                                work: None,
+                            },
+                        )
+                        .expect("unbudgeted indexed replacement");
                     row.width = width;
                 } else {
                     row.width = following.unwrap();
@@ -814,7 +929,7 @@ impl<'a, 'g> Document<'a, 'g> {
             // leave every earlier record and its coordinates untouched.
             let added = Pages::build(inputs.len(), &mut || {
                 let (width, start, text) = inputs.next().unwrap();
-                let region = self.parse_record(text, start)?;
+                let region = self.parse_record(text, start, work)?;
                 Ok::<_, DocumentError>(Row { width, region })
             })?;
             self.regions.splice(replaced, added, following);
@@ -879,6 +994,20 @@ fn validate(source: &str, spans: &[Span]) -> Result<usize, DocumentError> {
     Ok(bytes)
 }
 
+// Work stops need absolute positions. Retained diagnostics move with the record.
+fn local<'g, 's>(
+    mut parse: Parse<'g, 's>,
+    work: Option<(usize, &WorkBudget<'_>)>,
+) -> Parse<'g, 's> {
+    if let Some((start, _)) = work {
+        for error in &mut parse.errors {
+            error.span.start -= start;
+            error.span.end -= start;
+        }
+    }
+    parse
+}
+
 impl Mode {
     fn parse<'g>(
         self,
@@ -886,16 +1015,38 @@ impl Mode {
         rule: &'g str,
         scratch: &mut SubtreeWork,
         text: &str,
-    ) -> Record<'g> {
+        work: Option<(usize, &WorkBudget<'_>)>,
+    ) -> Result<Record<'g>, DocumentError> {
         let (parse, index) = match self {
             Self::Subtrees(item) => {
-                let (parse, index) = parser.inspect_edit(rule, text, 0, item, scratch, None);
+                let (parse, index) = parser
+                    .inspect_edit(rule, text, work, item, scratch, None)
+                    .map_err(DocumentError::interruption)?;
                 (parse, Some(index))
             }
-            Self::Inspect => (parser.inspect(rule, text, 0), None),
-            Self::Recover => (parser.parse_recovering(rule, text, 0), None),
+            Self::Inspect | Self::Recover => (self.inspect(parser, rule, text, work)?, None),
         };
-        Record::from_parse(parse, index)
+        Ok(Record::from_parse(local(parse, work), index))
+    }
+
+    fn inspect<'g, 's>(
+        self,
+        parser: &mut Parser<'_, 'g>,
+        rule: &'g str,
+        text: &'s str,
+        work: Option<(usize, &WorkBudget<'_>)>,
+    ) -> Result<Parse<'g, 's>, DocumentError> {
+        match (self, work) {
+            (Self::Inspect, None) => Ok(parser.inspect(rule, text, 0)),
+            (Self::Recover, None) => Ok(parser.parse_recovering(rule, text, 0)),
+            (Self::Inspect, Some((start, w))) => parser
+                .inspect_with_budget(rule, text, start, w)
+                .map_err(DocumentError::interruption),
+            (Self::Recover, Some((start, w))) => parser
+                .parse_recovering_with_budget(rule, text, start, w)
+                .map_err(DocumentError::interruption),
+            (Self::Subtrees(_), _) => unreachable!("indexed records require an edit index"),
+        }
     }
 
     fn replace<'g>(
@@ -905,21 +1056,25 @@ impl Mode {
         scratch: &mut SubtreeWork,
         region: &mut Record<'g>,
         edit: &Replacement<'_>,
-    ) -> Option<SyntaxChange> {
+    ) -> Result<Option<SyntaxChange>, DocumentError> {
         let text = edit.text;
+        let work = edit.work.map(|w| (edit.start, w));
         if let Self::Subtrees(item) = self {
             let details = region.details.as_mut().expect("indexed record");
             let previous = crate::matcher::Previous::edit(&region.tree, &details.index, text);
-            let (parse, index) = parser.inspect_edit(rule, text, 0, item, scratch, Some(previous));
+            let (parse, index) = parser
+                .inspect_edit(rule, text, work, item, scratch, Some(previous))
+                .map_err(DocumentError::interruption)?;
+            let parse = local(parse, work);
             let difference = edit.difference(region.tree.root_at(0), parse.root());
             (details.errors, region.metrics, details.recovery) =
                 scratch.replace(&mut region.tree, &mut details.index, parse, index);
-            difference
+            Ok(difference)
         } else {
-            let next = self.parse(parser, rule, scratch, text);
+            let next = self.parse(parser, rule, scratch, text, work)?;
             let difference = edit.difference(region.root(), next.root());
             *region = next;
-            difference
+            Ok(difference)
         }
     }
 }

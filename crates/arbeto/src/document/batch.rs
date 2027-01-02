@@ -43,7 +43,7 @@ impl<'g> RegionBatch<'_, 'g> {
     fn run(&self) -> Result<Part<'g>, DocumentError> {
         self.document
             .worker()
-            .build_part(self.source, self.spans, self.preceding_end)
+            .build_part(self.source, self.spans, self.preceding_end, None)
     }
 }
 
@@ -91,6 +91,7 @@ impl<'g> Document<'_, 'g> {
         source: &str,
         spans: &[Span],
         mut previous: usize,
+        work: Option<&crate::WorkBudget<'_>>,
     ) -> Result<Part<'g>, DocumentError> {
         let mut spans = spans.iter();
         let mut bytes = 0;
@@ -98,7 +99,7 @@ impl<'g> Document<'_, 'g> {
         let pages = Pages::build(spans.len(), &mut || {
             let span = spans.next().unwrap();
             let text = &source[span.start..span.end];
-            let region = self.parse_record(text, span.start)?;
+            let region = self.parse_record(text, span.start, work)?;
             bytes += text.len();
             nodes += region.root().subtree_len();
             let width = span.end - previous;
@@ -117,8 +118,9 @@ impl<'g> Document<'_, 'g> {
         revision: u64,
         source: &str,
         spans: &[Span],
+        work: Option<&crate::WorkBudget<'_>>,
     ) -> Result<DocumentChange, DocumentError> {
-        let part = self.build_part(source, spans, 0)?;
+        let part = self.build_part(source, spans, 0, work)?;
         Ok(self.install(revision, source.len(), part))
     }
 
@@ -166,7 +168,7 @@ impl<'g> Document<'_, 'g> {
         let mut bytes = validate(source, spans)?;
         let count = max_batches.min(spans.len());
         if count <= 1 {
-            return self.load_snapshot(revision, source, spans);
+            return self.load_snapshot(revision, source, spans, None);
         }
         let mut jobs = Vec::with_capacity(count);
         let mut remaining = spans;

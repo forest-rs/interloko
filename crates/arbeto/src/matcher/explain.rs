@@ -52,9 +52,11 @@ pub(super) fn explain<'p, 'g>(
     root: &'g str,
     source: &str,
     offset: usize,
+    budget: Option<&super::WorkBudget<'_>>,
 ) -> Option<ParseExplanation<'g>> {
     let (matched, failure) = {
         let mut ctx = storage.start(source, offset, grammar);
+        ctx.budget = budget;
         ctx.enable_retirement();
         match_region(&mut ctx, root)
     };
@@ -91,6 +93,7 @@ pub(super) fn explain<'p, 'g>(
     let prefix = trace.report.context.len();
     let result = {
         let mut ctx = storage.start(&source[failure.suffix - offset..], failure.suffix, grammar);
+        ctx.budget = budget;
         ctx.explanation = Some(&mut trace);
         interpret_rule(&mut ctx, lookup, name, 0, RuleUse::Root)
     };

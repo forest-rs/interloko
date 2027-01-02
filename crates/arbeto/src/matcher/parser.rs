@@ -3,8 +3,9 @@
 use super::reads::{RuleProfile, Sink, Trace};
 use alloc::{boxed::Box, vec::Vec};
 
-use super::{ParseContext, ParseStorage, SyntaxEvent, events};
+use super::{ParseContext, ParseStorage, ReduceError, SyntaxEvent, WorkBudget, events};
 use crate::{Grammar, GrammarError, ParseError, ParseMetrics};
+use core::convert::Infallible;
 
 /// Recovery work for one region, including unsuccessful editing attempts.
 ///
@@ -236,19 +237,48 @@ impl<'a, 'g> Parser<'a, 'g> {
         source_offset: usize,
         reducer: &mut R,
     ) -> Result<usize, crate::ReduceError<R::Error>> {
+        self.reduce_inner(root_rule, source, source_offset, reducer, None)
+    }
+
+    /// Reduce under a shared work allowance. Denial or cancellation rolls
+    /// back the reducer to its entry mark, including speculative callbacks.
+    pub fn reduce_with_budget<'s, R: crate::Reducer<'g, 's>>(
+        &mut self,
+        root_rule: &'g str,
+        source: &'s str,
+        source_offset: usize,
+        reducer: &mut R,
+        work: &WorkBudget<'_>,
+    ) -> Result<usize, ReduceError<R::Error>> {
+        self.reduce_inner(root_rule, source, source_offset, reducer, Some(work))
+    }
+
+    fn reduce_inner<'s, R: crate::Reducer<'g, 's>>(
+        &mut self,
+        root_rule: &'g str,
+        source: &'s str,
+        source_offset: usize,
+        reducer: &mut R,
+        work: Option<&WorkBudget<'_>>,
+    ) -> Result<usize, ReduceError<R::Error>> {
+        if let Some(w) = work {
+            w.begin(source_offset, source.len())?;
+        }
         let budget = self
             .reduction_limit
             .unwrap_or_else(|| super::reduction_budget(source.len()));
-        let direct = super::reduce::Direct::new(
+        let mut direct = super::reduce::Direct::new(
             &mut self.reduction,
             source,
             source_offset,
             budget,
             reducer,
         )?;
+        direct.budget = work;
         let mut context = self
             .storage
             .start_with(source, source_offset, self.grammar, direct);
+        context.budget = work;
         super::reduce::run(&mut context, root_rule)
     }
 
@@ -281,7 +311,30 @@ impl<'a, 'g> Parser<'a, 'g> {
             root_rule,
             source,
             source_offset,
+            None,
         )
+    }
+
+    /// Explain a mismatch using the caller's remaining work allowance.
+    /// Both strict recognition and the replay for context charge this budget.
+    pub fn explain_with_budget(
+        &mut self,
+        root_rule: &'g str,
+        source: &str,
+        source_offset: usize,
+        work: &WorkBudget<'_>,
+    ) -> Result<Option<super::ParseExplanation<'g>>, ReduceError<Infallible>> {
+        work.begin(source_offset, source.len())?;
+        let report = super::explain::explain(
+            &mut self.storage,
+            self.grammar,
+            root_rule,
+            source,
+            source_offset,
+            Some(work),
+        );
+        work.check()?;
+        Ok(report)
     }
 
     /// Parse the entire region into a tree you can navigate more than once.
@@ -333,6 +386,50 @@ impl<'a, 'g> Parser<'a, 'g> {
         source_offset: usize,
     ) -> super::Parse<'g, 's> {
         super::syntax::parse(&mut self.start(source, source_offset), root_rule, None)
+    }
+
+    /// Inspect under a shared work allowance, including diagnostic replay.
+    /// Syntax errors belong to the parse. An interrupted parse returns no tree.
+    pub fn inspect_with_budget<'s>(
+        &mut self,
+        root_rule: &'g str,
+        source: &'s str,
+        source_offset: usize,
+        work: &WorkBudget<'_>,
+    ) -> Result<super::Parse<'g, 's>, ReduceError<Infallible>> {
+        self.tree_with_budget(root_rule, source, source_offset, work, None)
+    }
+
+    /// Like [`Self::parse_recovering`] with one work allowance for recognition
+    /// and all recovery queries. The recovery attempt limit also applies.
+    pub fn parse_recovering_with_budget<'s>(
+        &mut self,
+        root_rule: &'g str,
+        source: &'s str,
+        source_offset: usize,
+        work: &WorkBudget<'_>,
+    ) -> Result<super::Parse<'g, 's>, ReduceError<Infallible>> {
+        self.tree_with_budget(
+            root_rule,
+            source,
+            source_offset,
+            work,
+            Some(self.recovery_limit),
+        )
+    }
+
+    fn tree_with_budget<'s>(
+        &mut self,
+        root_rule: &'g str,
+        source: &'s str,
+        source_offset: usize,
+        work: &WorkBudget<'_>,
+        recovery: Option<usize>,
+    ) -> Result<super::Parse<'g, 's>, ReduceError<Infallible>> {
+        work.begin(source_offset, source.len())?;
+        let mut context = self.start(source, source_offset);
+        context.budget = Some(work);
+        super::syntax::try_parse(&mut context, root_rule, recovery)
     }
 
     /// Inspect a region and observe input dependencies in completion order.
@@ -396,11 +493,15 @@ impl<'a, 'g> Parser<'a, 'g> {
         &mut self,
         root: &'g str,
         source: &'s str,
-        offset: usize,
+        work: Option<(usize, &WorkBudget<'_>)>,
         rule: super::IndexedRule,
         scratch: &mut super::SubtreeWork,
         previous: Option<super::Previous<'_, 'g>>,
-    ) -> (super::Parse<'g, 's>, super::SubtreeIndex) {
+    ) -> Result<(super::Parse<'g, 's>, super::SubtreeIndex), ReduceError<Infallible>> {
+        let offset = work.map_or(0, |(start, _)| start);
+        if let Some((_, w)) = work {
+            w.begin(offset, source.len())?;
+        }
         let buffers = self.reads.get_or_insert_with(Default::default);
         let mut index = if previous.is_some() {
             scratch.take_index()
@@ -411,16 +512,17 @@ impl<'a, 'g> Parser<'a, 'g> {
             let mut edit = super::Edit::new(rule.id, scratch, previous, &mut index);
             let mut trace = Trace::new(source, offset, Sink::Index, buffers);
             let mut context = self.storage.start(source, offset, self.grammar);
+            context.budget = work.map(|(_, w)| w);
             context.reads = Some(&mut trace);
             context.edit = Some(&mut edit);
-            super::syntax::parse(
+            super::syntax::try_parse(
                 &mut context,
                 root,
                 rule.recover.then_some(self.recovery_limit),
-            )
+            )?
         };
         index.finish(&parse);
-        (parse, index)
+        Ok((parse, index))
     }
 
     /// Parse a top-level `item*` or `item+`, resuming at the next consuming

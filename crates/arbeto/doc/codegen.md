@@ -343,9 +343,11 @@ assert_eq!(change.reused_bytes, 5);
 The generated parser handles each changed record. On a mismatch the
 runtime parser inspects that record to explain the error. Use
 `language.document_with_limits(limits)` to bound generated recognition
-per record. Exceeding a limit rejects the whole update. The limit does
-not cover the runtime diagnostic pass. For recovery inside a record or reuse of
-its subtrees, see [`Document`](crate::Document).
+per record. Exceeding a limit rejects the whole update. To include
+runtime diagnostics and recovery, use a [`WorkBudget`](crate::WorkBudget)
+with [`Document::update_with_budget`](crate::Document::update_with_budget),
+[`replace_region_with_budget`](crate::Document::replace_region_with_budget)
+or [`splice_regions_with_budget`](crate::Document::splice_regions_with_budget).
 
 For multiple independent kinds of region, [`document_roots`] generates
 one module. For example, call `language.document(Root::Record)` for an
@@ -363,6 +365,27 @@ list reader could generate a parser named `list` from these rules.
 rule list = nest(`[`, (value (`,` value)*)?, `]`)
 rule value = list | [0-9]+
 ```
+
+For an operation spanning multiple calls, pass the same
+[`WorkBudget`](crate::WorkBudget) to `parse_with_budget`, `reduce_with_budget`
+or `reduce_prefix_with_budget` after the per-call `ParseLimits`. A generated
+mismatch and its explanation can then share an allowance.
+
+```rust,ignore
+let work = arbeto::WorkBudget::new(50_000).with_cancellation(512, &cancelled);
+let limits = arbeto::ParseLimits::default().with_nesting(64);
+if let Err(error) = list::parse_with_budget(source, offset, limits, &work) {
+    if !error.is_mismatch() {
+        return Err(error);
+    }
+    let report = grammar.parser().explain_with_budget("list", source, offset, &work)?;
+    // Display the mismatch at its original file offset.
+}
+```
+
+A local limit stops that call. The shared allowance counts work across
+failed calls, callbacks and retries. A cancellation or exhausted shared
+budget stays stopped. Start a fresh budget for the next operation.
 
 The caller can set separate work and nesting limits for each generated
 `parse_with_limits`, `reduce_with_limits` or `reduce_prefix_with_limits` call.
@@ -458,6 +481,8 @@ fn diagnostic(error: ReduceError<Infallible>, text: &str, base: usize) -> (Span,
 # assert_eq!(diagnostic(stop, "1 ? 3", 20).0, Span::new(21, 21));
 ```
 
-The diagnostic pass is extra work outside the generated parser's budget.
-Skip it when the budget must cover the entire operation. Retrying every
-failure with `.or_else(|_| ...)` can bypass limits or discard cancellation.
+Per-call limits apply only to generated recognition. Pass one
+[`WorkBudget`](crate::WorkBudget) through recognition and
+[`Parser::explain_with_budget`](crate::Parser::explain_with_budget)
+to include diagnostics. Only replay a mismatch. Retrying every failure
+with `.or_else(|_| ...)` can bypass limits or discard cancellation.

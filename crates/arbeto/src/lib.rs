@@ -80,6 +80,7 @@ pub use line_index::{LineIndex, Position, PositionEncoding};
 pub use matcher::{
     CollectInto, Parse, ParseExplanation, Parser, RecoveryReport, ReduceError, Reducer, Reduction,
     RuleContext, RuleProfile, RuleRead, SyntaxElement, SyntaxEvent, SyntaxNode, SyntaxTree,
+    WorkBudget,
 };
 pub use selectors::{SelectorError, SelectorErrorKind, SelectorMatch, Selectors};
 pub use source::{

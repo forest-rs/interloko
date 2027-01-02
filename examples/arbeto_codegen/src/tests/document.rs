@@ -357,3 +357,44 @@ fn generated_changes_compare_scratch_before_overwrite_and_survive_limits() {
     let (_, fixed) = doc.replace_region_with_diff(3, 0, "[22]").unwrap();
     assert_eq!(fixed.unwrap().kind, SyntaxChangeKind::Structure);
 }
+
+#[test]
+fn editing_fallback_consumes_the_same_budget_before_publishing() {
+    use arbeto::WorkBudget;
+    let language = records::Language::new().unwrap();
+    let open = || {
+        let mut doc = language
+            .recovering_document(records::Root::Record, "editing", ParseLimits::default(), 4)
+            .unwrap();
+        doc.update(0, "...a{x=y;}", &[Span::new(3, 10)]).unwrap();
+        doc
+    };
+    let damaged = "b{x=y;?;z=w;}";
+    let mut success = open();
+    let allowance = WorkBudget::new(10_000);
+    success
+        .replace_region_with_budget(1, 0, damaged, &allowance)
+        .unwrap();
+    let expected = success.region(0).unwrap();
+    assert!(expected.has_errors());
+    assert_eq!(
+        expected.errors().next().unwrap().span.start,
+        3 + damaged.find('?').unwrap()
+    );
+    let mut doc = open();
+    let anchor = doc.anchor_region(0).unwrap();
+    for limit in 0..10_000 - allowance.remaining() {
+        let work = WorkBudget::new(limit);
+        let Err(DocumentError::WorkLimit { offset }) =
+            doc.replace_region_with_budget(1, 0, damaged, &work)
+        else {
+            panic!("accepted with {limit}")
+        };
+        assert!((3..=3 + damaged.len()).contains(&offset));
+        assert_eq!(doc.resolve(&anchor).unwrap().root().text(), "a{x=y;}");
+        assert_eq!(doc.revision(), 1);
+    }
+    doc.replace_region(1, 0, damaged).unwrap();
+    assert_eq!(doc.region(0).unwrap().root(), expected.root());
+    assert!(doc.region(0).unwrap().errors().eq(expected.errors()));
+}

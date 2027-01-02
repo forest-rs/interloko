@@ -66,17 +66,19 @@ impl Scratch {
         };
         self.nodes = 0;
         self.reused = 0;
-        let (parse, next) = parser.inspect_edit(
-            root,
-            &tree.source,
-            0,
-            IndexedRule {
-                id: item,
-                recover: false,
-            },
-            self,
-            Some(previous),
-        );
+        let (parse, next) = parser
+            .inspect_edit(
+                root,
+                &tree.source,
+                None,
+                IndexedRule {
+                    id: item,
+                    recover: false,
+                },
+                self,
+                Some(previous),
+            )
+            .expect("unbudgeted append");
         tree.table = parse.table;
         self.entries = core::mem::replace(&mut tree.entries, parse.entries);
         self.entries.clear();

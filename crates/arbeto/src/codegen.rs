@@ -130,8 +130,8 @@ impl core::error::Error for GenerateError {}
 /// Success advances the slice past leading trivia and one root match,
 /// leaving trailing trivia untouched. A root matching zero bytes gives
 /// `NoMatch`. Failure leaves the slice and earlier output intact. Pass
-/// the current absolute byte offset on every call. Each call has its
-/// own allowance, so subtract the work returned for a shared budget.
+/// the current absolute byte offset on every call. Use `reduce_prefix_with_budget`
+/// with the same [`crate::WorkBudget`] to charge retries and multiple records.
 pub fn parser(grammar: &Grammar<'_>, root: &str) -> Result<String, GenerateError> {
     parser_with_reductions(grammar, root, |_| true)
 }
@@ -292,6 +292,7 @@ pub struct Parser {{ tree: ::arbeto::__generated::Tree, {fields} {storage} {triv
             "",
             "",
             "::arbeto::ParseLimits::default()",
+            "None",
             "the default limits",
         ),
         (
@@ -299,27 +300,43 @@ pub struct Parser {{ tree: ::arbeto::__generated::Tree, {fields} {storage} {triv
             ", limits: ::arbeto::ParseLimits",
             ", limits",
             "limits",
+            "None",
             "independent work and nesting limits",
+        ),
+        (
+            "_with_budget",
+            ", limits: ::arbeto::ParseLimits, work: &::arbeto::WorkBudget<'_>",
+            ", limits, work",
+            "limits",
+            "Some(work)",
+            "per-call limits and a shared operation budget",
         ),
         (
             "_with_limit",
             ", limit: usize",
             ", limit",
             "::arbeto::ParseLimits::default().with_work(limit)",
+            "None",
             "an explicit work allowance",
         ),
     ];
     writeln!(output, r#"
 #[allow(dead_code, reason = "consumers choose which parser entry points to use")]
 impl Parser {{
-    fn match_tree(&mut self, {root_arg}mut source: &str, offset: usize, limits: ::arbeto::ParseLimits)
+    fn match_tree(&mut self, {root_arg}mut source: &str, offset: usize, limits: (::arbeto::ParseLimits, Option<&::arbeto::WorkBudget<'_>>))
         -> Result<(), ReduceError<::core::convert::Infallible>>
     {{
         const NAMES: &[&str] = &{names:?};
         static KINDS: [::arbeto::SyntaxKind<'static>; {size}] =
             ::arbeto::__generated::Tree::kinds(NAMES, {decl});
         self.tree.start(NAMES, &KINDS);
-        State::run::<false>(&mut source, offset, &mut self.tree, (None, {trivia}), limits, {skip}, |s| {call})?;
+        let (limits, work) = limits;
+        if let Some(work) = work {{
+            let out = &mut ::arbeto::__generated::Metered(&mut self.tree, work);
+            State::run::<false>(&mut source, offset, out, (None, {trivia}), limits, {skip}, |s| {call})?;
+        }} else {{
+            State::run::<false>(&mut source, offset, &mut self.tree, (None, {trivia}), limits, {skip}, |s| {call})?;
+        }}
         Ok(())
     }}
 
@@ -338,21 +355,21 @@ impl Parser {{
         limits: ::arbeto::ParseLimits, inspect: impl FnOnce(&::arbeto::Parse<'static, 's>) -> T)
         -> Result<T, ReduceError<::core::convert::Infallible>>
     {{
-        self.match_tree({pass_root}source, offset, limits)?;
+        self.match_tree({pass_root}source, offset, (limits, None))?;
         Ok(self.tree.scoped(source, offset, inspect))
     }}
 }}"#).unwrap();
-    for (suffix, arg, _, budget, kind) in limits {
+    for (suffix, arg, _, budget, work, kind) in limits {
         writeln!(
             output,
             r#"
 /// Parse a complete source region into a lossless tree with {kind}.
 #[allow(dead_code, reason = "consumers choose which parser entry points to use")]
-pub fn parse{suffix}({root_arg}source: &str, offset: usize{arg})
-    -> Result<::arbeto::Parse<'static, '_>, ReduceError<::core::convert::Infallible>>
+pub fn parse{suffix}<'s>({root_arg}source: &'s str, offset: usize{arg})
+    -> Result<::arbeto::Parse<'static, 's>, ReduceError<::core::convert::Infallible>>
 {{
     let mut parser = Parser::default();
-    parser.match_tree({pass_root}source, offset, {budget})?;
+    parser.match_tree({pass_root}source, offset, ({budget}, {work}))?;
     Ok(parser.tree.into_parse(source, offset))
 }}
 
@@ -362,7 +379,7 @@ impl Parser {{
     pub fn parse{suffix}<'s>(&mut self, {root_arg}source: &'s str, offset: usize{arg})
         -> Result<::arbeto::Parse<'static, 's>, ReduceError<::core::convert::Infallible>>
     {{
-        self.match_tree({pass_root}source, offset, {budget})?;
+        self.match_tree({pass_root}source, offset, ({budget}, {work}))?;
         Ok(self.tree.finish(source, offset))
     }}
 }}"#
@@ -380,8 +397,13 @@ impl Parser {{
         let prefix = !suffix.is_empty();
         let input = if prefix { "&mut &'s str" } else { "&'s str" };
         let binding = if prefix { "" } else { "mut " };
-        for (limit, arg, pass, budget, kind) in limits {
+        for (limit, arg, pass, budget, _, kind) in limits {
             let name = alloc::format!("reduce{suffix}{limit}");
+            let metered = if limit == "_with_budget" {
+                "let out = &mut ::arbeto::__generated::Metered(out, work);"
+            } else {
+                ""
+            };
             let args = alloc::format!("source: {input}, offset: usize, out: &mut R{arg}");
             writeln!(output, r#"
 /// {description} with {kind}.
@@ -400,6 +422,7 @@ impl Parser {{
     {{
         let replay = {replay};
         {adapt}
+        {metered}
         State::run::<{prefix}>({cursor}, offset, out, (replay, {trivia}), {budget}, {skip}, |s| {call})
     }}
 }}"#).unwrap();
