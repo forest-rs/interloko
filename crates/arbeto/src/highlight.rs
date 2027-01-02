@@ -338,10 +338,9 @@ where
         while parents.last().is_some_and(|e| e.span.end <= span.start) {
             parents.pop();
         }
-        let scope = match (element.kind, parents.last()) {
-            (SyntaxKind::RecoveryError, _) => Some("error"),
-            (_, Some(&parent)) => rules.child(parent, element),
-            (_, None) => rules.get(element),
+        let scope = match element.kind {
+            SyntaxKind::RecoveryError => Some("error"),
+            _ => rules.resolve(&parents, element),
         };
         if let Some(scope) = scope {
             emit(element, scope);

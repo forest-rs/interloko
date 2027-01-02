@@ -609,6 +609,37 @@ mod query {
 }
 
 #[test]
+fn generated_context_and_guards_match_the_interpreter() {
+    use arbeto::{Selectors, highlight};
+    let grammar = languages::editor();
+    let live = Selectors::highlights(&grammar, &[("", languages::SCOPES)]).unwrap();
+    let text = "self // note\n=001; other=42;";
+    let tree = editor::parse(editor::Root::File, text, 20).unwrap();
+    let mut output = alloc::vec::Vec::new();
+    highlight::visit_tree(tree.root(), &editor::SELECTORS, |e, r| {
+        output.push((e.text, r))
+    });
+    assert_eq!(
+        output,
+        [
+            ("self", "builtin"),
+            ("// note", "comment.doc"),
+            ("=", "operator"),
+            ("001", "number.padded"),
+            ("other", "property"),
+            ("=", "operator"),
+            ("42", "number")
+        ]
+    );
+    let mut expected = alloc::vec::Vec::new();
+    highlight::visit(&grammar, "file", text, 20, &live, |e, r| {
+        expected.push((e.text, r))
+    })
+    .unwrap();
+    assert_eq!(output, expected);
+}
+
+#[test]
 fn generated_tables_match_live_scopes_and_preserve_query_captures() {
     use alloc::vec::Vec;
     use arbeto::{Selectors, highlight};

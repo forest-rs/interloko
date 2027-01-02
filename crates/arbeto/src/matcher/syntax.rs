@@ -249,6 +249,14 @@ impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
         &self.entries[..self.subtree_len()]
     }
 
+    // Track nesting during preorder queries, including zero-width nodes
+    // that share the same byte span. Both cursors borrow the same index.
+    pub(crate) fn encloses(self, other: Self) -> bool {
+        self.subtree()
+            .as_ptr_range()
+            .contains(&other.entries.as_ptr())
+    }
+
     /// Returns the kind, spelling, absolute span, binding and alternative label.
     #[must_use]
     #[inline]
