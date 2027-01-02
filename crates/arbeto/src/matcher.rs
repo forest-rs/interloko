@@ -20,7 +20,7 @@ use arena::Record;
 pub use events::{SyntaxElement, SyntaxEvent};
 pub use explain::{ParseExplanation, RuleContext};
 pub use parser::{Parser, RecoveryReport};
-pub use reads::RuleRead;
+pub use reads::{RuleProfile, RuleRead};
 pub use reduce::{CollectInto, ReduceError, Reducer, Reduction};
 pub(crate) use syntax::LocalSyntax;
 use syntax::reuse::Edit;
@@ -1380,6 +1380,9 @@ fn enter_rule<'p, 'g>(
             RuleMatch::Rejected => Err(ParseFailure::rejected(position)),
         };
         context.metrics.memo_hits = context.metrics.memo_hits.saturating_add(1);
+        if let Some(reads) = &mut context.reads {
+            reads.hit(id);
+        }
         return result.map(ControlFlow::Break);
     }
     context.metrics.memo_misses = context.metrics.memo_misses.saturating_add(1);
@@ -2373,6 +2376,7 @@ fn enter_application<'p, 'g, 's, O: Output<'g, 's>>(
     {
         context.metrics.memo_hits = context.metrics.memo_hits.saturating_add(1);
         if let Some(reads) = &mut context.reads {
+            reads.hit(resolved.id);
             reads.through(reads.memo.applications[slot]);
         }
         let applied = result.as_ref().map_err(Clone::clone)?;

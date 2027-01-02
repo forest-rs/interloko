@@ -29,6 +29,63 @@ pub struct RuleRead {
     pub in_trivia: bool,
 }
 
+/// Recognition work attributed to a declaration by [`crate::Parser::profile`].
+///
+/// Each evaluation includes its children, even those abandoned by backtracking.
+/// Byte counts sum the lengths of [`RuleRead::examined`] ranges, so they can
+/// overlap. They measure the reach of a decision, not memory traffic or time.
+/// Counters saturate at [`usize::MAX`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct RuleProfile {
+    /// Resolve this in the grammar that was profiled with [`crate::Grammar::declaration`].
+    pub declaration: DeclarationId,
+    /// Completed evaluations, excluding memo hits and first-byte rejections.
+    pub evaluations: usize,
+    /// Evaluations that did not match.
+    pub failures: usize,
+    /// Cached results reused, including cached failures.
+    pub memo_hits: usize,
+    /// Total bytes examined across evaluations.
+    pub examined_bytes: usize,
+    /// Bytes examined by failed evaluations alone.
+    pub failed_bytes: usize,
+    /// Bytes examined beyond the matched end on successful evaluations.
+    pub lookahead_bytes: usize,
+}
+
+impl RuleProfile {
+    pub(super) fn new(index: usize) -> Self {
+        Self {
+            declaration: DeclarationId(index),
+            evaluations: 0,
+            failures: 0,
+            memo_hits: 0,
+            examined_bytes: 0,
+            failed_bytes: 0,
+            lookahead_bytes: 0,
+        }
+    }
+
+    fn observe(&mut self, read: RuleRead) {
+        self.evaluations = self.evaluations.saturating_add(1);
+        let bytes = read.examined.end - read.examined.start;
+        self.examined_bytes = self.examined_bytes.saturating_add(bytes);
+        if let Some(end) = read.matched_end {
+            self.lookahead_bytes = self.lookahead_bytes.saturating_add(read.examined.end - end);
+        } else {
+            self.failures = self.failures.saturating_add(1);
+            self.failed_bytes = self.failed_bytes.saturating_add(bytes);
+        }
+    }
+}
+
+pub(super) enum Sink<'a> {
+    Index,
+    Reads(&'a mut dyn FnMut(RuleRead)),
+    Profile(&'a mut [RuleProfile]),
+}
+
 /// Keep only one high-water mark per active evaluation. Returning to
 /// a caller merges it even on failure. Backtracking never rewinds reads.
 /// One past the slice length encodes a probe of EOF, separately from
@@ -36,7 +93,7 @@ pub struct RuleRead {
 pub(super) struct Trace<'a, 's> {
     source: &'s str,
     offset: usize,
-    emit: Option<&'a mut dyn FnMut(RuleRead)>,
+    sink: Sink<'a>,
     end: usize,
     pub(super) memo: &'a mut Buffers,
 }
@@ -55,7 +112,7 @@ impl<'a, 's> Trace<'a, 's> {
     pub(super) fn new(
         source: &'s str,
         offset: usize,
-        emit: Option<&'a mut dyn FnMut(RuleRead)>,
+        sink: Sink<'a>,
         memo: &'a mut Buffers,
     ) -> Self {
         // A callback can unwind with unfinished evaluations on the stack.
@@ -66,9 +123,16 @@ impl<'a, 's> Trace<'a, 's> {
         Self {
             source,
             offset,
-            emit,
+            sink,
             end: 0,
             memo,
+        }
+    }
+
+    pub(super) fn hit(&mut self, id: DeclarationId) {
+        if let Sink::Profile(rows) = &mut self.sink {
+            let row = &mut rows[id.index()];
+            row.memo_hits = row.memo_hits.saturating_add(1);
         }
     }
 
@@ -96,17 +160,20 @@ impl<'a, 's> Trace<'a, 's> {
     ) -> (usize, usize) {
         let (start, end) = self.pop();
         debug_assert!(matched_end.is_none_or(|matched| matched <= end));
-        if let Some(emit) = &mut self.emit {
-            emit(RuleRead {
-                declaration,
-                examined: Span::new(
-                    self.offset + start,
-                    self.offset + self.source.ceil_char_boundary(end),
-                ),
-                matched_end: matched_end.map(|pos| self.offset + pos),
-                read_eof: end > self.source.len(),
-                in_trivia,
-            });
+        let read = || RuleRead {
+            declaration,
+            examined: Span::new(
+                self.offset + start,
+                self.offset + self.source.ceil_char_boundary(end),
+            ),
+            matched_end: matched_end.map(|pos| self.offset + pos),
+            read_eof: end > self.source.len(),
+            in_trivia,
+        };
+        match &mut self.sink {
+            Sink::Reads(emit) => emit(read()),
+            Sink::Profile(rows) => rows[declaration.index()].observe(read()),
+            Sink::Index => {}
         }
         (start, end)
     }
@@ -260,6 +327,27 @@ mod tests {
                     named(&grammar, &reads, "child").matched_end,
                     (predicate == "&").then_some(20)
                 );
+                let (parse, rows) = grammar.parser().profile("root", "abc!xx", 19);
+                assert_eq!(parse, grammar.parser().inspect("root", "abc!xx", 19));
+                assert_eq!(
+                    rows.iter().map(|r| r.evaluations).sum::<usize>(),
+                    reads.len()
+                );
+                assert_eq!(
+                    rows.iter().map(|r| r.memo_hits).sum::<usize>(),
+                    parse.metrics.memo_hits
+                );
+                let cached = if callee == "child" { "child" } else { "id" };
+                let row = rows
+                    .iter()
+                    .find(|r| r.declaration == named(&grammar, &reads, cached).declaration)
+                    .unwrap();
+                assert_eq!(row.memo_hits, 1);
+                assert_eq!(row.evaluations, 1);
+                assert_eq!(row.examined_bytes, 4);
+                assert_eq!(row.failures, usize::from(predicate == "!"));
+                assert_eq!(row.failed_bytes, if predicate == "!" { 4 } else { 0 });
+                assert_eq!(row.lookahead_bytes, if predicate == "&" { 3 } else { 0 });
                 // No event on a cache hit, including the failed application.
                 assert_eq!(
                     reads.len(),

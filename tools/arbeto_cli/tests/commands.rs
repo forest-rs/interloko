@@ -116,3 +116,15 @@ fn reject_unused_or_conflicting_flags() {
         assert!(out.is_empty() && !err.is_empty());
     }
 }
+
+#[test]
+fn profile_prints_work_even_for_a_rejected_sample() {
+    let args = ["profile", JSON, "--root", "document"];
+    for (input, success) in [("[true]", true), ("[true,]", false)] {
+        let (report, error) = run(&args, input, success);
+        assert!(report.starts_with("failed_bytes"));
+        assert!(report.lines().any(|line| line.ends_with("  document")));
+        assert!(report.lines().any(|line| line.ends_with("  value")));
+        assert_eq!(error.is_empty(), success);
+    }
+}

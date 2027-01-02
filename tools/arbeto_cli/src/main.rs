@@ -108,6 +108,42 @@ fn sample<'g>(
                 return Err(format!("{path}: {}", diagnostic(report)).into());
             }
         }
+        Mode::Profile => {
+            use std::cmp::Reverse;
+            let (parsed, mut rows) = grammar.parser().profile(root, source, 0);
+            rows.sort_unstable_by_key(|r| {
+                (
+                    Reverse(r.failed_bytes),
+                    Reverse(r.examined_bytes),
+                    r.declaration,
+                )
+            });
+            writeln!(
+                out,
+                "failed_bytes  lookahead   examined      evals   failures  memo_hits  id  rule"
+            )?;
+            for r in rows {
+                let decl = grammar
+                    .declaration(r.declaration)
+                    .expect("profiled declaration");
+                writeln!(
+                    out,
+                    "{:12} {:10} {:10} {:10} {:10} {:10} {:3}  {}",
+                    r.failed_bytes,
+                    r.lookahead_bytes,
+                    r.examined_bytes,
+                    r.evaluations,
+                    r.failures,
+                    r.memo_hits,
+                    r.declaration.index(),
+                    decl.name
+                )?;
+            }
+            out.flush()?;
+            if let Some(error) = parsed.errors.first() {
+                return Err(format!("{path}: {error}").into());
+            }
+        }
         Mode::Parse => {
             let mut depth = 0usize;
             let mut status = Ok(());
