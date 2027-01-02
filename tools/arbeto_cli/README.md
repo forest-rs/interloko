@@ -14,6 +14,22 @@ Each command takes a base grammar followed by any layers in composition
 order. For commands that read a sample, omit `--input` or pass `--input -`
 to read stdin. Output goes to stdout. Ranges are half-open UTF-8 byte offsets.
 
+## Find expensive decisions
+
+```sh
+arbeto profile --root method --input "$st/select.st" "$st/smalltalk.arbeto"
+```
+
+Start with the rules that examined the most bytes before failing.
+A large `lookahead` count means successful matches probed far beyond
+where they ended. Check for alternatives that share a long prefix.
+The declaration ID distinguishes overrides with the same name.
+
+The interpreter includes child probes in their parents, so byte counts
+overlap. First-byte rejections skip evaluation and memo hits have their
+own column. A failed sample still prints a report. Measure the generated
+parser separately when tuning a compiled application.
+
 ## Explore a grammar
 
 ```sh

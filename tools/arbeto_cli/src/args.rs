@@ -5,6 +5,7 @@ Usage: arbeto COMMAND [OPTIONS] BASE.arbeto [LAYER.arbeto ...]
 
   check                                     Validate a grammar and its layers
   parse      --root NAME                    Show a lossless syntax tree
+  profile    --root NAME                    Rank rules by failed recognition work
   query      --root NAME --selectors FILE   Group nodes and their captures
   highlight  --root NAME --selectors FILE   Show highlighted source ranges
   railroad   [--rule NAME | --root NAME]    Draw linked HTML, one SVG (--rule)
@@ -30,6 +31,7 @@ pub enum Command {
 
 pub enum Mode {
     Parse,
+    Profile,
     Query(String),
     Highlight(String),
     Trace,
@@ -68,9 +70,10 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<(Command, Vec<Str
         "check" => Command::Check,
         "codegen" => Command::Generate(required("--root")?),
         "railroad" if !has_root => Command::Diagram(flags.remove("--rule")),
-        "parse" | "query" | "highlight" | "railroad" => {
+        "parse" | "profile" | "query" | "highlight" | "railroad" => {
             let root = required("--root")?;
             let mode = match name.as_str() {
+                "profile" => Mode::Profile,
                 "query" => Mode::Query(required("--selectors")?),
                 "highlight" => Mode::Highlight(required("--selectors")?),
                 "railroad" => Mode::Trace,

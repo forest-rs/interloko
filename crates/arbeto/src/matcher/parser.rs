@@ -1,6 +1,7 @@
 //! Reuse match storage while keeping the result independent of the parser.
 
-use alloc::boxed::Box;
+use super::reads::{RuleProfile, Sink, Trace};
+use alloc::{boxed::Box, vec::Vec};
 
 use super::{ParseContext, ParseStorage, SyntaxEvent, events};
 use crate::{Grammar, GrammarError, ParseError, ParseMetrics};
@@ -357,10 +358,38 @@ impl<'a, 'g> Parser<'a, 'g> {
         mut emit: impl FnMut(super::RuleRead),
     ) -> super::Parse<'g, 's> {
         let buffers = self.reads.get_or_insert_with(Default::default);
-        let mut trace = super::reads::Trace::new(source, source_offset, Some(&mut emit), buffers);
+        let mut trace = Trace::new(source, source_offset, Sink::Reads(&mut emit), buffers);
         let mut context = self.storage.start(source, source_offset, self.grammar);
         context.reads = Some(&mut trace);
         super::syntax::parse(&mut context, root_rule, None)
+    }
+
+    /// Inspect a sample and summarize recognition work by declaration.
+    ///
+    /// Returns the same parse as [`Self::inspect`], including on failure.
+    /// Rows follow declaration order and omit unused rules. Storage for the
+    /// counters scales with the grammar, independent of the number of calls.
+    /// The same trace buffers and exclusions as [`Self::inspect_with_reads`]
+    /// apply. This profiles the interpreter, including speculative matches.
+    /// Generated parsers can make different decisions about caching and scans.
+    pub fn profile<'s>(
+        &mut self,
+        root_rule: &'g str,
+        source: &'s str,
+        source_offset: usize,
+    ) -> (super::Parse<'g, 's>, Vec<RuleProfile>) {
+        let mut rows: Vec<_> = (0..self.grammar.symbols().declarations)
+            .map(RuleProfile::new)
+            .collect();
+        let parse = {
+            let buffers = self.reads.get_or_insert_with(Default::default);
+            let mut trace = Trace::new(source, source_offset, Sink::Profile(&mut rows), buffers);
+            let mut context = self.storage.start(source, source_offset, self.grammar);
+            context.reads = Some(&mut trace);
+            super::syntax::parse(&mut context, root_rule, None)
+        };
+        rows.retain(|row| row.evaluations != 0 || row.memo_hits != 0);
+        (parse, rows)
     }
 
     pub(crate) fn inspect_edit<'s>(
@@ -380,7 +409,7 @@ impl<'a, 'g> Parser<'a, 'g> {
         };
         let parse = {
             let mut edit = super::Edit::new(rule.id, scratch, previous, &mut index);
-            let mut trace = super::reads::Trace::new(source, offset, None, buffers);
+            let mut trace = Trace::new(source, offset, Sink::Index, buffers);
             let mut context = self.storage.start(source, offset, self.grammar);
             context.reads = Some(&mut trace);
             context.edit = Some(&mut edit);

@@ -79,7 +79,7 @@ pub use grammar::{
 pub use line_index::{LineIndex, Position, PositionEncoding};
 pub use matcher::{
     CollectInto, Parse, ParseExplanation, Parser, RecoveryReport, ReduceError, Reducer, Reduction,
-    RuleContext, RuleRead, SyntaxElement, SyntaxEvent, SyntaxNode, SyntaxTree,
+    RuleContext, RuleProfile, RuleRead, SyntaxElement, SyntaxEvent, SyntaxNode, SyntaxTree,
 };
 pub use selectors::{SelectorError, SelectorErrorKind, SelectorMatch, Selectors};
 pub use source::{
