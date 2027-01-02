@@ -26,6 +26,8 @@ pub(super) enum Code {
         binding: u16,
     },
     Other(usize),
+    // Temporary editing layers already retain their own spellings.
+    Repair(usize),
 }
 
 #[derive(Clone)]
@@ -176,6 +178,12 @@ impl<'g> Table<'g> {
         Code::Other(id)
     }
 
+    pub fn repair(&mut self, detail: Detail<'g>) -> Code {
+        let id = self.other.len();
+        self.other.push(detail);
+        Code::Repair(id)
+    }
+
     pub fn view(&self) -> View<'_, 'g> {
         View {
             table: self,
@@ -198,6 +206,17 @@ pub(super) struct View<'a, 'g> {
 
 impl<'g> View<'_, 'g> {
     #[inline]
+    pub fn is_recovered(&self, code: Code) -> bool {
+        match code {
+            Code::Entry { kind, .. } => kind == Kind::Error,
+            Code::Other(i) | Code::Repair(i) => matches!(
+                self.table.other[i].kind,
+                SyntaxKind::Missing { .. } | SyntaxKind::RecoveryError
+            ),
+        }
+    }
+
+    #[inline]
     pub fn rule(&self, code: Code) -> Option<&'g str> {
         match code {
             Code::Entry {
@@ -206,7 +225,7 @@ impl<'g> View<'_, 'g> {
                 ..
             } => self.kinds[slot as usize].name(),
             Code::Entry { .. } => None,
-            Code::Other(i) => self.table.other[i].kind.name(),
+            Code::Other(i) | Code::Repair(i) => self.table.other[i].kind.name(),
         }
     }
 
@@ -216,14 +235,14 @@ impl<'g> View<'_, 'g> {
             Code::Entry { binding, .. } => binding
                 .checked_sub(1)
                 .map(|n| self.table.names()[n as usize]),
-            Code::Other(i) => self.table.other[i].binding_name,
+            Code::Other(i) | Code::Repair(i) => self.table.other[i].binding_name,
         }
     }
 
     #[inline]
     pub fn decode(&self, code: Code) -> Detail<'g> {
         let (kind, slot, branch, label, binding) = match code {
-            Code::Other(i) => return self.table.other[i],
+            Code::Other(i) | Code::Repair(i) => return self.table.other[i],
             Code::Entry {
                 kind,
                 slot,
@@ -329,14 +348,16 @@ impl Code {
     pub fn trivia(self, table: &Table<'_>) -> bool {
         match self {
             Self::Entry { kind, .. } => matches!(kind, Kind::Trivia | Kind::CustomTrivia),
-            Self::Other(i) => matches!(table.other[i].kind, SyntaxKind::Trivia { .. }),
+            Self::Other(i) | Self::Repair(i) => {
+                matches!(table.other[i].kind, SyntaxKind::Trivia { .. })
+            }
         }
     }
 
     pub fn unbound(self, table: &Table<'_>) -> bool {
         match self {
             Self::Entry { binding, .. } => binding == 0,
-            Self::Other(i) => table.other[i].binding_name.is_none(),
+            Self::Other(i) | Self::Repair(i) => table.other[i].binding_name.is_none(),
         }
     }
 }

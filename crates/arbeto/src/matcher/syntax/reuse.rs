@@ -358,12 +358,17 @@ impl<'g, 's> events::Sink<'g, 's> for Edited<'_, '_, 'g> {
         self.builder.entries[entry].code = self.builder.table.encode(detail);
         if previous.tree.table.has_other() {
             for node in &mut self.builder.entries[entry + 1..entry + len] {
-                if matches!(node.code, super::Code::Other(_)) {
-                    node.code = self
+                node.code = match node.code {
+                    super::Code::Entry { .. } => continue,
+                    super::Code::Other(_) => self
                         .builder
                         .table
-                        .keep(previous.tree.table.decode(node.code));
-                }
+                        .keep(previous.tree.table.decode(node.code)),
+                    super::Code::Repair(_) => self
+                        .builder
+                        .table
+                        .repair(previous.tree.table.decode(node.code)),
+                };
             }
         }
         self.edit.scratch.reused += 1;

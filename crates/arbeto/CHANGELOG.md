@@ -14,6 +14,12 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 
 ### Added
 
+- Track untouched records across explicit edits with `RegionAnchor` and
+  distinguish trivia, spelling and structural edits with
+  `Document::replace_region_with_diff`.
+- Check individual recovery markers with `SyntaxNode::is_recovered` or a whole
+  subtree with `contains_recovery`. Inspect `from_editing_layer` and
+  `RecoveryReport::editing_root` to see where editing rules ran.
 - Generate a shared typed reducer for several entry rules with
   `codegen::typed_parser`. Match rules, alternatives and binding names as
   enums and read the source span and output range of each capture.
