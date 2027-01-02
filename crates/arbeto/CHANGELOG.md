@@ -14,6 +14,8 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 
 ### Added
 
+- Share a cancellable `WorkBudget` across parsing, reduction, diagnostic
+  replay and recovery, including calls to generated parsers.
 - Find expensive grammar decisions with `Parser::profile` or `arbeto profile`.
   Inspect failed matches, lookahead and memo hits by declaration.
 - Track untouched records across explicit edits with `RegionAnchor` and

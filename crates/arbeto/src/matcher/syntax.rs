@@ -548,20 +548,36 @@ pub(super) fn parse<'g, 's>(
     rule: &'g str,
     editing: Option<usize>,
 ) -> Parse<'g, 's> {
+    try_parse(context, rule, editing).expect("unbudgeted parse")
+}
+
+pub(super) fn try_parse<'g, 's>(
+    context: &mut ParseContext<'_, '_, 'g, 's>,
+    rule: &'g str,
+    editing: Option<usize>,
+) -> Result<Parse<'g, 's>, crate::ReduceError<core::convert::Infallible>> {
     let mut recovery = RecoveryReport::new(editing.unwrap_or(usize::MAX));
-    context.output.batch = Batch::prepare(context, rule, editing);
+    if context.budget.is_none() {
+        context.output.batch = Batch::prepare(context, rule, editing);
+    }
     if context.output.batch.is_some() {
         context.output.flush_at = BATCH_SIZE;
     }
     context.enable_retirement();
     let (root, error) = match_region(context, rule);
+    if let Some(work) = context.budget {
+        work.check()?;
+    }
     if let Some(batch) = context.output.batch.take()
         && batch.started()
     {
-        return batch.finish(context, root.expect("repetition committed"), error);
+        return Ok(batch.finish(context, root.expect("repetition committed"), error));
     }
     let (builder, errors) = render(context, root, error, editing.map(|_| &mut recovery));
-    builder.finish(context, errors, recovery)
+    if let Some(work) = context.budget {
+        work.check()?;
+    }
+    Ok(builder.finish(context, errors, recovery))
 }
 
 // A temporary layer uses the same counters and allowance as the primary
@@ -602,13 +618,22 @@ impl<'g> Recovery<'_, 'g> {
     pub(super) fn token(
         &mut self,
         grammar: &Grammar<'g>,
+        budget: Option<&super::WorkBudget<'_>>,
         element: SyntaxElement<'g, '_>,
     ) -> Option<SyntaxKind<'g>> {
         let rule = grammar
             .declaration(element.origin?.declaration)?
             .annotation_value("recover")?;
         self.errors.push(if self.report.replay() {
-            grammar.diagnose(rule, element.text, 0, element.span.start)
+            super::interpret_rule_error_with(
+                grammar,
+                grammar,
+                rule,
+                element.text,
+                0,
+                element.span.start,
+                budget,
+            )
         } else {
             ParseError::new(
                 element.span,

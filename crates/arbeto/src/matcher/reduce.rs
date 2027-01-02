@@ -167,6 +167,11 @@ pub enum ReduceError<E> {
         /// Byte position reached.
         offset: usize,
     },
+    /// The operation's cancellation callback requested a stop.
+    Cancelled {
+        /// Absolute position of the cancellation check.
+        offset: usize,
+    },
     /// Recognition exhausted its work allowance.
     WorkLimit {
         /// Byte position at the start of the denied operation.
@@ -198,7 +203,8 @@ impl<E> ReduceError<E> {
     /// Whether recognition finished with [`NoMatch`](Self::NoMatch).
     ///
     /// Only this case is a candidate for [`Parser::explain`](crate::Parser::explain).
-    /// The diagnostic pass has its own cost and does not inherit parser limits.
+    /// To charge diagnostic replay to the same operation, use
+    /// [`Parser::explain_with_budget`](crate::Parser::explain_with_budget).
     #[must_use]
     pub const fn is_mismatch(&self) -> bool {
         matches!(self, Self::NoMatch { .. })
@@ -213,6 +219,7 @@ impl<E> ReduceError<E> {
     pub const fn offset(&self) -> Option<usize> {
         match self {
             Self::NoMatch { offset }
+            | Self::Cancelled { offset }
             | Self::WorkLimit { offset }
             | Self::NestingLimit { offset }
             | Self::Cycle { offset } => Some(*offset),
@@ -226,6 +233,7 @@ impl<E: fmt::Display> fmt::Display for ReduceError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoMatch { offset } => write!(f, "no complete match at byte {offset}"),
+            Self::Cancelled { offset } => write!(f, "parsing cancelled at byte {offset}"),
             Self::WorkLimit { offset } => write!(f, "work limit reached at byte {offset}"),
             Self::NestingLimit { offset } => write!(f, "nesting limit reached at byte {offset}"),
             Self::Cycle { offset } => write!(f, "recursive cycle at byte {offset}"),
@@ -280,6 +288,7 @@ pub(super) struct Direct<'a, 's, R, E> {
     source: &'s str,
     offset: usize,
     reducer: &'a mut R,
+    pub(super) budget: Option<&'a super::WorkBudget<'a>>,
     remaining: usize,
     revision: usize,
     farthest: usize,
@@ -314,6 +323,7 @@ impl<'a, 's, R, E> Direct<'a, 's, R, E> {
             source,
             offset,
             reducer,
+            budget: None,
             remaining,
             revision: 0,
             farthest: 0,
@@ -333,12 +343,12 @@ pub(super) fn run<'g, 's, R: Reducer<'g, 's>>(
     let matched =
         interpret_rule(ctx, grammar, root, 0, RuleUse::Root).map(|hit| hit.end(ctx.arena));
     let at = match matched {
-        Ok(end) if !ctx.output.stopped() => {
+        Ok(end) if !ctx.stopped() => {
             let raw = grammar
                 .rule(root)
                 .is_some_and(|r| r.trivia == TriviaMode::Raw);
             let trailing = if raw { end } else { ctx.skip_trivia(end) };
-            if trailing == ctx.source.len() && !ctx.output.stopped() {
+            if trailing == ctx.source.len() && !ctx.stopped() {
                 return Ok(budget - ctx.output.remaining);
             }
             trailing
@@ -347,6 +357,9 @@ pub(super) fn run<'g, 's, R: Reducer<'g, 's>>(
         Ok(end) => end,
     };
     ctx.rewind(start);
+    if let Some(work) = ctx.budget {
+        work.check()?;
+    }
     Err(ctx.output.error.take().unwrap_or(ReduceError::NoMatch {
         offset: ctx.source_offset + at,
     }))
@@ -395,7 +408,7 @@ impl<'g, 's, R: Reducer<'g, 's>> Output<'g, 's> for Direct<'_, 's, R, R::Error> 
         position: usize,
         usage: RuleUse,
     ) -> Result<ControlFlow<Hit, RuleFrame<'p, 'g>>, ParseFailure<'g>> {
-        if ctx.output.stopped() || !target.rule.params.is_empty() {
+        if ctx.stopped() || !target.rule.params.is_empty() {
             return Err(ParseFailure::rejected(position));
         }
         let key = MemoKey {
@@ -478,6 +491,12 @@ impl<'g, 's, R: Reducer<'g, 's>> Output<'g, 's> for Direct<'_, 's, R, R::Error> 
             origin: target.branch(matched.branch).0,
             alternative_name: matched.alternative_name,
         };
+        if self
+            .budget
+            .is_some_and(|budget| !budget.charge(span.start, 1))
+        {
+            return;
+        }
         let before = self.reducer.mark();
         if let Err(error) = self.reducer.finish(reduction, from) {
             self.error = Some(ReduceError::Output { span, error });

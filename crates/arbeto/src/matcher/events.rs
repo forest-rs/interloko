@@ -192,7 +192,9 @@ pub(super) fn emit_region<'g, 's>(
     } else {
         start
     };
-    end_region(context, root.is_some(), cursor, error, emit);
+    if !context.stopped() {
+        end_region(context, root.is_some(), cursor, error, emit);
+    }
 }
 
 pub(super) fn begin_region<'g, 's>(context: &ParseContext<'_, '_, 'g, 's>) -> SyntaxEvent<'g, 's> {
@@ -254,6 +256,9 @@ impl<'g, 's> ParseContext<'_, '_, 'g, 's> {
                 self.source_offset + node.start,
                 self.source_offset + node.end,
             );
+            if self.budget.is_some_and(|work| !work.charge(span.start, 1)) {
+                return cursor;
+            }
             self.trivia_between(cursor, span.start, |t| emit.event(SyntaxEvent::Token(t)));
             if self.emit_entry(link, span, recover.as_mut(), emit) {
                 cursor = span.start;
@@ -330,7 +335,8 @@ impl<'g, 's> ParseContext<'_, '_, 'g, 's> {
             origin,
             binding_name: link.binding,
         };
-        let recovery = recover.and_then(|recovery| recovery.token(self.root_lookup, element));
+        let recovery =
+            recover.and_then(|recovery| recovery.token(self.root_lookup, self.budget, element));
         if recovery.is_none() && emit.subtree(link.node, element) {
             false
         } else if recovery.is_none() && matches!(element.kind, SyntaxKind::Rule { .. }) {

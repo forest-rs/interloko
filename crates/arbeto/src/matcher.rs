@@ -13,6 +13,8 @@ pub mod generated;
 mod growth;
 mod parser;
 mod reads;
+mod work;
+pub use work::WorkBudget;
 mod reduce;
 mod retire;
 mod syntax;
@@ -374,6 +376,7 @@ impl<'p, 'g> ParseStorage<'p, 'g> {
     ) -> ParseContext<'a, 'p, 'g, 's, O> {
         ParseContext {
             output,
+            budget: None,
             source,
             source_offset,
             root_lookup,
@@ -401,6 +404,7 @@ impl<'p, 'g> ParseStorage<'p, 'g> {
 
 struct ParseContext<'a, 'p, 'g, 's, O = Tree<'g>> {
     output: O,
+    budget: Option<&'a WorkBudget<'a>>,
     growth: &'a mut Vec<growth::GroupFrame<'p, 'g>>,
     calls: &'a mut Vec<Suspended<'p, 'g>>,
     bindings: &'a mut Vec<CallFrame<'p, 'g>>,
@@ -460,14 +464,29 @@ impl<O> ParseContext<'_, '_, '_, '_, O> {
 }
 
 impl<'a, 'p, 'g, 's, O: Output<'g, 's>> ParseContext<'a, 'p, 'g, 's, O> {
+    #[inline]
+    fn stopped(&self) -> bool {
+        self.output.stopped() || self.budget.is_some_and(WorkBudget::stopped)
+    }
+
+    #[inline]
+    fn charge(&mut self, position: usize, amount: usize) -> bool {
+        self.output.charge(position, amount)
+            && self
+                .budget
+                .is_none_or(|b| b.charge(self.source_offset + position, amount))
+    }
+
     // Look ahead one scalar past the allowance so that a truncated scan
     // cannot be mistaken for a successful match at the end of input.
     fn scan_window(&self, start: usize, lookahead: usize) -> &'s str {
         let source = self.source;
-        if O::TREE {
-            return source;
+        let limit = self.output.scan_limit();
+        match self.budget {
+            Some(b) => scan_window(source, start, limit.min(b.remaining()), lookahead),
+            None if O::TREE => source,
+            None => scan_window(source, start, limit, lookahead),
         }
-        scan_window(source, start, self.output.scan_limit(), lookahead)
     }
     fn mark(&self) -> usize {
         self.output.mark(self.arena)
@@ -536,7 +555,7 @@ impl<'a, 'p, 'g, 's, O: Output<'g, 's>> ParseContext<'a, 'p, 'g, 's, O> {
         match self.root_lookup.trivia_policy() {
             TriviaPolicy::Default => {
                 let end = skip_default_trivia(self.scan_window(position, 2), position);
-                self.output.charge(position, end - position);
+                self.charge(position, end - position);
                 if let Some(reads) = &mut self.reads {
                     // A lone slash tests the following byte for a line comment.
                     reads.through(
@@ -934,9 +953,15 @@ fn match_repetition<'g>(
         if skipped.is_none() {
             // Only the first failure of a skipped region needs a tracking parse.
             let error = match result {
-                Err(_) if recovery.replay() => {
-                    interpret_rule_error_with(entry, lookup, item, source, position, source_offset)
-                }
+                Err(_) if recovery.replay() => interpret_rule_error_with(
+                    entry,
+                    lookup,
+                    item,
+                    source,
+                    position,
+                    source_offset,
+                    context.budget,
+                ),
                 _ => context
                     .expected_at_source(position, ExpectedFragment::Rule(item), item_raw)
                     .into_error(source_offset),
@@ -1043,6 +1068,9 @@ fn match_region<'g>(
 ) -> (Option<NodeId>, Option<RegionFailure<'g>>) {
     let Some((root, trailing)) = match_prefix(context, root_rule) else {
         context.edit = None;
+        if context.stopped() {
+            return (None, None);
+        }
         // Replay only a failed root. Count both passes but retain only
         // the final memo table.
         context.metrics = context.finish_metrics();
@@ -1071,6 +1099,7 @@ fn match_region<'g>(
                 context.source,
                 trailing,
                 context.source_offset,
+                context.budget,
             );
             if error.span.start > suffix {
                 return RegionFailure { suffix, error };
@@ -1110,7 +1139,7 @@ impl<'g> Grammar<'g> {
         position: usize,
         source_offset: usize,
     ) -> ParseError<'g> {
-        interpret_rule_error_with(self, self, rule_name, source, position, source_offset)
+        interpret_rule_error_with(self, self, rule_name, source, position, source_offset, None)
     }
 }
 
@@ -1121,6 +1150,7 @@ fn interpret_rule_error_with<'g>(
     source: &str,
     position: usize,
     source_offset: usize,
+    budget: Option<&WorkBudget<'_>>,
 ) -> ParseError<'g> {
     let raw = lookup
         .rule(rule_name)
@@ -1134,6 +1164,7 @@ fn interpret_rule_error_with<'g>(
         .expect("source offset overflow");
     let mut storage = ParseStorage::new();
     let mut context = storage.start(&source[start..], source_offset, entry);
+    context.budget = budget;
     context.farthest = Some(None);
     let Err(failure) = interpret_rule(&mut context, lookup, rule_name, 0, RuleUse::Root) else {
         return context
@@ -1495,7 +1526,7 @@ impl<'p, 'g> RuleFrame<'p, 'g> {
         context: &mut ParseContext<'_, 'p, 'g, 's, O>,
         result: Option<BodyResult<'g>>,
     ) -> ControlFlow<RuleResult<'g>, BodyFrame<'p, 'g>> {
-        if context.output.stopped() {
+        if context.stopped() {
             return ControlFlow::Break(Err(ParseFailure::rejected(self.start)));
         }
         let result = if self.growing {
@@ -1690,7 +1721,7 @@ fn execute_body<'p, 'g, 's, O: Output<'g, 's>>(
         // Cancellation bypasses every PEG continuation, including negative
         // predicates. The region's owner restores the initial output mark.
         loop {
-            if context.output.stopped() {
+            if context.stopped() {
                 return Err(ParseFailure::rejected(active.pos));
             }
             if context.calls.len() == base {
@@ -1817,7 +1848,7 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
         context: &mut ParseContext<'_, 'p, 'g, 's, O>,
         next: Result<usize, ParseFailure<'g>>,
     ) -> Result<(), ParseFailure<'g>> {
-        if context.output.stopped() {
+        if context.stopped() {
             return Err(ParseFailure::rejected(self.pos));
         }
         match next {
@@ -1851,7 +1882,7 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
         root: &RuleFrame<'p, 'g>,
     ) -> BodyResult<'g> {
         while self.pc < self.end {
-            if !context.output.charge(self.pos, 1) {
+            if !context.charge(self.pos, 1) {
                 return Err(ParseFailure::rejected(self.pos));
             }
             let program = self.env.program;
@@ -2097,7 +2128,7 @@ impl<'p, 'g> BodyFrame<'p, 'g> {
             };
             self.resume(context, next)?;
         }
-        if context.output.stopped() {
+        if context.stopped() {
             return Err(ParseFailure::rejected(self.pos));
         }
         debug_assert_eq!(self.depth, context.checkpoints.len());
@@ -2161,7 +2192,7 @@ fn unwind<'g, 's, O: Output<'g, 's>>(
 impl<'p, 'g, 's, O: Output<'g, 's>> ParseContext<'_, 'p, 'g, 's, O> {
     fn scan_class(&mut self, pos: usize, class: &Class) -> Result<usize, ParseFailure<'g>> {
         let len = class.prefix_len(&self.scan_window(pos, 1)[pos..]);
-        if !self.output.charge(pos, len) {
+        if !self.charge(pos, len) {
             return Err(ParseFailure::rejected(pos));
         }
         if let Some(reads) = &mut self.reads {
@@ -2214,7 +2245,7 @@ impl<'p, 'g, 's, O: Output<'g, 's>> ParseContext<'_, 'p, 'g, 's, O> {
         mut pos: usize,
     ) -> Result<usize, ParseFailure<'g>> {
         for part in program.parts(scan) {
-            if !self.output.charge(pos, 1) {
+            if !self.charge(pos, 1) {
                 return Err(ParseFailure::rejected(pos));
             }
             if let ScanMode::Run { required } = part.mode {
@@ -2228,7 +2259,7 @@ impl<'p, 'g, 's, O: Output<'g, 's>> ParseContext<'_, 'p, 'g, 's, O> {
             }
             match match_terminal(self, program, part.terminal, pos, scan.raw) {
                 Ok(matched) => pos = matched.end,
-                Err(error) if part.mode == ScanMode::Optional && !self.output.stopped() => {
+                Err(error) if part.mode == ScanMode::Optional && !self.stopped() => {
                     self.output.reject(error.position())
                 }
                 Err(error) => return Err(error),
@@ -2253,7 +2284,7 @@ fn match_terminal<'g, 's, O: Output<'g, 's>>(
             } else {
                 context.skip_trivia(position)
             };
-            if !context.output.charge(start, value.len()) {
+            if !context.charge(start, value.len()) {
                 return Err(ParseFailure::rejected(start));
             }
             let end = start + value.len();
@@ -2307,7 +2338,7 @@ fn match_terminal<'g, 's, O: Output<'g, 's>>(
                 reads.through(delimiter.map_or(context.source.len() + 1, |pos| pos + value.len()));
             }
             let relative_end = delimiter.unwrap_or(context.source.len());
-            if !context.output.charge(start, relative_end - start) {
+            if !context.charge(start, relative_end - start) {
                 return Err(ParseFailure::rejected(start));
             }
             if O::TREE {
@@ -2393,7 +2424,7 @@ fn enter_application<'p, 'g, 's, O: Output<'g, 's>>(
     } else {
         context.skip_trivia(position)
     };
-    if context.output.stopped() {
+    if context.stopped() {
         return Err(ParseFailure::rejected(position));
     }
     context.lookahead_depth += usize::from(raw);

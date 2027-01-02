@@ -57,6 +57,10 @@ pub trait Output<'s> {
     // Reducers must receive even the rules omitted from the syntax tree.
     const SYNTAX: bool;
     const CAPTURES: bool = false;
+    #[inline]
+    fn work(&self) -> Option<&super::WorkBudget<'_>> {
+        None
+    }
     type Error;
     fn mark(&self) -> usize;
     fn rollback(&mut self, from: usize);
@@ -135,6 +139,53 @@ impl<'s> Output<'s> for Tree {
     }
 }
 
+// Specialize the operation at the entry point. The ordinary reducer and
+// tree paths keep their original state layout and per-step charge.
+pub struct Metered<'a, R>(pub &'a mut R, pub &'a super::WorkBudget<'a>);
+
+impl<'s, R: Output<'s>> Output<'s> for Metered<'_, R> {
+    const SYNTAX: bool = R::SYNTAX;
+    const CAPTURES: bool = R::CAPTURES;
+    type Error = R::Error;
+
+    #[inline]
+    fn work(&self) -> Option<&super::WorkBudget<'_>> {
+        Some(self.1)
+    }
+    #[inline]
+    fn mark(&self) -> usize {
+        self.0.mark()
+    }
+    #[inline]
+    fn rollback(&mut self, from: usize) {
+        self.0.rollback(from)
+    }
+    #[inline]
+    fn tree(&mut self) -> Option<&mut Tree> {
+        self.0.tree()
+    }
+    #[inline]
+    fn capture(
+        &mut self,
+        name: usize,
+        text: &'s str,
+        span: Span,
+        marks: core::ops::Range<usize>,
+    ) -> Result<(), Self::Error> {
+        self.0.capture(name, text, span, marks)
+    }
+    #[inline]
+    fn complete(
+        &mut self,
+        item: Reduction<'static, 's>,
+        from: usize,
+        shape: RuleShape,
+        label: Option<usize>,
+    ) -> Result<(), Self::Error> {
+        self.0.complete(item, from, shape, label)
+    }
+}
+
 pub type Step<E> = Result<(), ReduceError<E>>;
 
 pub struct State<'a, 's, R> {
@@ -170,6 +221,9 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
         offset
             .checked_add(source.len())
             .ok_or(ReduceError::OffsetOverflow)?;
+        if let Some(w) = out.work() {
+            w.begin(offset, source.len())?;
+        }
         let initial = out.mark();
         let (mut reductions, trivia) = scratch;
         // A saved match may have succeeded at a shallower depth. Rerun it
@@ -263,6 +317,11 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
 
     #[inline]
     pub fn charge(&mut self, amount: usize) -> Step<R::Error> {
+        if let Some(w) = self.out.work()
+            && !w.charge(self.offset + self.pos, amount)
+        {
+            return w.check();
+        }
         self.remaining = self
             .remaining
             .checked_sub(amount)
@@ -273,13 +332,20 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
     }
 
     #[inline]
+    fn scan_limit(&self) -> usize {
+        self.out
+            .work()
+            .map_or(self.remaining, |w| self.remaining.min(w.remaining()))
+    }
+
+    #[inline]
     pub fn allows(&self, mask: u128) -> bool {
         crate::grammar::First(mask).allows(&self.source.as_bytes()[self.pos..])
     }
 
     #[inline]
     pub fn skip(&mut self, space: usize, comment: usize) -> Step<R::Error> {
-        let window = scan_window(self.source, self.pos, self.remaining, 2);
+        let window = scan_window(self.source, self.pos, self.scan_limit(), 2);
         let next = skip_default_trivia(window, self.pos);
         self.charge(next - self.pos)?;
         if let Some(tree) = self.out.tree() {
@@ -327,7 +393,7 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
 
     #[inline]
     pub fn until(&mut self, delimiter: &'static str, emit: bool, id: usize) -> Step<R::Error> {
-        let window = scan_window(self.source, self.pos, self.remaining, delimiter.len());
+        let window = scan_window(self.source, self.pos, self.scan_limit(), delimiter.len());
         let next = window[self.pos..]
             .find(delimiter)
             .map_or(self.source.len(), |i| self.pos + i);
@@ -374,7 +440,7 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
             negated: NEGATED,
         };
         let len = if run {
-            let window = scan_window(self.source, self.pos, self.remaining, 1);
+            let window = scan_window(self.source, self.pos, self.scan_limit(), 1);
             let rest = &window[self.pos..];
             if unicode.is_empty() {
                 // Every byte of a non-ASCII scalar gets the same answer, so
@@ -434,6 +500,11 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
     #[inline]
     fn capture(&mut self, from: Mark, to: Mark, name: usize) -> Step<R::Error> {
         let span = Span::new(self.offset + from.pos, self.offset + to.pos);
+        if let Some(w) = self.out.work()
+            && !w.charge(span.start, 1)
+        {
+            return w.check();
+        }
         self.out
             .capture(
                 name,
@@ -567,6 +638,11 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
                 tree.trivia(matched, label.map(|v| v.0));
             }
             return Ok(());
+        }
+        if let Some(w) = self.out.work()
+            && !w.charge(span.start, 1)
+        {
+            return w.check();
         }
         let before = if self.reductions.is_some() {
             self.out.mark()
