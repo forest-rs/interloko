@@ -51,7 +51,11 @@ fn mismatch<'g, 's>(
     text: &'s str,
 ) -> Parse<'g, 's> {
     match mode {
-        super::Mode::Recover => parser.parse_recovering(rule, text, 0),
+        super::Mode::Recover => {
+            let mut parsed = parser.parse_recovering(rule, text, 0);
+            parsed.recovery.editing_root = Some(rule);
+            parsed
+        }
         super::Mode::Inspect => parser.inspect(rule, text, 0),
         super::Mode::Subtrees(_) => unreachable!("generated records have no subtree index"),
     }

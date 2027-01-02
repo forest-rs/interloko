@@ -135,6 +135,39 @@ fallbacks using the winning declaration. To combine both strategies,
 [`Parser::parse_repetition_with`](crate::Parser::parse_repetition_with) retries skipped runs with an editing
 layer and preserves the original diagnostic on partial repairs.
 
+## Decide which syntax to use after recovery
+
+Use [`SyntaxNode::is_recovered`](crate::SyntaxNode::is_recovered) to
+identify a recovery leaf. A `Missing` leaf represents absent syntax and a
+`RecoveryError` covers rejected input. Check
+[`contains_recovery`](crate::SyntaxNode::contains_recovery) on the
+particular declaration you want to lower. A damaged sibling leaves that
+declaration intact.
+
+```rust
+use arbeto::Grammar;
+
+let grammar = Grammar::compile("
+    rule file = (property | damaged)*
+    rule property = [a-z] `=` [0-9] `;`
+    rule damaged @recover=property = [^;]+ `;`
+")?;
+let tree = grammar.parser().parse_recovering("file", "x=?; y=2;", 40);
+assert!(tree.root().contains_recovery());
+let intact = tree.root().find_rule("property").unwrap();
+assert_eq!(intact.text(), "y=2;");
+assert!(!intact.contains_recovery());
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The parser route matters too. A generated document sets
+[`RecoveryReport::editing_root`](crate::RecoveryReport::editing_root)
+when it retries a region with the editing grammar, even when that grammar
+accepts the region without a marker. For repairs of individual runs,
+[`from_editing_layer`](crate::SyntaxNode::from_editing_layer) identifies
+nodes contributed by the temporary layer. A consumer that requires strict
+recognition should check the route as well as the diagnostics.
+
 ## Give expectations a public name
 
 Use `@expect` on a rule to add a label when it fails at its first byte.

@@ -12,6 +12,10 @@ use crate::{Grammar, GrammarError, ParseError, ParseMetrics};
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RecoveryReport<'g> {
+    /// Editing root tried after a generated document's strict entry failed.
+    /// This is set even if the editing rule accepts without an error leaf.
+    /// Direct parser calls and strict generated matches leave it unset.
+    pub editing_root: Option<&'g str>,
     /// Attempts to match an item after skipping input.
     pub resync_attempts: usize,
     /// Skipped runs retried with an editing layer.
@@ -29,6 +33,7 @@ pub struct RecoveryReport<'g> {
 impl RecoveryReport<'_> {
     pub(crate) const fn new(limit: usize) -> Self {
         Self {
+            editing_root: None,
             resync_attempts: 0,
             layer_retries: 0,
             diagnostic_replays: 0,

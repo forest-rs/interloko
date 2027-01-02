@@ -228,6 +228,7 @@ impl PartialEq for SyntaxNode<'_, '_, '_> {
             && self.subtree().iter().zip(other.subtree()).all(|(a, b)| {
                 a.width == b.width
                     && a.subtree_len == b.subtree_len
+                    && matches!(a.code, Code::Repair(_)) == matches!(b.code, Code::Repair(_))
                     && self.table.decode(a.code) == other.table.decode(b.code)
             })
     }
@@ -236,6 +237,34 @@ impl PartialEq for SyntaxNode<'_, '_, '_> {
 impl Eq for SyntaxNode<'_, '_, '_> {}
 
 impl<'a, 'g, 's> SyntaxNode<'a, 'g, 's> {
+    /// Whether this node is itself a recovery leaf. Inspect
+    /// [`Self::element`] to distinguish an inserted [`SyntaxKind::Missing`]
+    /// from rejected input ([`SyntaxKind::RecoveryError`]).
+    /// A containing rule and its intact children return false.
+    #[must_use]
+    pub fn is_recovered(self) -> bool {
+        self.table.is_recovered(self.entries[0].code)
+    }
+
+    /// Whether this subtree includes a recovery leaf, including this node.
+    /// Scans the flat subtree without allocating and stops at the first
+    /// marker. An error elsewhere in the region has no effect.
+    #[must_use]
+    pub fn contains_recovery(self) -> bool {
+        self.subtree()
+            .iter()
+            .any(|entry| self.table.is_recovered(entry.code))
+    }
+
+    /// Whether a temporary grammar layer supplied this node during
+    /// [`Parser::parse_repetition_with`](crate::Parser::parse_repetition_with).
+    /// This includes intact children inside a repaired run. For whole-region
+    /// fallback in a generated document see [`RecoveryReport::editing_root`].
+    #[must_use]
+    pub fn from_editing_layer(self) -> bool {
+        matches!(self.entries[0].code, Code::Repair(_))
+    }
+
     /// Number of indexed elements in this subtree, including this node,
     /// anonymous leaves, trivia and errors. Reading the stored count is O(1).
     #[must_use]
@@ -771,7 +800,7 @@ impl<'g> Builder<'g> {
                 detail.origin = detail
                     .origin
                     .filter(|id| base.declaration(id.declaration).is_some());
-                entry.code = self.table.keep(detail);
+                entry.code = self.table.repair(detail);
                 entry
             }));
     }
@@ -1133,6 +1162,10 @@ mod origins {
                 .child_by_binding("close")
                 .unwrap();
             assert_eq!(hole.element().kind, SyntaxKind::Missing { rule: "right" });
+            assert!(hole.is_recovered());
+            assert!(hole.contains_recovery());
+            assert!(!region.is_recovered());
+            assert!(region.contains_recovery());
             assert!(hole.element().origin.is_some());
             assert_eq!(hole.span(), crate::Span::new(offset + 2, offset + 2));
             assert!(hole.action(&g).is_none());
@@ -1265,6 +1298,11 @@ mod origins {
             .filter(|n| n.is_rule("item"))
             .collect::<Vec<_>>();
         assert_eq!(items.len(), 5);
+        assert!(items[0].contains_recovery());
+        assert!(items[0].walk().all(|node| node.from_editing_layer()));
+        assert!(items[0].leaves().next().is_some_and(|n| !n.is_recovered()));
+        assert!(!items[1].from_editing_layer());
+        assert!(!items[1].contains_recovery());
         assert!(items.iter().all(|n| n.action(&g).is_some()));
         assert_eq!(items[0].find_rule("digit").unwrap().element().origin, None);
         assert!(

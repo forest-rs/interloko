@@ -270,6 +270,23 @@ fn generated_documents_recover_only_mismatched_regions() {
     assert!(doc.region(0).unwrap().root().find_rule("record").is_some());
     let bad = doc.error_regions().next().unwrap();
     assert_eq!(bad.recovery().limit, 2);
+    assert_eq!(bad.recovery().editing_root, Some("editing"));
+    assert_eq!(doc.region(0).unwrap().recovery().editing_root, None);
+    assert!(bad.root().contains_recovery());
+    assert_eq!(
+        bad.root()
+            .leaves()
+            .find(|n| n.is_recovered())
+            .unwrap()
+            .text(),
+        "?;"
+    );
+    assert!(
+        !bad.root()
+            .find_rule("property")
+            .unwrap()
+            .contains_recovery()
+    );
     assert_eq!(
         bad.errors().next().unwrap().span.start,
         source.find('?').unwrap()
@@ -279,6 +296,7 @@ fn generated_documents_recover_only_mismatched_regions() {
         2
     );
     doc.replace_region(1, 1, "b{}").unwrap();
+    assert_eq!(doc.region(1).unwrap().recovery().editing_root, None);
     assert_eq!(doc.error_regions().len(), 0);
     doc.replace_region(2, 0, "a{?;x=y;}").unwrap();
     assert_eq!(doc.error_regions().len(), 1);
@@ -297,4 +315,20 @@ fn generated_documents_recover_only_mismatched_regions() {
         Err(DocumentError::Generated(ReduceError::WorkLimit { .. }))
     ));
     assert_eq!(stopped.revision(), 0);
+}
+
+#[test]
+fn a_permissive_editing_root_does_not_imply_strict_recognition() {
+    use records::{Language, Root};
+    let language = Language::new().unwrap();
+    let mut doc = language
+        .recovering_document(Root::Record, "property", ParseLimits::default(), 2)
+        .unwrap();
+    doc.update(0, "x=y;", &[Span::new(0, 4)]).unwrap();
+    let region = doc.region(0).unwrap();
+    assert!(!region.has_errors());
+    assert!(!region.root().contains_recovery());
+    assert_eq!(region.recovery().editing_root, Some("property"));
+    doc.replace_region(1, 0, "a{x=y;}").unwrap();
+    assert_eq!(doc.region(0).unwrap().recovery().editing_root, None);
 }
