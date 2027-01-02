@@ -135,10 +135,13 @@ impl ::arbeto::__generated::RegionParser for Regions {{
         ::arbeto::__generated::Box::new(Self(Parser::default(), self.1{copy_root}))
     }}
 
-    fn region<'s>(&mut self, source: &'s str, offset: usize)
+    fn region<'s>(&mut self, source: &'s str, offset: usize, work: Option<&::arbeto::WorkBudget<'_>>)
         -> Result<::arbeto::Parse<'static, 's>, ReduceError<::core::convert::Infallible>>
     {{
-        self.0.parse_with_limits({argument}source, offset, self.1)
+        match work {{
+            Some(work) => self.0.parse_with_budget({argument}source, offset, self.1, work),
+            None => self.0.parse_with_limits({argument}source, offset, self.1),
+        }}
     }}
 
     fn replace(&mut self, source: &str, offset: usize,

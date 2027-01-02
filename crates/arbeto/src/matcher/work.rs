@@ -82,7 +82,7 @@ impl<'a> WorkBudget<'a> {
         self.stop.get().is_some()
     }
 
-    pub(super) fn check<E>(&self) -> Result<(), ReduceError<E>> {
+    pub(crate) fn check<E>(&self) -> Result<(), ReduceError<E>> {
         match self.stop.get() {
             None => Ok(()),
             Some(Stop::Limit(offset)) => Err(ReduceError::WorkLimit { offset }),

@@ -86,6 +86,32 @@ later records have errors. To keep a diagnostic across revisions, copy it
 with [`ParseError::from`](crate::ParseError::from). Its span then refers to
 the revision you copied it from.
 
+## Bound an edit
+
+For a large paste, use [`splice_regions_with_budget`](crate::Document::splice_regions_with_budget).
+The allowance covers all incoming records, including runtime diagnostics
+after a generated mismatch. The document stages the new records so a stop
+on the last one leaves the previous revision intact.
+
+```rust
+use arbeto::{Document, DocumentError, Grammar, Span, WorkBudget};
+
+let grammar = Grammar::compile("rule word = [a-z]+")?;
+let mut doc = Document::new(grammar.parser(), "word");
+doc.update(0, "elm", &[Span::new(0, 3)])?;
+let work = WorkBudget::new(50_000).with_cancellation(512, &|| true);
+let result = doc.replace_region_with_budget(1, 0, "oak", &work);
+assert_eq!(result, Err(DocumentError::Cancelled { offset: 0 }));
+assert_eq!(doc.region(0).unwrap().root().text(), "elm");
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The budget covers parser work. File framing, snapshot comparison, copying
+retained storage and position maintenance can take additional time.
+[`load_with`](crate::Document::load_with) schedules independent workers.
+Use [`update_with_budget`](crate::Document::update_with_budget) for a
+sequential open with one shared allowance.
+
 ## Keep diagnostics while typing
 
 Use [`Document::recovering_with_subtrees`](crate::Document::recovering_with_subtrees)

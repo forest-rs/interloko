@@ -38,6 +38,7 @@ pub(super) struct Replacement<'a> {
     pub text: &'a str,
     pub start: usize,
     pub compare: bool,
+    pub work: Option<&'a crate::WorkBudget<'a>>,
 }
 
 impl Replacement<'_> {

@@ -343,9 +343,11 @@ assert_eq!(change.reused_bytes, 5);
 The generated parser handles each changed record. On a mismatch the
 runtime parser inspects that record to explain the error. Use
 `language.document_with_limits(limits)` to bound generated recognition
-per record. Exceeding a limit rejects the whole update. The limit does
-not cover the runtime diagnostic pass. For recovery inside a record or reuse of
-its subtrees, see [`Document`](crate::Document).
+per record. Exceeding a limit rejects the whole update. To include
+runtime diagnostics and recovery, use a [`WorkBudget`](crate::WorkBudget)
+with [`Document::update_with_budget`](crate::Document::update_with_budget),
+[`replace_region_with_budget`](crate::Document::replace_region_with_budget)
+or [`splice_regions_with_budget`](crate::Document::splice_regions_with_budget).
 
 For multiple independent kinds of region, [`document_roots`] generates
 one module. For example, call `language.document(Root::Record)` for an

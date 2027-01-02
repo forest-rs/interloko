@@ -493,11 +493,15 @@ impl<'a, 'g> Parser<'a, 'g> {
         &mut self,
         root: &'g str,
         source: &'s str,
-        offset: usize,
+        work: Option<(usize, &WorkBudget<'_>)>,
         rule: super::IndexedRule,
         scratch: &mut super::SubtreeWork,
         previous: Option<super::Previous<'_, 'g>>,
-    ) -> (super::Parse<'g, 's>, super::SubtreeIndex) {
+    ) -> Result<(super::Parse<'g, 's>, super::SubtreeIndex), ReduceError<Infallible>> {
+        let offset = work.map_or(0, |(start, _)| start);
+        if let Some((_, w)) = work {
+            w.begin(offset, source.len())?;
+        }
         let buffers = self.reads.get_or_insert_with(Default::default);
         let mut index = if previous.is_some() {
             scratch.take_index()
@@ -508,16 +512,17 @@ impl<'a, 'g> Parser<'a, 'g> {
             let mut edit = super::Edit::new(rule.id, scratch, previous, &mut index);
             let mut trace = Trace::new(source, offset, Sink::Index, buffers);
             let mut context = self.storage.start(source, offset, self.grammar);
+            context.budget = work.map(|(_, w)| w);
             context.reads = Some(&mut trace);
             context.edit = Some(&mut edit);
-            super::syntax::parse(
+            super::syntax::try_parse(
                 &mut context,
                 root,
                 rule.recover.then_some(self.recovery_limit),
-            )
+            )?
         };
         index.finish(&parse);
-        (parse, index)
+        Ok((parse, index))
     }
 
     /// Parse a top-level `item*` or `item+`, resuming at the next consuming

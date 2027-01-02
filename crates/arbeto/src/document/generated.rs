@@ -14,6 +14,7 @@ pub trait RegionParser: Send + Sync + core::panic::UnwindSafe + core::panic::Ref
         &mut self,
         source: &'s str,
         offset: usize,
+        work: Option<&crate::WorkBudget<'_>>,
     ) -> Result<Parse<'static, 's>, ReduceError<Infallible>>;
     /// Supply the winning tree once, only after successful recognition.
     fn replace(
@@ -44,21 +45,45 @@ pub fn document<'a>(
     doc
 }
 
-fn mismatch<'g, 's>(
+fn generate<'g>(
+    mode: super::Mode,
+    engine: &mut dyn RegionParser,
+    parser: &mut crate::Parser<'_, 'g>,
+    rule: &'g str,
+    text: &str,
+    start: usize,
+    work: Option<&crate::WorkBudget<'_>>,
+) -> Result<Record<'g>, DocumentError> {
+    let parse = match engine.region(text, start, work) {
+        Ok(mut parse) => {
+            parse.recovery.limit = usize::MAX;
+            parse
+        }
+        Err(error) if error.is_mismatch() => {
+            return mismatch(mode, parser, rule, text, work.map(|w| (start, w)));
+        }
+        Err(error) => {
+            if let Some(w) = work {
+                w.check().map_err(DocumentError::interruption)?;
+            }
+            return Err(DocumentError::Generated(error));
+        }
+    };
+    Ok(Record::from_parse(parse, None))
+}
+
+fn mismatch<'g>(
     mode: super::Mode,
     parser: &mut crate::Parser<'_, 'g>,
     rule: &'g str,
-    text: &'s str,
-) -> Parse<'g, 's> {
-    match mode {
-        super::Mode::Recover => {
-            let mut parsed = parser.parse_recovering(rule, text, 0);
-            parsed.recovery.editing_root = Some(rule);
-            parsed
-        }
-        super::Mode::Inspect => parser.inspect(rule, text, 0),
-        super::Mode::Subtrees(_) => unreachable!("generated records have no subtree index"),
+    text: &str,
+    work: Option<(usize, &crate::WorkBudget<'_>)>,
+) -> Result<Record<'g>, DocumentError> {
+    let mut parsed = mode.inspect(parser, rule, text, work)?;
+    if matches!(mode, super::Mode::Recover) {
+        parsed.recovery.editing_root = Some(rule);
     }
+    Ok(Record::from_parse(super::local(parsed, work), None))
 }
 
 pub(super) fn replace<'g>(
@@ -69,6 +94,10 @@ pub(super) fn replace<'g>(
     target: &mut Record<'g>,
     edit: &super::Replacement<'_>,
 ) -> Result<Option<super::SyntaxChange>, DocumentError> {
+    if edit.work.is_some() {
+        *target = generate(mode, engine, parser, rule, edit.text, edit.start, edit.work)?;
+        return Ok(None);
+    }
     let mut difference = None;
     let text = edit.text;
     // The parser lends scratch only after a complete match. Keep
@@ -82,7 +111,7 @@ pub(super) fn replace<'g>(
     match result {
         Ok(()) => {}
         Err(error) if error.is_mismatch() => {
-            let next = Record::from_parse(mismatch(mode, parser, rule, text), None);
+            let next = mismatch(mode, parser, rule, text, None)?;
             difference = edit.difference(target.root(), next.root());
             *target = next;
         }
@@ -98,17 +127,16 @@ impl<'g> Document<'_, 'g> {
         &mut self,
         text: &str,
         start: usize,
+        work: Option<&crate::WorkBudget<'_>>,
     ) -> Result<Record<'g>, DocumentError> {
-        let parse = match self.generated.as_mut().unwrap().region(text, start) {
-            Ok(mut parse) => {
-                parse.recovery.limit = usize::MAX;
-                parse
-            }
-            Err(error) if error.is_mismatch() => {
-                mismatch(self.mode, &mut self.parser, self.rule, text)
-            }
-            Err(error) => return Err(DocumentError::Generated(error)),
-        };
-        Ok(Record::from_parse(parse, None))
+        generate(
+            self.mode,
+            self.generated.as_deref_mut().unwrap(),
+            &mut self.parser,
+            self.rule,
+            text,
+            start,
+            work,
+        )
     }
 }
