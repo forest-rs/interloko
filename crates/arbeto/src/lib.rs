@@ -60,8 +60,8 @@ mod tests;
 mod tree;
 
 pub use document::{
-    AppendChange, AppendSession, Document, DocumentChange, DocumentError, Region, RegionBatch,
-    RegionView,
+    AppendChange, AppendSession, Document, DocumentChange, DocumentError, Region, RegionAnchor,
+    RegionBatch, RegionView,
 };
 pub use error::{
     ExpectedFragment, GrammarError, GrammarSourceDiagnostic, GrammarSourceDiagnosticCode,

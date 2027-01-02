@@ -1,5 +1,6 @@
 //! Incremental parsing of framed regions and growing inputs.
 
+mod anchor;
 mod append;
 mod batch;
 #[cfg(feature = "generated")]
@@ -7,6 +8,8 @@ pub(crate) mod generated;
 mod pages;
 #[cfg(test)]
 mod splice_tests;
+use crate::grammar::symbols::Shared;
+pub use anchor::RegionAnchor;
 pub use append::{AppendChange, AppendSession};
 pub use batch::RegionBatch;
 use pages::{Pages, Row};
@@ -61,6 +64,7 @@ pub struct Document<'a, 'g> {
     generated: Option<alloc::boxed::Box<dyn generated::RegionParser>>,
     scratch: SubtreeWork,
     revision: u64,
+    identity: Option<Shared<()>>,
     // Keep whole-region reuse accounting independent of unchanged input.
     bytes: usize,
     nodes: usize,
@@ -219,6 +223,8 @@ impl<'a, 'g> RegionView<'a, 'g> {
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DocumentChange {
+    // Only explicit, identity-preserving edits carry the document token.
+    identity: Option<Shared<()>>,
     /// Revision to supply to the next update.
     pub revision: u64,
     /// Region indices retired from the previous revision.
@@ -328,6 +334,7 @@ impl<'a, 'g> Document<'a, 'g> {
             generated: None,
             scratch: SubtreeWork::default(),
             revision: 0,
+            identity: None,
             bytes: 0,
             nodes: 0,
             source_len: 0,
@@ -606,7 +613,8 @@ impl<'a, 'g> Document<'a, 'g> {
             prev = end;
             (width, removed.start + s.start, &inserted[s.start..s.end])
         });
-        let change = self.replace_window(revision, range, inputs, following)?;
+        let mut change = self.replace_window(revision, range, inputs, following)?;
+        change.identity = self.identity.clone();
         self.source_len = len;
         Ok(change)
     }
@@ -663,7 +671,8 @@ impl<'a, 'g> Document<'a, 'g> {
         let old = region.root();
         if old.text() == text {
             let end = self.regions.len();
-            let change = self.begin_change(revision, end..end, 0);
+            let mut change = self.begin_change(revision, end..end, 0);
+            change.identity = self.identity.clone();
             return Ok(self.finish_change(change));
         }
         let len = old.text().len();
@@ -704,6 +713,7 @@ impl<'a, 'g> Document<'a, 'g> {
         self.bytes = reused_bytes + text.len();
         self.nodes = reused_nodes + nodes;
         Ok(DocumentChange {
+            identity: self.identity.clone(),
             revision,
             replaced: index..index + 1,
             parsed: index..index + 1,
@@ -791,6 +801,7 @@ impl<'a, 'g> Document<'a, 'g> {
         self.scratch.nodes = 0;
         self.scratch.reused = 0;
         DocumentChange {
+            identity: None,
             revision,
             parsed: replaced.start..replaced.start + count,
             replaced,

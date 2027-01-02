@@ -214,6 +214,7 @@ impl<'g> Document<'_, 'g> {
         self.bytes = bytes;
         self.nodes = nodes;
         DocumentChange {
+            identity: None,
             revision,
             replaced,
             parsed: 0..self.regions.len(),
