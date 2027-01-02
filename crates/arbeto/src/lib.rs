@@ -13,6 +13,7 @@
 //! ## Language tools and features
 //!
 //! - [Query a tree for related nodes](Selectors::matches), such as functions and their parameters.
+//! - [Resolve lexical references](locals) and inspect their definitions.
 //! - [Highlight source or a retained tree](highlight) with [Selectors]. No feature required.
 #![cfg_attr(
     feature = "format",
@@ -49,6 +50,7 @@ pub mod format;
 mod grammar;
 pub mod highlight;
 mod line_index;
+pub mod locals;
 mod matcher;
 mod pages;
 mod selectors;

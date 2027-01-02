@@ -1,0 +1,7 @@
+// Arguments and temporaries are visible in the method or current block.
+block @local.scope
+variable @local.reference
+binary-pattern > variable @local.definition
+keyword-pattern > variable @local.definition
+temporaries > variable @local.definition
+block > variable @local.definition
