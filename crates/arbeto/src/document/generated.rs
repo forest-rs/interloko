@@ -67,12 +67,14 @@ pub(super) fn replace<'g>(
     parser: &mut crate::Parser<'_, 'g>,
     rule: &'g str,
     target: &mut Record<'g>,
-    text: &str,
-    start: usize,
-) -> Result<(), DocumentError> {
+    edit: &super::Replacement<'_>,
+) -> Result<Option<super::SyntaxChange>, DocumentError> {
+    let mut difference = None;
+    let text = edit.text;
     // The parser lends scratch only after a complete match. Keep
     // the current text, tree and coordinates intact until then.
-    let result = engine.replace(text, start, &mut |parsed| {
+    let result = engine.replace(text, edit.start, &mut |parsed| {
+        difference = edit.difference(target.root(), parsed.root());
         target.tree.overwrite(parsed);
         target.metrics = parsed.metrics;
         target.details = None;
@@ -80,11 +82,13 @@ pub(super) fn replace<'g>(
     match result {
         Ok(()) => {}
         Err(error) if error.is_mismatch() => {
-            *target = Record::from_parse(mismatch(mode, parser, rule, text), None);
+            let next = Record::from_parse(mismatch(mode, parser, rule, text), None);
+            difference = edit.difference(target.root(), next.root());
+            *target = next;
         }
         Err(error) => return Err(DocumentError::Generated(error)),
     }
-    Ok(())
+    Ok(difference)
 }
 
 impl<'g> Document<'_, 'g> {

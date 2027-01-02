@@ -332,3 +332,28 @@ fn a_permissive_editing_root_does_not_imply_strict_recognition() {
     doc.replace_region(1, 0, "a{x=y;}").unwrap();
     assert_eq!(doc.region(0).unwrap().recovery().editing_root, None);
 }
+
+#[test]
+fn generated_changes_compare_scratch_before_overwrite_and_survive_limits() {
+    use arbeto::{SyntaxChange, SyntaxChangeKind};
+    let language = json::Language::new().unwrap();
+    let mut doc = language.document_with_limits(ParseLimits::default().with_nesting(1));
+    doc.update(0, "a[1]", &[Span::new(1, 4)]).unwrap();
+    let (_, value) = doc.replace_region_with_diff(1, 0, "[22]").unwrap();
+    assert_eq!(
+        value,
+        Some(SyntaxChange {
+            old: Span::new(2, 3),
+            new: Span::new(2, 4),
+            kind: SyntaxChangeKind::Spelling,
+        })
+    );
+    let anchor = doc.anchor_region(0).unwrap();
+    assert!(doc.replace_region_with_diff(2, 0, "[[]]").is_err());
+    assert_eq!(doc.resolve(&anchor).unwrap().root().text(), "[22]");
+    let (_, damaged) = doc.replace_region_with_diff(2, 0, "[22").unwrap();
+    assert_eq!(damaged.unwrap().kind, SyntaxChangeKind::Structure);
+    assert!(doc.region(0).unwrap().root().contains_recovery());
+    let (_, fixed) = doc.replace_region_with_diff(3, 0, "[22]").unwrap();
+    assert_eq!(fixed.unwrap().kind, SyntaxChangeKind::Structure);
+}

@@ -61,7 +61,7 @@ mod tree;
 
 pub use document::{
     AppendChange, AppendSession, Document, DocumentChange, DocumentError, Region, RegionAnchor,
-    RegionBatch, RegionView,
+    RegionBatch, RegionView, SyntaxChange, SyntaxChangeKind,
 };
 pub use error::{
     ExpectedFragment, GrammarError, GrammarSourceDiagnostic, GrammarSourceDiagnosticCode,

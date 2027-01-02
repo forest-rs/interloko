@@ -3,6 +3,7 @@
 mod anchor;
 mod append;
 mod batch;
+mod diff;
 #[cfg(feature = "generated")]
 pub(crate) mod generated;
 mod pages;
@@ -12,6 +13,8 @@ use crate::grammar::symbols::Shared;
 pub use anchor::RegionAnchor;
 pub use append::{AppendChange, AppendSession};
 pub use batch::RegionBatch;
+use diff::Replacement;
+pub use diff::{SyntaxChange, SyntaxChangeKind};
 use pages::{Pages, Row};
 
 use alloc::{boxed::Box, vec::Vec};
@@ -663,8 +666,33 @@ impl<'a, 'g> Document<'a, 'g> {
         index: usize,
         text: &str,
     ) -> Result<DocumentChange, DocumentError> {
+        self.replace(revision, index, text, false)
+            .map(|(change, _)| change)
+    }
+
+    /// Like [`Self::replace_region`], also compare the old and new syntax.
+    ///
+    /// Identical text returns `None`. Otherwise the comparison walks only
+    /// this record, in linear time with temporary space proportional to tree
+    /// depth. It borrows both trees before overwriting the old buffers.
+    pub fn replace_region_with_diff(
+        &mut self,
+        revision: u64,
+        index: usize,
+        text: &str,
+    ) -> Result<(DocumentChange, Option<SyntaxChange>), DocumentError> {
+        self.replace(revision, index, text, true)
+    }
+
+    fn replace(
+        &mut self,
+        revision: u64,
+        index: usize,
+        text: &str,
+        compare: bool,
+    ) -> Result<(DocumentChange, Option<SyntaxChange>), DocumentError> {
         let revision = self.next_revision(revision)?;
-        let (region, _end) = self
+        let (region, end) = self
             .regions
             .get(index)
             .ok_or(DocumentError::UnknownRegion { index })?;
@@ -673,7 +701,7 @@ impl<'a, 'g> Document<'a, 'g> {
             let end = self.regions.len();
             let mut change = self.begin_change(revision, end..end, 0);
             change.identity = self.identity.clone();
-            return Ok(self.finish_change(change));
+            return Ok((self.finish_change(change), None));
         }
         let len = old.text().len();
         let new_len = (self.source_len - len)
@@ -682,46 +710,53 @@ impl<'a, 'g> Document<'a, 'g> {
         let reused_nodes = self.nodes - old.subtree_len();
         self.scratch.nodes = 0;
         self.scratch.reused = 0;
-        let nodes = self.regions.edit_one(index, |row| {
+        let edit = Replacement {
+            text,
+            start: end - len,
+            compare,
+        };
+        let (nodes, difference) = self.regions.edit_one(index, |row| {
             #[cfg(feature = "generated")]
             if let Some(engine) = self.generated.as_mut() {
-                generated::replace(
+                let difference = generated::replace(
                     self.mode,
                     &mut **engine,
                     &mut self.parser,
                     self.rule,
                     &mut row.region,
-                    text,
-                    _end - len,
+                    &edit,
                 )?;
                 row.width = row.width - len + text.len();
-                return Ok::<_, DocumentError>(row.region.root().subtree_len());
+                return Ok::<_, DocumentError>((row.region.root().subtree_len(), difference));
             }
-            self.mode.replace(
+            let difference = self.mode.replace(
                 &mut self.parser,
                 self.rule,
                 &mut self.scratch,
                 &mut row.region,
-                text,
+                &edit,
             );
             row.width = row.width - len + text.len();
-            Ok::<_, DocumentError>(row.region.root().subtree_len())
+            Ok::<_, DocumentError>((row.region.root().subtree_len(), difference))
         })?;
         self.source_len = new_len;
         let reused_bytes = self.bytes - len;
         self.revision = revision;
         self.bytes = reused_bytes + text.len();
         self.nodes = reused_nodes + nodes;
-        Ok(DocumentChange {
-            identity: self.identity.clone(),
-            revision,
-            replaced: index..index + 1,
-            parsed: index..index + 1,
-            parsed_bytes: text.len(),
-            reused_bytes,
-            reused_nodes: reused_nodes + self.scratch.nodes,
-            reused_subtrees: self.scratch.reused,
-        })
+        Ok((
+            DocumentChange {
+                identity: self.identity.clone(),
+                revision,
+                replaced: index..index + 1,
+                parsed: index..index + 1,
+                parsed_bytes: text.len(),
+                reused_bytes,
+                reused_nodes: reused_nodes + self.scratch.nodes,
+                reused_subtrees: self.scratch.reused,
+            },
+            difference,
+        ))
     }
 
     fn next_revision(&self, revision: u64) -> Result<u64, DocumentError> {
@@ -763,7 +798,11 @@ impl<'a, 'g> Document<'a, 'g> {
                         self.rule,
                         &mut self.scratch,
                         &mut row.region,
-                        input,
+                        &Replacement {
+                            text: input,
+                            start: 0,
+                            compare: false,
+                        },
                     );
                     row.width = width;
                 } else {
@@ -865,16 +904,22 @@ impl Mode {
         rule: &'g str,
         scratch: &mut SubtreeWork,
         region: &mut Record<'g>,
-        text: &str,
-    ) {
+        edit: &Replacement<'_>,
+    ) -> Option<SyntaxChange> {
+        let text = edit.text;
         if let Self::Subtrees(item) = self {
             let details = region.details.as_mut().expect("indexed record");
             let previous = crate::matcher::Previous::edit(&region.tree, &details.index, text);
             let (parse, index) = parser.inspect_edit(rule, text, 0, item, scratch, Some(previous));
+            let difference = edit.difference(region.tree.root_at(0), parse.root());
             (details.errors, region.metrics, details.recovery) =
                 scratch.replace(&mut region.tree, &mut details.index, parse, index);
+            difference
         } else {
-            *region = self.parse(parser, rule, scratch, text);
+            let next = self.parse(parser, rule, scratch, text);
+            let difference = edit.difference(region.root(), next.root());
+            *region = next;
+            difference
         }
     }
 }

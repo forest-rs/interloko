@@ -60,6 +60,13 @@ spans and diagnostics automatically.
 An insertion between adjacent records is ambiguous. Use the host's framing
 rules to decide which records it affects.
 
+To decide whether to rerun a lowering pass, use
+[`replace_region_with_diff`](crate::Document::replace_region_with_diff)
+for a single edit. It reports the changed text ranges and whether trivia,
+leaf spelling or tree structure changed. The extra comparison walks both
+versions of that record. A spelling change can still affect semantics.
+Check recovery markers before using the new value.
+
 For cached results tied to a retained record, create a
 [`RegionAnchor`](crate::RegionAnchor) and advance it through each edit.
 Replacements retire that record. A new full snapshot retires all anchors,
