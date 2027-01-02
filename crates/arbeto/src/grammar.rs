@@ -1164,11 +1164,21 @@ impl<'g> Grammar<'g> {
     /// body, use [`Self::effective_rule_by_id`].
     #[must_use]
     pub fn declaration(&self, id: DeclarationId) -> Option<&SourceAuthoredRule<'g>> {
+        self.declaration_source(id).map(|(_, rule)| rule)
+    }
+
+    pub(crate) fn declaration_source(
+        &self,
+        id: DeclarationId,
+    ) -> Option<(&Self, &SourceAuthoredRule<'g>)> {
         let mut owner = self;
         while id.0 < owner.first_id {
             owner = owner.parent()?;
         }
-        owner.direct.get(id.0 - owner.first_id)
+        owner
+            .direct
+            .get(id.0 - owner.first_id)
+            .map(|rule| (owner, rule))
     }
 
     fn build_effective_rule(&self, id: RuleId, slot: RuleSlot<'g>) -> EffectiveRule<'_, 'g> {

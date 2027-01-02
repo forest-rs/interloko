@@ -1,6 +1,11 @@
 //! Bind tool-specific roles to retained syntax once per grammar composition.
 //! Grammar and syntax stay read-only. The consumer defines the vocabulary.
 
+mod pattern;
+pub use pattern::Pattern;
+#[cfg(feature = "generated")]
+pub use pattern::{Step, Test};
+
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     string::String,
@@ -94,10 +99,53 @@ impl core::error::Error for SelectorError {}
 /// declarations still called via `super` or `local`. Literals hidden inside
 /// a `token` or lookahead do not count. Select the named token itself.
 ///
+/// ## Context and spelling
+///
+/// Use `>` for a retained child and `>>` for a descendant. A binding
+/// before an edge constrains the route through that child. A final binding
+/// colors the bound node and captures it for a match on the first step.
+/// A final rule starts its own match. Compilation checks each step and
+/// rejects unreachable edges where the grammar proves them impossible.
+/// Skipped trivia participates too. For example, `method >> trivia#comment`
+/// matches comments inside a method when the grammar defines that branch.
+/// Dynamic arguments, collapsed wrappers and lexical calls may admit
+/// paths whose presence can only be established at run time.
+///
+/// `if` tests the complete spelling, without trivia skipping or keyword
+/// boundaries. Use literal and character-class sequences separated by
+/// `|`. A final class may take `?`, `*` or `+`. Each alternative scans
+/// forward without backtracking. Among matching paths and guards the last
+/// assignment wins. Binding roles still precede node roles, and plain
+/// assignments supply defaults within each category. A dialect's plain
+/// `name @variable` leaves an inherited ``name if `self` @builtin`` in
+/// effect. Repeat the guard in the dialect to override it.
+///
+/// ```rust
+/// use arbeto::{Grammar, Selectors};
+/// let grammar = Grammar::compile("
+///     rule function = name:word `(` parameters `)`
+///     rule parameters = param:word (`,` param:word)*
+///     rule word lexical token = [a-z]+
+/// ")?;
+/// let query = Selectors::highlights(&grammar, &[("", "
+///     function @definition.function
+///     function:name @name
+///     function > parameters:param @parameter
+///     word if `self` | `super` @variable.builtin
+/// ")])?;
+/// let tree = grammar.parser().parse("function", "add(self,x)", 0)?;
+/// let mut matches = query.matches(tree.root());
+/// let function = matches.next().unwrap();
+/// assert_eq!(function.capture("parameter").unwrap().text(), "self");
+/// assert_eq!(matches.next().unwrap().role, "variable.builtin");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
 /// Compile once per grammar. Alternative IDs only have meaning in the
 /// composition that produced them. Rebuild the selectors when it changes.
 #[derive(Clone, Default)]
 pub struct Selectors<'r> {
+    patterns: Rows<'r, Pattern<'r>>,
     branches: Rows<'r, Branch<'r>>,
     bindings: Rows<'r, (&'r str, &'r str)>,
     literals: Rows<'r, (&'r str, &'r str)>,
@@ -140,6 +188,7 @@ pub struct Branch<'r> {
 
 #[derive(Default)]
 struct Builder<'r> {
+    patterns: Vec<Pattern<'r>>,
     branches: BTreeMap<AlternativeId, Roles<'r>>,
     literals: BTreeMap<&'r str, &'r str>,
 }
@@ -157,23 +206,72 @@ struct Roles<'r> {
 }
 
 /// One node selected by [`Selectors::matches`] and its local captures.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct SelectorMatch<'q, 'r, 'a, 'g, 's> {
     /// Role assigned to the node, without the leading `@`.
     pub role: &'r str,
     /// The matched subtree, including its original source span.
     pub node: SyntaxNode<'a, 'g, 's>,
     bindings: &'q [(&'r str, &'r str)],
+    patterns: &'q [Pattern<'r>],
+}
+
+impl core::fmt::Debug for SelectorMatch<'_, '_, '_, '_, '_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SelectorMatch")
+            .field("role", &self.role)
+            .field("node", &self.node)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'r, 'a, 'g, 's> SelectorMatch<'_, 'r, 'a, 'g, 's> {
-    /// Selected direct children in source order, paired with their binding roles.
+    /// Selected bindings in source order. A path beginning at the matched
+    /// node can capture a binding on a descendant.
     /// Repeated bindings yield one capture per occurrence. Absent bindings
     /// yield none. A child's own node role belongs to a separate match.
     pub fn captures(self) -> impl Iterator<Item = (&'r str, SyntaxNode<'a, 'g, 's>)> {
-        self.node.children().filter_map(move |child| {
-            let role = lookup(self.bindings, child.element().binding_name?)?;
-            Some((role, child))
+        let mut children = self.node.children();
+        let mut all = self.node.walk().skip(1);
+        let root = self.node.element();
+        let deep = self
+            .patterns
+            .iter()
+            .any(|p| p.binding().is_some() && p.steps.len() > 1 && p.steps[0].accepts(root));
+        let mut parents = Vec::new();
+        if deep {
+            parents.push(self.node);
+        }
+        core::iter::from_fn(move || {
+            loop {
+                let child = if deep { all.next()? } else { children.next()? };
+                let item = child.element();
+                let path = if deep {
+                    pop_closed(&mut parents, child);
+                    &parents[..]
+                } else {
+                    core::slice::from_ref(&self.node)
+                };
+                let role = self
+                    .patterns
+                    .iter()
+                    .rev()
+                    .find(|p| p.binding().is_some() && p.matches(path, item, true))
+                    .map(|p| p.role)
+                    .or_else(|| {
+                        if path.len() == 1 {
+                            lookup(self.bindings, item.binding_name?)
+                        } else {
+                            None
+                        }
+                    });
+                if deep && child.subtree_len() > 1 {
+                    parents.push(child);
+                }
+                if let Some(role) = role {
+                    return Some((role, child));
+                }
+            }
         })
     }
 
@@ -268,6 +366,7 @@ impl<'r> Selectors<'r> {
             });
         }
         Ok(Self {
+            patterns: Rows::Owned(rules.patterns),
             branches: Rows::Owned(branches),
             bindings: Rows::Owned(bindings),
             literals: Rows::Owned(rules.literals.into_iter().collect()),
@@ -295,9 +394,29 @@ impl<'r> Builder<'r> {
         if !accepts(role) {
             return Err(UnknownRole(role.into()));
         }
+        if selector.contains(char::is_whitespace)
+            && !(selector.starts_with('`')
+                && selector.ends_with('`')
+                && selector.matches('`').count() == 2)
+        {
+            self.patterns
+                .push(Pattern::compile(grammar, selector, role, literals)?);
+            return Ok(());
+        }
+        self.basic(grammar, selector, role, literals)
+    }
+
+    fn basic<'g>(
+        &mut self,
+        grammar: &Grammar<'g>,
+        selector: &'r str,
+        role: &'r str,
+        literals: &mut Option<BTreeSet<&'g str>>,
+    ) -> Result<(), SelectorErrorKind> {
+        use SelectorErrorKind::*;
         if let Some(tail) = selector.strip_prefix('`') {
             let Some(value) = tail.strip_suffix('`').filter(|v| !v.contains('`')) else {
-                return Err(InvalidLine(line.into()));
+                return Err(InvalidLine(selector.into()));
             };
             if !literals
                 .get_or_insert_with(|| visible_literals(grammar))
@@ -309,7 +428,7 @@ impl<'r> Builder<'r> {
             return Ok(());
         }
         if selector.contains(char::is_whitespace) {
-            return Err(InvalidLine(line.into()));
+            return Err(InvalidLine(selector.into()));
         }
         let (target, binding) = split(selector, ':');
         let (target, label) = split(target, '#');
@@ -394,7 +513,8 @@ impl<'r> Selectors<'r> {
     /// A rule or literal selector starts a match. Binding selectors on the same branch
     /// supply [captures](SelectorMatch::captures) within it. Binding selectors
     /// alone and [fallback roles](Self::with_fallback) never start matches.
-    /// Both traversal and capture lookup borrow the tree without allocating.
+    /// Single-step queries borrow the tree without allocating. Paths keep
+    /// a stack proportional to nesting depth during traversal or capture lookup.
     ///
     /// ```rust
     /// use arbeto::{Grammar, Selectors};
@@ -442,18 +562,26 @@ impl<'r> Selectors<'r> {
         &'q self,
         nodes: impl Iterator<Item = SyntaxNode<'a, 'g, 's>>,
     ) -> impl Iterator<Item = SelectorMatch<'q, 'r, 'a, 'g, 's>> {
+        let contextual = self
+            .patterns
+            .iter()
+            .any(|p| p.steps.len() > 1 && p.binding().is_none());
+        let mut parents = Vec::new();
         nodes.filter_map(move |node| {
-            let (role, bindings) = match node.element().kind {
-                SyntaxKind::Literal { value } => (lookup(&self.literals, value)?, &[][..]),
-                _ => {
-                    let branch = self.branch(node.element().origin?)?;
-                    (branch.node?, &self.bindings[branch.bindings.clone()])
-                }
-            };
+            let item = node.element();
+            if contextual {
+                pop_closed(&mut parents, node);
+            }
+            let role = self.node_role(&parents, item);
+            if contextual && node.subtree_len() > 1 {
+                parents.push(node);
+            }
+            let branch = item.origin.and_then(|id| self.branch(id));
             Some(SelectorMatch {
-                role,
+                role: role?,
                 node,
-                bindings,
+                bindings: branch.map_or(&[][..], |b| &self.bindings[b.bindings.clone()]),
+                patterns: &self.patterns,
             })
         })
     }
@@ -465,27 +593,85 @@ impl<'r> Selectors<'r> {
 
     /// Look up the role of a branch or literal without consulting its parent.
     pub fn get(&self, element: SyntaxElement<'_, '_>) -> Option<&'r str> {
+        self.resolve(&[], element)
+    }
+
+    fn node_role<'g, 's>(
+        &self,
+        parents: &[impl Parent<'g, 's>],
+        element: SyntaxElement<'g, 's>,
+    ) -> Option<&'r str> {
+        if let Some(pattern) = self
+            .patterns
+            .iter()
+            .rev()
+            .find(|p| p.binding().is_none() && p.matches(parents, element, false))
+        {
+            return Some(pattern.role);
+        }
         match element.kind {
             SyntaxKind::Literal { value } => lookup(&self.literals, value),
             _ => element.origin.and_then(|id| self.branch(id)?.node),
         }
-        .or_else(|| self.fallback?(element))
     }
 
-    /// An incoming binding can specialize even an anonymous literal.
-    pub fn child(
+    pub(crate) fn resolve<'g, 's>(
         &self,
-        parent: SyntaxElement<'_, '_>,
-        child: SyntaxElement<'_, '_>,
+        parents: &[SyntaxElement<'g, 's>],
+        item: SyntaxElement<'g, 's>,
     ) -> Option<&'r str> {
-        if let (Some(id), Some(name)) = (parent.origin, child.binding_name)
-            && let Some(role) = self
-                .branch(id)
-                .and_then(|r| lookup(&self.bindings[r.bindings.clone()], name))
+        if let Some(name) = item.binding_name
+            && let Some(parent) = parents.last()
         {
-            return Some(role);
+            if let Some(pattern) = self
+                .patterns
+                .iter()
+                .rev()
+                .find(|p| p.binding() == Some(name) && p.matches(parents, item, false))
+            {
+                return Some(pattern.role);
+            }
+            if let Some(role) = parent
+                .origin
+                .and_then(|id| self.branch(id))
+                .and_then(|r| lookup(&self.bindings[r.bindings.clone()], name))
+            {
+                return Some(role);
+            }
         }
-        self.get(child)
+        self.node_role(parents, item)
+            .or_else(|| self.fallback?(item))
+    }
+
+    /// Look up a role with just one parent. Use a tree traversal for longer paths.
+    pub fn child<'g, 's>(
+        &self,
+        parent: SyntaxElement<'g, 's>,
+        child: SyntaxElement<'g, 's>,
+    ) -> Option<&'r str> {
+        self.resolve(&[parent], child)
+    }
+}
+
+// Retained queries use node extents. Highlighting can also consume
+// streamed elements, where the caller already tracks open parents.
+trait Parent<'g, 's>: Copy {
+    fn item(self) -> SyntaxElement<'g, 's>;
+}
+impl<'g, 's> Parent<'g, 's> for SyntaxElement<'g, 's> {
+    fn item(self) -> SyntaxElement<'g, 's> {
+        self
+    }
+}
+impl<'g, 's> Parent<'g, 's> for SyntaxNode<'_, 'g, 's> {
+    fn item(self) -> SyntaxElement<'g, 's> {
+        self.element()
+    }
+}
+
+fn pop_closed<'a, 'g, 's>(parents: &mut Vec<SyntaxNode<'a, 'g, 's>>, next: SyntaxNode<'a, 'g, 's>) {
+    while parents.last().is_some_and(|p| !p.encloses(next)) {
+        parents.pop();
     }
 }
 
@@ -510,11 +696,13 @@ pub const fn branch(
 /// Assemble sorted role tables from a generated module.
 #[cfg(feature = "generated")]
 pub const fn selectors(
+    patterns: &'static [Pattern<'static>],
     branches: &'static [Branch<'static>],
     bindings: &'static [(&'static str, &'static str)],
     literals: &'static [(&'static str, &'static str)],
 ) -> Selectors<'static> {
     Selectors {
+        patterns: Rows::Borrowed(patterns),
         branches: Rows::Borrowed(branches),
         bindings: Rows::Borrowed(bindings),
         literals: Rows::Borrowed(literals),
@@ -553,9 +741,13 @@ pub fn emit(selectors: &Selectors<'_>) -> Result<String, crate::codegen::Generat
     let mut output = String::from(
         r#"/// Roles for the generated grammar.
 #[allow(dead_code, reason = "some targets use only the generated parser")]
-pub static SELECTORS: ::arbeto::Selectors<'static> = ::arbeto::__generated::selectors(&[
+pub static SELECTORS: ::arbeto::Selectors<'static> = { static PATTERNS: &[::arbeto::__generated::Pattern<'static>] = &[
 "#,
     );
+    for pattern in selectors.patterns.iter() {
+        pattern.emit(&mut output);
+    }
+    output.push_str("]; ::arbeto::__generated::selectors(PATTERNS, &[");
     for branch in selectors.branches.iter() {
         writeln!(
             output,
@@ -569,7 +761,7 @@ pub static SELECTORS: ::arbeto::Selectors<'static> = ::arbeto::__generated::sele
     }
     writeln!(
         output,
-        "], &{:?}, &{:?});",
+        "], &{:?}, &{:?}) }};",
         selectors.bindings.as_ref(),
         selectors.literals.as_ref()
     )

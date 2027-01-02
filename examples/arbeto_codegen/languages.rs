@@ -262,9 +262,12 @@ pub fn editor() -> Grammar<'static> {
 
 pub const SCOPES: &str = "
     trivia#comment @comment
+    declaration >> trivia#comment @comment.doc
     name @variable
     number @number
     declaration#assignment:key @property
+    file > declaration#assignment:key if `self` | `super` @builtin
+    file >> number if [0][0-9]+ @number.padded
     `=` @operator
 ";
 
