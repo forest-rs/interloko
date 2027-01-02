@@ -14,6 +14,9 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 
 ### Added
 
+- Generate a shared typed reducer for several entry rules with
+  `codegen::typed_parser`. Match rules, alternatives and binding names as
+  enums and read the source span and output range of each capture.
 - Walk a viewport with `SyntaxNode::walk_in`, `Selectors::matches_in` and
   `highlight::visit_tree_in`. Caret lookup skips disjoint subtrees too.
 - Select children and descendants with `>` and `>>`, capture nested bindings,

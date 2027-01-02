@@ -1,9 +1,7 @@
 use super::{ReduceError, Span, Trace, Vec};
 use crate::languages;
 
-mod generated {
-    include!(concat!(env!("OUT_DIR"), "/typed.rs"));
-}
+use crate::arithmetic as generated;
 
 use generated::{Label, Parser, Reducer, Reduction, Root, Rule};
 
@@ -76,4 +74,61 @@ fn prefix_and_failure_restore_the_callers_mark() {
     ));
     assert!(generated::reduce_with_limit(Root::Expr, "1 + 2", 0, &mut out, 1).is_err());
     assert_eq!(out.0, original);
+}
+
+#[derive(Default)]
+struct Captures<'s>(Vec<generated::Capture<'s>>);
+
+impl<'s> Reducer<'s> for Captures<'s> {
+    type Error = &'static str;
+
+    fn mark(&self) -> usize {
+        self.0.len()
+    }
+
+    fn rollback(&mut self, mark: usize) {
+        self.0.truncate(mark);
+    }
+
+    fn finish(&mut self, _: Reduction<'s>, _: usize) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn capture(&mut self, item: generated::Capture<'s>) -> Result<(), Self::Error> {
+        let stop = item.text == "99";
+        self.0.push(item);
+        if stop { Err("cancel") } else { Ok(()) }
+    }
+}
+
+#[test]
+fn captures_follow_the_winning_branch_and_bound_left_operand() {
+    use generated::Binding::{Lhs, Rhs};
+    let mut out = Captures::default();
+    let mut parser = Parser::default();
+    parser.reduce(Root::Expr, "1+2-3", 40, &mut out).unwrap();
+    let captures: Vec<_> = out
+        .0
+        .iter()
+        .map(|c| (c.binding, c.text, c.span, c.marks.clone()))
+        .collect();
+    assert_eq!(
+        captures,
+        [
+            (Rhs, "2", Span::new(42, 43), 0..0),
+            (Lhs, "1", Span::new(40, 41), 0..0),
+            (Rhs, "3", Span::new(44, 45), 2..2),
+            (Lhs, "1+2", Span::new(40, 43), 0..2),
+        ]
+    );
+    let before = out.0.clone();
+    let mut input = "1=99";
+    let err = parser
+        .reduce_prefix(Root::Expr, &mut input, 20, &mut out)
+        .unwrap_err();
+    assert!(
+        matches!(err, ReduceError::Output { span, error: "cancel" } if span == Span::new(22,24))
+    );
+    assert_eq!(out.0, before);
+    assert_eq!(input, "1=99");
 }

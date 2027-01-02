@@ -185,6 +185,12 @@ impl<const REPLAY: bool> Stack<REPLAY> {
                 && let Some(tree) = s.out.tree()
             {
                 tree.wrap(frame.start.output, binding);
+            } else if R::CAPTURES
+                && origin.2 != crate::RuleShape::Token
+                && let Some(name) = binding
+            {
+                // The left operand ends *before* the successful tail.
+                s.capture(frame.start, before, name)?;
             }
             s.finish(frame.start, name, origin, label, false)?;
         }
@@ -237,8 +243,13 @@ impl<const REPLAY: bool> Stack<REPLAY> {
     }
 
     #[inline]
-    pub fn bind<'s, R: Output<'s>>(&mut self, s: &mut State<'_, 's, R>, name: usize) {
-        s.bind(self.pop_retry().mark, name);
+    pub fn bind<'s, R: Output<'s>>(
+        &mut self,
+        s: &mut State<'_, 's, R>,
+        name: usize,
+        selected: bool,
+    ) -> Step<R::Error> {
+        s.bind(self.pop_retry().mark, name, selected && self.emit())
     }
 
     // Keep the mark for successful binding, acceptance or growth. On

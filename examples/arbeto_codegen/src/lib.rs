@@ -4,6 +4,52 @@
 
 pub mod stl;
 
+/// Reduce an expression without retaining syntax. The grammar extends
+/// arithmetic with subtraction. A capture can refer to the last value
+/// of its operand even when the other operand has already been reduced.
+///
+/// ```rust
+/// use arbeto_codegen_example::arithmetic::{self, Binding, Capture, Label, Reducer, Reduction, Root, Rule};
+///
+/// #[derive(Default)]
+/// struct Eval(Vec<i64>);
+///
+/// impl<'s> Reducer<'s> for Eval {
+///     type Error = std::num::ParseIntError;
+///     fn mark(&self) -> usize { self.0.len() }
+///     fn rollback(&mut self, mark: usize) { self.0.truncate(mark) }
+///
+///     fn capture(&mut self, field: Capture<'s>) -> Result<(), Self::Error> {
+///         if field.binding == Binding::Lhs {
+///             // A growing left operand is reported last.
+///             self.0.push(*self.0[field.marks].last().unwrap());
+///         }
+///         Ok(())
+///     }
+///
+///     fn finish(&mut self, item: Reduction<'s>, _: usize) -> Result<(), Self::Error> {
+///         match (item.rule, item.label) {
+///             (Rule::Number, _) => self.0.push(item.text.parse()?),
+///             (Rule::Sum, Some(Label::Subtract)) => {
+///                 let lhs = self.0[self.0.len() - 1];
+///                 let rhs = self.0[self.0.len() - 2];
+///                 self.0.push(lhs - rhs);
+///             }
+///             _ => {}
+///         }
+///         Ok(())
+///     }
+/// }
+///
+/// let mut out = Eval::default();
+/// arithmetic::reduce(Root::Expr, "10 - 2 - 3", 0, &mut out)?;
+/// assert_eq!(out.0.last(), Some(&5));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub mod arithmetic {
+    include!(concat!(env!("OUT_DIR"), "/typed.rs"));
+}
+
 /// A generated Turtle statement parser and an editor document.
 ///
 /// ```rust

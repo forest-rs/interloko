@@ -56,10 +56,21 @@ pub type Origin = (usize, usize, RuleShape);
 pub trait Output<'s> {
     // Reducers must receive even the rules omitted from the syntax tree.
     const SYNTAX: bool;
+    const CAPTURES: bool = false;
     type Error;
     fn mark(&self) -> usize;
     fn rollback(&mut self, from: usize);
     fn tree(&mut self) -> Option<&mut Tree>;
+    #[inline]
+    fn capture(
+        &mut self,
+        _name: usize,
+        _text: &'s str,
+        _span: Span,
+        _marks: core::ops::Range<usize>,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
     fn complete(
         &mut self,
         item: Reduction<'static, 's>,
@@ -411,10 +422,26 @@ impl<'s, R: Output<'s>> State<'_, 's, R> {
     }
 
     #[inline]
-    pub fn bind(&mut self, from: Mark, name: usize) {
+    pub fn bind(&mut self, from: Mark, name: usize, emit: bool) -> Step<R::Error> {
         if let Some(tree) = self.out.tree() {
             tree.bind(from.output, name);
+        } else if R::CAPTURES && emit {
+            self.capture(from, self.mark(), name)?;
         }
+        Ok(())
+    }
+
+    #[inline]
+    fn capture(&mut self, from: Mark, to: Mark, name: usize) -> Step<R::Error> {
+        let span = Span::new(self.offset + from.pos, self.offset + to.pos);
+        self.out
+            .capture(
+                name,
+                &self.source[from.pos..to.pos],
+                span,
+                from.output..to.output,
+            )
+            .map_err(|error| ReduceError::Output { span, error })
     }
 
     #[inline]

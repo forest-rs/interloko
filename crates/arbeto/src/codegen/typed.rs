@@ -4,6 +4,9 @@ use super::*;
 /// Generate a [multi-root parser](parser_roots) with a grammar-specific
 /// `Reducer<'s>`. Its `finish` method receives a `Reduction<'s>` with a
 /// `Rule` enum, optional `Label`, original branch ID, source span and text.
+/// Override `capture` to receive successful binding expressions as
+/// `Capture<'s>` values, including their `Binding`, exact source text,
+/// absolute span and the output marks surrounding their children.
 /// The [transactional contract](crate::Reducer) is unchanged.
 ///
 /// The predicate selects callbacks at build time as in
@@ -13,7 +16,7 @@ use super::*;
 ///
 /// # Errors
 ///
-/// In addition to [`parser_roots`] errors, selected rule names and labels
+/// In addition to [`parser_roots`] errors, selected rules, bindings and labels
 /// must produce valid, distinct Rust variants within their respective enums.
 pub fn typed_parser(
     grammar: &Grammar<'_>,
@@ -77,8 +80,17 @@ pub(super) fn emit(out: &mut String, rules: &Rules<'_, '_>) -> Result<(), Genera
     // The declaration determines the rule even for an inherited branch.
     let mut declarations = BTreeMap::new();
     let mut labels = BTreeMap::new();
+    let mut bindings = BTreeMap::new();
     for rule in rules.values().filter(|r| r.reduce) {
         let target = &rule.target;
+        if target.rule.shape != RuleShape::Token {
+            let (program, def) = target.program();
+            for pc in def.body.clone() {
+                if let Op::Bind(name) = program.op(pc) {
+                    bindings.insert(rule.symbols.id(name), name);
+                }
+            }
+        }
         for (i, branch) in target.rule.expression.alternatives().iter().enumerate() {
             let origin = target.branch(i).0;
             declarations.insert(origin.declaration.index(), target.rule.name);
@@ -89,6 +101,16 @@ pub(super) fn emit(out: &mut String, rules: &Rules<'_, '_>) -> Result<(), Genera
     }
     variants(out, "Rule", declarations.values().copied().collect())?;
     variants(out, "Label", labels.values().copied().collect())?;
+    variants(out, "Binding", bindings.values().copied().collect())?;
+    let mut capture = String::new();
+    for (id, name) in bindings {
+        writeln!(
+            capture,
+            "            {id} => Binding::{},",
+            type_name(name)?
+        )
+        .unwrap();
+    }
     let mut dispatch = String::new();
     for (index, name) in declarations {
         writeln!(
@@ -125,6 +147,19 @@ pub struct Reduction<'s> {{
     pub text: &'s str,
 }}
 
+/// One successful binding expression, including trivia consumed within it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Capture<'s> {{
+    /// Grammar binding name.
+    pub binding: Binding,
+    /// Absolute byte range of the bound expression.
+    pub span: ::arbeto::Span,
+    /// Original source for that range.
+    pub text: &'s str,
+    /// Output marks before and after the expression, not byte offsets.
+    pub marks: ::core::ops::Range<usize>,
+}}
+
 /// Transactional output. See [`::arbeto::Reducer`] for the rollback contract.
 pub trait Reducer<'s> {{
     /// Returning an error aborts the entire parse.
@@ -135,22 +170,42 @@ pub trait Reducer<'s> {{
     fn rollback(&mut self, mark: usize);
     /// Reduce a match after its children, starting at their saved mark.
     fn finish(&mut self, item: Reduction<'s>, from: usize) -> Result<(), Self::Error>;
+    /// Called after a binding succeeds in a selected rule. Like finish,
+    /// this can be rolled back. A growing left operand is reported after
+    /// the tail succeeds, with the marks of the original left operand.
+    fn capture(&mut self, _item: Capture<'s>) -> Result<(), Self::Error> {{ Ok(()) }}
+    /// Leave this false when consuming captures. Replay only records finishes.
     /// Opt into [append-only replay](::arbeto::Reducer::supports_replay).
+    #[allow(dead_code, reason = "only shared prefixes consult the replay policy")]
     fn supports_replay(&self) -> bool {{ false }}
 }}
 
 struct Adapter<'a, R>(&'a mut R);
 
-impl<'s, R: Reducer<'s>> ::arbeto::Reducer<'static, 's> for Adapter<'_, R> {{
+impl<'s, R: Reducer<'s>> Output<'s> for Adapter<'_, R> {{
+    const SYNTAX: bool = false;
+    const CAPTURES: bool = true;
+    fn tree(&mut self) -> Option<&mut ::arbeto::__generated::Tree> {{ None }}
     type Error = R::Error;
     fn mark(&self) -> usize {{ self.0.mark() }}
     fn rollback(&mut self, mark: usize) {{ self.0.rollback(mark) }}
-    fn supports_replay(&self) -> bool {{ self.0.supports_replay() }}
+    #[inline]
+    #[allow(clippy::match_single_binding, unreachable_code, unused_variables,
+        reason = "some grammars have no selected bindings")]
+    fn capture(&mut self, name: usize, text: &'s str, span: ::arbeto::Span, marks: ::core::ops::Range<usize>)
+        -> Result<(), Self::Error>
+    {{
+        let binding = match name {{
+{capture}            _ => unreachable!("unselected binding"),
+        }};
+        self.0.capture(Capture {{ binding, text, span, marks }})
+    }}
 
     #[inline]
     #[allow(clippy::match_single_binding, unreachable_code, unused_variables,
         reason = "the selected grammar can have no labels or reductions")]
-    fn finish(&mut self, item: ::arbeto::Reduction<'static, 's>, from: usize) -> Result<(), Self::Error> {{
+    fn complete(&mut self, item: ::arbeto::Reduction<'static, 's>, from: usize,
+        _: ::arbeto::RuleShape, _: Option<usize>) -> Result<(), Self::Error> {{
         let origin = item.origin;
         let declaration = origin.declaration.index();
         let rule = match declaration {{
@@ -174,6 +229,7 @@ mod tests {
         for source in [
             "rule root = a-b | a_b\nrule a-b = [a]\nrule a_b = [b]",
             "rule root = item\nrule item = [a] #a-b | [b] #a_b",
+            "rule root = item\nrule item = a-b:[a] a_b:[b]",
         ] {
             let grammar = Grammar::compile(source).unwrap();
             assert!(matches!(

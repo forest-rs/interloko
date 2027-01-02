@@ -77,7 +77,7 @@ that needs updating.
 ```rust
 use arbeto::{codegen, Grammar};
 let grammar = Grammar::compile("
-    rule item = name `=` number #assignment | name #reference
+    rule item = name `=` value:number #assignment | name #reference
     rule name lexical token = [a-z]+
     rule number lexical token = [0-9]+
 ")?;
@@ -119,6 +119,24 @@ assert_eq!(definitions.0, [arbeto::Span::new(100, 106)]);
 declaration and alternative even when multiple layers contribute to one
 rule. Use `Rule::from_name` and `Rule::name` at boundaries with runtime
 grammars. Reduction dispatch itself uses numeric IDs.
+
+### Capture a field without building a tree
+
+Override `Reducer::capture` to receive a named expression when it succeeds.
+For example, `value:number` above produces `Binding::Value`. Each capture
+carries the exact input consumed by the expression, including any leading
+trivia it skipped. Rule reductions exclude their own leading trivia.
+
+The two endpoints of `capture.marks` are the reducer's marks before and
+after the expression. For a reducer that appends values to a vector, the
+range selects the values produced by the field. A binding around a repeated
+expression gives one range. A binding inside the repetition fires per match.
+For left recursion, the previous left operand is reported after the new tail
+succeeds, with marks that exclude the tail.
+
+Only bindings in selected rules are reported. Token interiors stay opaque.
+Treat captures as speculative, just like rule callbacks. Keep the default
+`supports_replay` setting when using captures.
 
 ## Share a parser between a compiler and a REPL
 

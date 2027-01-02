@@ -250,7 +250,7 @@ fn generate(
     let (storage, replay) = if shared {
         (
             "reductions: ::arbeto::__generated::Reductions,",
-            "::arbeto::Reducer::supports_replay(out).then_some(&mut self.reductions)",
+            "out.supports_replay().then_some(&mut self.reductions)",
         )
     } else {
         ("", "None")
@@ -398,8 +398,8 @@ impl Parser {{
     pub fn {name}<'s, R: {reducer}>(&mut self, {root_arg}{binding}{args})
         -> Result<usize, ReduceError<R::Error>>
     {{
-        {adapt}
         let replay = {replay};
+        {adapt}
         State::run::<{prefix}>({cursor}, offset, out, (replay, {trivia}), {budget}, {skip}, |s| {call})
     }}
 }}"#).unwrap();
@@ -771,7 +771,11 @@ fn rule_{id}<'s, R: Output<'s>>(s: &mut State<'_, 's, R>, emit: bool) -> Step<R:
                     code.line("let binding = s.mark();");
                 }
                 Op::Bind(name) => {
-                    code.line(format_args!("s.bind(binding, {});", self.symbols.id(name)));
+                    let emit = if self.reduce { self.visible() } else { "false" };
+                    code.line(format_args!(
+                        "s.bind(binding, {}, {emit})?;",
+                        self.symbols.id(name)
+                    ));
                     code.close("}");
                 }
                 _ => unreachable!("unsupported operations rejected by linking"),
