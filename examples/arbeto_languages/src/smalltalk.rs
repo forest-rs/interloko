@@ -516,3 +516,34 @@ fn lexical_references_follow_shadowed_block_arguments() {
         ]
     );
 }
+
+#[test]
+fn tags_keep_the_whole_method_name_when_the_viewport_is_in_the_body() {
+    use arbeto::{Selectors, Span};
+    let grammar = Grammar::compile(GRAMMAR).unwrap();
+    let query = Selectors::compile(
+        &grammar,
+        "tags",
+        &[("smalltalk", include_str!("../smalltalk/tags.arbeto"))],
+        |role| matches!(role, "definition.method" | "reference.method" | "name"),
+    )
+    .unwrap();
+    let text = "put: x at: y ^self at: y put: x";
+    let tree = grammar.parser().parse("method", text, 0).unwrap();
+    let tags: Vec<_> = query
+        .matches_in(tree.root(), Span::new(text.len() - 1, text.len()))
+        .map(|m| {
+            (
+                m.role,
+                m.captures().map(|(_, n)| n.text()).collect::<String>(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        tags,
+        [
+            ("definition.method", String::from("put:at:")),
+            ("reference.method", String::from("at:put:"))
+        ]
+    );
+}

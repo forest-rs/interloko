@@ -14,6 +14,16 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 
 ### Added
 
+- Walk a viewport with `SyntaxNode::walk_in`, `Selectors::matches_in` and
+  `highlight::visit_tree_in`. Caret lookup skips disjoint subtrees too.
+- Select children and descendants with `>` and `>>`, capture nested bindings,
+  and specialize roles with `if` spelling tests in runtime and generated tables.
+- Color details inside enclosing spans with `highlight::visit_layers`, route
+  embedded languages through `visit_injected` and resolve lexical references
+  with `locals::references`.
+- Retry damaged generated records with a separate editing rule through
+  `Language::recovering_document`. Name expectations with `@expect` for
+  display or localization.
 - Open a framed document in parallel with `Document::load_with`.
   The host schedules the batches and receives one editable document.
 - Visit visible records with `Document::regions_in` and find diagnostics
@@ -72,6 +82,10 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 - `LineIndex` stores character widths and line breaks independently of
   the source text. Inserting or deleting lines now updates only the
   affected pages and their ancestors, even when a block splits.
+
+### Removed
+
+- The LF-only `line_column_at_byte_offset` helper.
 
 ### Fixed
 
