@@ -9,6 +9,7 @@ iri @iri
 iri-ref @iri
 blank-label @label.blank
 quoted @string
+string-escape @string.escape
 language @string.language
 number @number
 trivia#comment @comment
