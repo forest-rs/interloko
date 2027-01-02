@@ -486,3 +486,33 @@ fn missing_return_operand_recovers_at_the_closing_bracket_or_eof() {
     assert_eq!(tree.leaves().map(|n| n.text()).collect::<String>(), text);
     assert!(recover(SAMPLE).errors.is_empty());
 }
+
+#[test]
+fn lexical_references_follow_shadowed_block_arguments() {
+    use arbeto::{Selectors, locals};
+    let grammar = Grammar::compile(GRAMMAR).unwrap();
+    let roles = Selectors::compile(
+        &grammar,
+        "locals",
+        &[("smalltalk", include_str!("../smalltalk/locals.arbeto"))],
+        locals::accepts,
+    )
+    .unwrap();
+    let text = "m: x | y | y := x. [:x | y := x] value: Global. ^x";
+    let tree = grammar.parser().parse("method", text, 10).unwrap();
+    let refs: Vec<_> = locals::references(tree.root(), &roles)
+        .map(|(n, d)| (n.text(), d.map(|n| n.span().start - 10)))
+        .collect();
+    let block_arg = text.find(":x").unwrap() + 1;
+    assert_eq!(
+        refs,
+        [
+            ("y", Some(7)),
+            ("x", Some(3)),
+            ("y", Some(7)),
+            ("x", Some(block_arg)),
+            ("Global", None),
+            ("x", Some(3))
+        ]
+    );
+}
