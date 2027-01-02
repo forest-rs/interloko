@@ -67,6 +67,59 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## Lower into your own data types
+
+Use [`typed_parser`] to match enum variants in a reducer. This is useful
+when the compiler and grammar ship together. The grammar determines the
+variants, so a removed or renamed rule can break the build at the match
+that needs updating.
+
+```rust
+use arbeto::{codegen, Grammar};
+let grammar = Grammar::compile("
+    rule item = name `=` number #assignment | name #reference
+    rule name lexical token = [a-z]+
+    rule number lexical token = [0-9]+
+")?;
+let module = codegen::typed_parser(&grammar, &["item", "number"], |_| true)?;
+# assert!(module.contains("pub enum Rule"));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Include that module as `language`. Each entry takes a `Root`, even with
+one entry rule. The reducer owns its output. For an append-only buffer,
+save the length and truncate when the parser abandons a branch.
+
+```rust,ignore
+use language::{Label, Reducer, Reduction, Root, Rule};
+
+#[derive(Default)]
+struct Definitions(Vec<arbeto::Span>);
+
+impl<'s> Reducer<'s> for Definitions {
+    type Error = core::convert::Infallible;
+
+    fn mark(&self) -> usize { self.0.len() }
+    fn rollback(&mut self, mark: usize) { self.0.truncate(mark) }
+
+    fn finish(&mut self, item: Reduction<'s>, _from: usize) -> Result<(), Self::Error> {
+        if let (Rule::Item, Some(Label::Assignment)) = (item.rule, item.label) {
+            self.0.push(item.span);
+        }
+        Ok(())
+    }
+}
+
+let mut definitions = Definitions::default();
+language::reduce(Root::Item, "a = 42", 100, &mut definitions)?;
+assert_eq!(definitions.0, [arbeto::Span::new(100, 106)]);
+```
+
+`item.text` borrows the input. `item.origin` identifies the original
+declaration and alternative even when multiple layers contribute to one
+rule. Use `Rule::from_name` and `Rule::name` at boundaries with runtime
+grammars. Reduction dispatch itself uses numeric IDs.
+
 ## Share a parser between a compiler and a REPL
 
 Use [`parser_roots`] when several entry rules share a grammar. The build

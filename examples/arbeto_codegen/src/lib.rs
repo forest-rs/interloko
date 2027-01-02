@@ -255,6 +255,7 @@ mod tests {
     mod language_tests;
     mod nesting;
     mod recursive_tests;
+    mod typed;
 
     mod probe {
         include!(concat!(env!("OUT_DIR"), "/probe.rs"));
